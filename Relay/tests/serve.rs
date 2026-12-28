@@ -15,10 +15,13 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, watch};
 use tokio::time::{Instant, sleep, timeout};
 
-const TOKEN: &str = "abcdefghijklmnopqrstuvwxyz234567";
 const HEADER: Duration = Duration::from_millis(400);
 const WAIT: Duration = Duration::from_secs(5);
-const HEALTH: &str = "GET /v1/health HTTP/1.1\r\nhost: x\r\n\r\n";
+
+/// Host는 서버가 묶은 주소와 같아야 한다.
+fn health(address: SocketAddr) -> String {
+    format!("GET /v1/health HTTP/1.1\r\nhost: {address}\r\n\r\n")
+}
 
 struct Rig {
     listener: TcpListener,
@@ -36,16 +39,15 @@ async fn rig() -> Rig {
     let starter: Starter = Arc::new(|_, _| Box::pin(std::future::pending()));
     let manager = Manager::open(Options::new(&dir, "/tmp"), starter).unwrap();
     let (stop, stopped) = watch::channel(false);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
     let router = router(Config {
         manager: manager.clone(),
-        token: TOKEN.into(),
-        status_token: "status-token-status-token-x".into(),
+        bind: address,
         apk: dir.join("airis.apk"),
         stop: stopped,
         models: Sources::new(&dir),
     });
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
     Rig { listener, address, router, manager, stop }
 }
 
@@ -82,12 +84,12 @@ async fn unfinished_and_idle_connections_are_closed() {
         closed(&mut send(address, part).await).await;
     }
     // 답을 받은 뒤 쉬는 keep-alive 연결.
-    let mut idle = send(address, HEALTH).await;
+    let mut idle = send(address, &health(address)).await;
     assert!(read(&mut idle).await.starts_with("HTTP/1.1 200"));
     closed(&mut idle).await;
-    // 토큰 없이 본문을 보내다 마는 연결.
+    // Host가 맞지 않아 거절되는, 본문을 보내다 마는 연결.
     let half = "POST /v1/conversations HTTP/1.1\r\nhost: x\r\ncontent-length: 100\r\n\r\n{";
-    assert!(closed(&mut send(address, half).await).await.starts_with("HTTP/1.1 401"));
+    assert!(closed(&mut send(address, half).await).await.starts_with("HTTP/1.1 403"));
 }
 
 #[tokio::test]
@@ -96,7 +98,7 @@ async fn full_server_recovers() {
     let _silent = [send(address, "").await, send(address, "").await];
     sleep(Duration::from_millis(50)).await;
     let began = Instant::now();
-    let mut third = send(address, HEALTH).await;
+    let mut third = send(address, &health(address)).await;
     assert!(read(&mut third).await.starts_with("HTTP/1.1 200"));
     assert!(began.elapsed() >= HEADER / 2, "over the connection limit");
 }
@@ -104,7 +106,7 @@ async fn full_server_recovers() {
 #[tokio::test]
 async fn event_stream_outlives_header_timeout_and_stop_ends_everything() {
     let (address, stop, task) = start(16).await;
-    let request = format!("GET /v1/events HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {TOKEN}\r\n\r\n");
+    let request = format!("GET /v1/events HTTP/1.1\r\nhost: {address}\r\n\r\n");
     let mut events = send(address, &request).await;
     assert!(read(&mut events).await.starts_with("HTTP/1.1 200"));
     assert!(timeout(HEADER * 3, events.read(&mut [0; 16])).await.is_err(), "stream was closed");
@@ -124,7 +126,7 @@ async fn run_ends_cleanly_on_signal() {
     let task = tokio::spawn(run(r.listener, r.router, r.manager, r.stop, async {
         let _ = signalled.await;
     }));
-    let request = format!("GET /v1/events HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {TOKEN}\r\n\r\n");
+    let request = format!("GET /v1/events HTTP/1.1\r\nhost: {}\r\n\r\n", r.address);
     let mut events = send(r.address, &request).await;
     assert!(read(&mut events).await.starts_with("HTTP/1.1 200"));
     signal.send(()).unwrap();

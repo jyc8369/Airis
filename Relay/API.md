@@ -2,10 +2,16 @@
 
 Base: `http://100.64.0.1:8788` (Tailscale only). `100.64.0.1`은 예시이며, 서버의 `AIRIS_RELAY_BIND`에 그 컴퓨터의 Tailscale IP를 정합니다(기본값은 `127.0.0.1:8788`).
 
-Every route except `/v1/health` needs
-`Authorization: Bearer <token>`; otherwise 401. Bodies are JSON (max 256 KiB).
+No token. Access is decided by network address and by the request's headers, on every route:
+- The peer must be loopback (`127.0.0.0/8`, `::1`) or Tailscale (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`); otherwise 403 `forbidden`.
+- A request with an `Origin` header, or with `Sec-Fetch-Site` other than `none`, gets 403 `forbidden`.
+- `Host` must be the bound address (`100.64.0.1:8788`; only the bare address when the port is 80); otherwise 403 `forbidden`.
+- A request with a body must be `Content-Type: application/json`; otherwise 415 `unsupported_media`. An empty POST needs no body or type.
+- An `Authorization` header is ignored.
+
+Anyone who can reach the server's address on the tailnet has full control of the server. Bodies are JSON (max 256 KiB).
 Errors: `{"error":"<code>","message":"<Korean, from sessions::Error Display>"}` with
-not_found 404, busy 409, invalid 400, full 429, storage 500, closed 503.
+not_found 404, busy 409, invalid 400, full 429, storage 500, closed 503; plus forbidden 403 and unsupported_media 415 from the checks above.
 
 ## Types
 - Conversation: `{"id":1,"title":"...","engine":"claude|codex|grok","model":null,"effort":null,"state":"idle|queued|running|interrupted","updated":<unix ms>}`
@@ -48,12 +54,10 @@ Each SSE message is one `data:` line of JSON: `{"n":<global seq>,"id":<conversat
 | reset | the client lagged behind; reload lists and the open conversation (`n` and `id` are 0) |
 
 Limits: at most 8 event streams; opening a ninth ends the oldest one (reconnect with backoff).
-A correct token is always accepted. After 10 wrong tokens within a minute an address gets 429
-`full` instead of 401 for wrong ones (requests without `Authorization` are not counted). A body
-over 256 KiB gets 413 `invalid`. At most 4 `/apk` downloads at once (429 `full`). A connection
+A body over 256 KiB gets 413 `invalid`. At most 4 `/apk` downloads at once (429 `full`). A connection
 that sends no complete request header for 30 s is closed, including an idle keep-alive one.
 
-Also served without auth: `GET /apk` (the Android app file, 404 if absent).
+Also served: `GET /apk` (the Android app file, 404 if absent). Typing `http://100.64.0.1:8788/apk` in a phone browser works, since it sends no `Origin` and `Sec-Fetch-Site: none`.
 
 A comment line `: ping` is sent every `ping` seconds (query parameter, default 60, clamped to
 20..600; a longer interval saves battery on mobile clients). Clients reconnect with backoff, reload the open
@@ -66,7 +70,7 @@ cursor with the new one, even if it is smaller; never keep the maximum.
 
 ## 상태 (읽기 전용)
 
-다른 프로그램이 Airis가 작업 중인지 보는 용도다. 인증은 상태 토큰(`AIRIS_RELAY_STATUS_TOKEN_FILE`, 기본값 `/etc/airis-relay/status-token`)으로만 한다. 이 경로에서 접속 토큰은 401, 상태 토큰은 위 경로 말고는 모두 401이다. 틀린 토큰은 같은 제한(1분에 10번)을 받는다.
+다른 프로그램이 Airis가 작업 중인지 보는 용도다. 토큰은 없고, 위 "No token" 규칙(주소와 헤더 검사)만 따른다.
 
 | Method, path | Response |
 |---|---|
@@ -80,5 +84,5 @@ cursor with the new one, even if it is smaller; never keep the maximum.
 - `: ping`은 60초마다 온다. 흐름은 동시에 4개까지이며, 다섯째가 열리면 가장 오래된 흐름을 닫는다.
 
 ```
-curl -H "Authorization: Bearer <상태 토큰>" http://100.64.0.1:8788/v1/status
+curl http://100.64.0.1:8788/v1/status
 ```

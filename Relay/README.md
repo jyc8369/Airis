@@ -12,7 +12,8 @@ AI CLI(Claude, Codex, Grok)를 켜 둔 채 대화하는 중계. 핵심 라이브
 | `src/grok.rs` | Grok CLI 어댑터 |
 | `src/proc.rs` | CLI 프로세스의 환경 설정과 딸린 프로세스까지의 정리 |
 | `src/sessions.rs` | 대화 관리자 |
-| `src/api.rs` | HTTP API (약속은 `API.md`, 상태 `/v1/status*`는 상태 토큰으로만 받음) |
+| `src/access.rs` | 접근 규칙: 묶을 주소와 상대 주소 검사(루프백, Tailscale), 브라우저 요청 거절 |
+| `src/api.rs` | HTTP API (약속은 `API.md`, 모든 경로가 `access`를 먼저 거침) |
 | `src/bin/airis-relay.rs` | 서버 |
 
 ## 대화 관리자
@@ -36,7 +37,7 @@ systemctl edit airis-relay   # 이 컴퓨터에만 맞는 설정
 systemctl daemon-reload && systemctl enable --now airis-relay
 ```
 
-유닛 파일은 고치지 말고, 컴퓨터마다 다른 설정은 systemd drop-in(`systemctl edit`이 만드는 `/etc/systemd/system/airis-relay.service.d/override.conf`)에 둡니다. 기본 주소 `127.0.0.1`은 이 컴퓨터에서만 접속되므로, 앱에서 접속하려면 `AIRIS_RELAY_BIND`에 이 컴퓨터의 Tailscale IP(`tailscale ip -4`)를 정합니다. 아래의 `100.64.0.1`은 예시입니다.
+유닛 파일은 고치지 말고, 컴퓨터마다 다른 설정은 systemd drop-in(`systemctl edit`이 만드는 `/etc/systemd/system/airis-relay.service.d/override.conf`)에 둡니다. 기본 주소 `127.0.0.1`은 이 컴퓨터에서만 접속되므로, 앱에서 접속하려면 `AIRIS_RELAY_BIND`에 이 컴퓨터의 Tailscale IP(`tailscale ip -4`)를 정합니다. 아래의 `100.64.0.1`은 예시입니다. 앱의 주소에도 같은 포트를 적어야 합니다(Host 검사).
 
 ```ini
 [Service]
@@ -47,16 +48,21 @@ Environment=AIRIS_RELAY_PROMPT_FILE=/etc/airis-relay/prompt.txt
 
 유닛은 root 사용자를 기준으로 합니다. 다른 사용자로 돌리려면 drop-in에서 `User=`, `WorkingDirectory=`, `HOME`, `PATH`도 바꿉니다. CLI 설정과 로그인 정보는 `$HOME` 아래에서 찾습니다(`$HOME`이 없으면 `/root`).
 
-이 서버에 말을 보낼 수 있으면 서버 전체 권한의 agent를 부릴 수 있다. Tailscale 주소에만 열고, 토큰은 남에게 주지 않는다. 토큰 파일이 없으면 처음 켤 때 만든다. 바꾸려면 파일을 지우고 다시 켠다.
+**경고: 토큰이 없습니다. Tailscale 망에 있는 기기는 누구나 이 서버를 완전히 조종할 수 있습니다.** 이 서버에서 서버 전체 권한의 agent를 부릴 수 있습니다. 접속을 나눌 필요가 있으면 Tailscale ACL로 기기를 제한하세요.
+
+접근은 주소로 막습니다.
+
+- `AIRIS_RELAY_BIND`는 루프백(`127.0.0.1`, `::1`), Tailscale IPv4(`100.64.0.0/10`), Tailscale IPv6(`fd7a:115c:a1e0::/48`)만 받습니다. `0.0.0.0`, `::`, LAN, 공인 주소는 서버가 켜지지 않고 이유를 말합니다.
+- 모든 경로(`/apk`, `/v1/health` 포함)는 연결한 상대가 루프백이나 Tailscale 주소여야 합니다.
+- 모든 경로는 브라우저 요청을 거절합니다. `Origin`이 있거나 `Sec-Fetch-Site`가 `none`이 아니면 403, `Host`가 묶은 주소와 다르면 403(DNS 재결합 방어), 본문이 `application/json`이 아니면 415입니다. 휴대폰 브라우저에 `/apk` 주소를 직접 치는 것은 됩니다.
+- 옛 클라이언트가 보내는 `Authorization` 헤더는 무시합니다.
 
 | 환경 변수 | 기본값 |
 |---|---|
-| `AIRIS_RELAY_BIND` | `127.0.0.1:8788` (`0.0.0.0`은 거절) |
-| `AIRIS_RELAY_TOKEN_FILE` | `/etc/airis-relay/token` |
-| `AIRIS_RELAY_STATUS_TOKEN_FILE` | `/etc/airis-relay/status-token` (상태 경로 전용, 접속 토큰과 달라야 함) |
+| `AIRIS_RELAY_BIND` | `127.0.0.1:8788` (루프백이나 Tailscale 주소만, 그 밖은 시작 거절) |
 | `AIRIS_RELAY_STATE` | `/var/lib/airis-relay` (대화 기록) |
 | `AIRIS_RELAY_CWD` | 서버의 현재 폴더 (CLI의 작업 폴더) |
-| `AIRIS_RELAY_APK` | `/var/lib/airis-relay/airis.apk` (`GET /apk`, 인증 없음) |
+| `AIRIS_RELAY_APK` | `/var/lib/airis-relay/airis.apk` (`GET /apk`, 주소 검사만) |
 | `AIRIS_RELAY_PROMPT_FILE` | 없음 (아래 "추가 안내") |
 
 ### 추가 안내

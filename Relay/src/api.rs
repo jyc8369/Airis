@@ -1,17 +1,15 @@
 //! 대화 관리자를 HTTP로 내는 층. 약속은 `API.md`에 있다.
 //!
-//! 이 서버에 말을 보낼 수 있으면 서버 전체 권한의 agent를 부릴 수 있다. 그래서 health와 APK 말고는
-//! 모두 토큰이 있어야 하고, CORS 헤더는 내지 않는다.
+//! 토큰은 없다. 이 서버에 말을 보낼 수 있으면 서버 전체 권한의 agent를 부릴 수 있으므로, 접근은
+//! 주소로 막는다(`access`). 모든 경로가 상대 주소와 브라우저 요청 검사를 먼저 거친다. CORS 헤더는 내지 않는다.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::convert::Infallible;
-use std::fs;
-use std::io::{self, Read, Write};
-use std::net::{IpAddr, SocketAddr};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::io;
+use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::BytesRejection;
@@ -30,6 +28,7 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{Semaphore, oneshot, watch};
 
+use crate::access::{self, Refusal};
 use crate::adapter::{Done, Event};
 use crate::models::{Models, Sources};
 use crate::sessions::{Engine, Error, Manager, Notice, Update};
@@ -43,19 +42,11 @@ const PING_DEFAULT: u64 = 60;
 const PING_RANGE: (u64, u64) = (20, 600);
 /// 상태 흐름의 ping 간격(초). 계약대로 고정이다.
 const STATUS_PING: Duration = Duration::from_secs(60);
-/// 틀린 토큰에 대한 답은 이만큼 늦춘다.
-const AUTH_DELAY: Duration = Duration::from_millis(500);
-/// 한 주소가 `AUTH_WINDOW` 안에 이만큼 틀리면 그동안 틀린 토큰에는 429를 낸다. 맞는 토큰은 늘 받는다.
-const AUTH_TRIES: u32 = 10;
-const AUTH_WINDOW: Duration = Duration::from_secs(60);
-const AUTH_ADDRESSES: usize = 1024;
-const MIN_TOKEN: usize = 16;
 
 pub struct Config {
     pub manager: Manager,
-    pub token: String,
-    /// 상태 경로(`/v1/status*`)만 받는 읽기 전용 토큰. 접속 토큰과 달라야 한다.
-    pub status_token: String,
+    /// 서버가 묶은 주소. Host 헤더 검사에 쓴다.
+    pub bind: SocketAddr,
     pub apk: PathBuf,
     /// `true`가 되면 열린 이벤트 흐름을 끝낸다.
     pub stop: watch::Receiver<bool>,
@@ -65,8 +56,7 @@ pub struct Config {
 
 struct App {
     manager: Manager,
-    token: String,
-    status_token: String,
+    bind: SocketAddr,
     apk: PathBuf,
     stop: watch::Receiver<bool>,
     models: Models,
@@ -74,7 +64,6 @@ struct App {
     status_streams: Arc<Mutex<Streams>>,
     clock: Arc<Mutex<Clock>>,
     downloads: Arc<Semaphore>,
-    failures: Mutex<HashMap<IpAddr, (u32, Instant)>>,
 }
 
 /// 열린 이벤트 흐름. 앞이 가장 오래된 것이고, 보내는 쪽을 버리면 그 흐름이 끝난다.
@@ -131,8 +120,7 @@ pub fn router(config: Config) -> Router {
     }
     let app = Arc::new(App {
         manager: config.manager,
-        token: config.token,
-        status_token: config.status_token,
+        bind: config.bind,
         apk: config.apk,
         stop: config.stop,
         models: Models::new(config.models),
@@ -140,9 +128,11 @@ pub fn router(config: Config) -> Router {
         status_streams: Arc::default(),
         clock,
         downloads: Arc::new(Semaphore::new(MAX_DOWNLOADS)),
-        failures: Mutex::default(),
     });
-    let private = Router::new()
+    // 빈 곳(fallback)도 검사를 받도록 layer는 경로와 fallback을 다 단 뒤에 건다.
+    Router::new()
+        .route("/v1/health", get(health))
+        .route("/apk", get(apk))
         .route("/v1/conversations", get(list).post(create))
         .route("/v1/conversations/{id}", get(history).delete(remove))
         .route("/v1/conversations/{id}/messages", post(send))
@@ -150,107 +140,37 @@ pub fn router(config: Config) -> Router {
         .route("/v1/conversations/{id}/engine", post(switch))
         .route("/v1/events", get(events))
         .route("/v1/models", get(models))
-        .route_layer(middleware::from_fn_with_state(app.clone(), authorize));
-    let status = Router::new()
         .route("/v1/status", get(status_now))
         .route("/v1/status/events", get(status_events))
-        .route_layer(middleware::from_fn_with_state(app.clone(), authorize_status));
-    Router::new()
-        .route("/v1/health", get(health))
-        .route("/apk", get(apk))
-        .merge(private)
-        .merge(status)
+        .fallback(missing)
         .layer(DefaultBodyLimit::max(MAX_BODY))
+        .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
 }
 
-/// 토큰을 읽는다. 파일이 없으면 만든다(폴더 0700, 파일 0600, `[a-z2-7]` 32자).
-pub fn load_token(path: &Path) -> io::Result<String> {
-    match fs::read_to_string(path) {
-        Ok(text) => {
-            let token = text.trim();
-            if token.len() < MIN_TOKEN {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "토큰 파일의 값이 너무 짧습니다"));
-            }
-            if fs::metadata(path)?.permissions().mode() & 0o077 != 0 {
-                eprintln!("주의: 토큰 파일을 다른 사용자가 읽을 수 있습니다: {}", path.display());
-            }
-            Ok(token.to_string())
+/// 토큰을 쓰지 않으므로 모든 경로가 먼저 이 검사를 받는다. 연결한 상대가 루프백이나 Tailscale 주소가
+/// 아니면 403, 브라우저에서 온 것 같거나 Host가 묶은 주소와 다르면 403, 본문이 JSON이 아니면 415.
+async fn guard(State(app): Shared, request: Request, next: Next) -> Response {
+    let peer = request.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
+    if !peer.is_some_and(access::allowed_address) {
+        return problem(StatusCode::FORBIDDEN, "forbidden", "이 주소에서 온 요청은 받지 않습니다.");
+    }
+    match access::browser_refusal(request.headers(), app.bind) {
+        None => next.run(request).await,
+        Some(Refusal::Media) => {
+            problem(StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media", "본문은 application/json이어야 합니다.")
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => create_token(path),
-        Err(e) => Err(e),
-    }
-}
-
-fn create_token(path: &Path) -> io::Result<String> {
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    }
-    let mut random = [0u8; 32];
-    fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
-    // 256은 32의 배수이므로 치우치지 않는다.
-    let token: String =
-        random.iter().map(|b| char::from(b"abcdefghijklmnopqrstuvwxyz234567"[usize::from(b & 31)])).collect();
-    // 반만 쓴 파일이 남지 않도록 옆에 쓰고 옮긴다.
-    let tmp = path.with_extension("tmp");
-    let _ = fs::remove_file(&tmp);
-    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    writeln!(file, "{token}")?;
-    file.sync_all()?;
-    fs::rename(&tmp, path)?;
-    Ok(token)
-}
-
-/// 걸리는 시간이 어디서 틀렸는지에 달라지지 않는 비교.
-fn same(given: &[u8], expected: &[u8]) -> bool {
-    let mut diff = given.len() ^ expected.len();
-    for (i, byte) in expected.iter().enumerate() {
-        diff |= usize::from(byte ^ given.get(i).copied().unwrap_or(0));
-    }
-    std::hint::black_box(diff) == 0
-}
-
-async fn authorize(State(app): Shared, request: Request, next: Next) -> Response {
-    guard(&app, &app.token, request, next).await
-}
-
-/// 상태 경로는 상태 토큰만 받는다. 접속 토큰으로는 401이다.
-async fn authorize_status(State(app): Shared, request: Request, next: Next) -> Response {
-    guard(&app, &app.status_token, request, next).await
-}
-
-async fn guard(app: &App, expected: &str, request: Request, next: Next) -> Response {
-    let denied = || problem(StatusCode::UNAUTHORIZED, "unauthorized", "인증이 필요합니다.");
-    // 헤더가 없는 것은 추측이 아니므로 세지 않는다.
-    let Some(given) = request.headers().get(header::AUTHORIZATION) else {
-        return denied();
-    };
-    if given.as_bytes().strip_prefix(b"Bearer ").is_some_and(|g| same(g, expected.as_bytes())) {
-        return next.run(request).await;
-    }
-    let ip = request
-        .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map_or(IpAddr::from([0, 0, 0, 0]), |c| c.0.ip());
-    let limited = {
-        let mut failures = lock(&app.failures);
-        let now = Instant::now();
-        failures.retain(|_, (_, since)| now.duration_since(*since) < AUTH_WINDOW);
-        if failures.len() < AUTH_ADDRESSES || failures.contains_key(&ip) {
-            let count = &mut failures.entry(ip).or_insert((0, now)).0;
-            *count = count.saturating_add(1);
-            *count > AUTH_TRIES
-        } else {
-            true
+        Some(Refusal::Origin | Refusal::FetchSite) => {
+            problem(StatusCode::FORBIDDEN, "forbidden", "브라우저에서 온 요청은 받지 않습니다.")
         }
-    };
-    tokio::time::sleep(AUTH_DELAY).await;
-    if limited {
-        problem(StatusCode::TOO_MANY_REQUESTS, "full", "인증에 여러 번 실패했습니다. 잠시 뒤에 다시 하세요.")
-    } else {
-        denied()
+        Some(Refusal::Host) => {
+            problem(StatusCode::FORBIDDEN, "forbidden", "Host 주소가 서버의 주소와 다릅니다.")
+        }
     }
+}
+
+async fn missing() -> Response {
+    problem(StatusCode::NOT_FOUND, "not_found", "없는 주소입니다.")
 }
 
 fn problem(status: StatusCode, code: &str, message: &str) -> Response {

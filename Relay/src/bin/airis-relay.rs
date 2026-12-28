@@ -6,6 +6,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use airis_relay::access;
 use airis_relay::api::{self, Config};
 use airis_relay::models::Sources;
 use airis_relay::serve;
@@ -45,18 +46,8 @@ async fn bind(address: SocketAddr) -> TcpListener {
 async fn run() -> Result<(), String> {
     let address = var("AIRIS_RELAY_BIND", "127.0.0.1:8788");
     let address: SocketAddr = address.parse().map_err(|_| format!("AIRIS_RELAY_BIND가 잘못됐습니다: {address}"))?;
-    if address.ip().is_unspecified() {
-        return Err("모든 주소에는 열지 않습니다. AIRIS_RELAY_BIND에 주소를 정하세요.".into());
-    }
+    access::check_bind(address)?;
     let prompt = load_prompt()?;
-    let token_file = PathBuf::from(var("AIRIS_RELAY_TOKEN_FILE", "/etc/airis-relay/token"));
-    let token = api::load_token(&token_file).map_err(|e| format!("토큰 파일 {}: {e}", token_file.display()))?;
-    let status_file = PathBuf::from(var("AIRIS_RELAY_STATUS_TOKEN_FILE", "/etc/airis-relay/status-token"));
-    let status_token =
-        api::load_token(&status_file).map_err(|e| format!("상태 토큰 파일 {}: {e}", status_file.display()))?;
-    if status_token == token {
-        return Err("상태 토큰 파일과 접속 토큰 파일의 값이 같습니다. 따로 두세요.".into());
-    }
 
     let fail = |e: std::io::Error| format!("신호를 받을 수 없습니다: {e}");
     let mut terminate = signal(SignalKind::terminate()).map_err(fail)?;
@@ -85,13 +76,12 @@ async fn run() -> Result<(), String> {
     let (stop, stopped) = watch::channel(false);
     let router = api::router(Config {
         manager: manager.clone(),
-        token,
-        status_token,
+        bind: address,
         apk: var("AIRIS_RELAY_APK", "/var/lib/airis-relay/airis.apk").into(),
         stop: stopped,
         models: Sources::new(cwd),
     });
-    eprintln!("airis-relay {address}에서 받습니다.");
+    eprintln!("airis-relay {address}에서 받습니다. 인증은 없고, 이 주소에 닿는 Tailscale 기기는 서버를 전부 조종할 수 있습니다.");
     serve::run(listener, router, manager, stop, signalled).await
 }
 

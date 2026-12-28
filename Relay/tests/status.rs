@@ -1,4 +1,4 @@
-//! 상태 API를 가짜 starter로 시험한다. 토큰이 나뉘어 있는지, 상태 전이가 흐름으로 가는지, 흐름 수 한도.
+//! 상태 API를 가짜 starter로 시험한다. 상태 전이가 흐름으로 가는지, 흐름 수 한도.
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,8 +19,7 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::timeout;
 use tower::ServiceExt;
 
-const TOKEN: &str = "abcdefghijklmnopqrstuvwxyz234567";
-const STATUS: &str = "status-token-status-token-x";
+const BIND: &str = "127.0.0.1:18788";
 const WAIT: Duration = Duration::from_secs(5);
 
 fn temp() -> PathBuf {
@@ -64,8 +63,7 @@ fn rig() -> Rig {
     let (stop, stopped) = watch::channel(false);
     let router = router(Config {
         manager,
-        token: TOKEN.into(),
-        status_token: STATUS.into(),
+        bind: BIND.parse().unwrap(),
         apk: dir.join("airis.apk"),
         stop: stopped,
         models: Sources::new(&dir),
@@ -74,14 +72,17 @@ fn rig() -> Rig {
 }
 
 fn ip(last: u8) -> SocketAddr {
-    SocketAddr::from(([10, 0, 0, last], 1000))
+    SocketAddr::from(([127, 0, 0, last], 1000))
 }
 
 impl Rig {
     async fn raw(&self, method: &str, path: &str, auth: Option<&str>, from: u8, body: &str) -> (StatusCode, HeaderMap, Body) {
-        let mut request = Request::builder().method(method).uri(path);
+        let mut request = Request::builder().method(method).uri(path).header("host", BIND);
         if let Some(auth) = auth {
             request = request.header("authorization", auth);
+        }
+        if !body.is_empty() {
+            request = request.header("content-type", "application/json");
         }
         let mut request = request.body(Body::from(body.to_string())).unwrap();
         request.extensions_mut().insert(ConnectInfo(ip(from)));
@@ -90,22 +91,19 @@ impl Rig {
     }
 
     async fn main_call(&self, method: &str, path: &str, body: &str) -> (StatusCode, Value) {
-        let auth = format!("Bearer {TOKEN}");
-        let (status, _, out) = self.raw(method, path, Some(&auth), 30, body).await;
+        let (status, _, out) = self.raw(method, path, None, 30, body).await;
         let bytes = to_bytes(out, 4 << 20).await.unwrap();
         (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
     }
 
     async fn status_get(&self) -> Value {
-        let auth = format!("Bearer {STATUS}");
-        let (status, _, out) = self.raw("GET", "/v1/status", Some(&auth), 31, "").await;
+        let (status, _, out) = self.raw("GET", "/v1/status", None, 31, "").await;
         assert_eq!(status, StatusCode::OK);
         serde_json::from_slice(&to_bytes(out, 1 << 20).await.unwrap()).unwrap()
     }
 
     async fn status_stream(&self, from: u8) -> BodyDataStream {
-        let auth = format!("Bearer {STATUS}");
-        let (status, headers, out) = self.raw("GET", "/v1/status/events", Some(&auth), from, "").await;
+        let (status, headers, out) = self.raw("GET", "/v1/status/events", None, from, "").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(headers["cache-control"], "no-store");
         out.into_data_stream()
@@ -148,48 +146,20 @@ async fn until(stream: &mut BodyDataStream, buf: &mut String, state: &str) -> Va
 }
 
 #[tokio::test]
-async fn tokens_are_separate() {
+async fn status_needs_no_token_and_ignores_old_authorization() {
     let rig = rig();
-    let main = format!("Bearer {TOKEN}");
-    let status = format!("Bearer {STATUS}");
-
-    let (code, headers, out) = rig.raw("GET", "/v1/status", Some(&status), 40, "").await;
-    assert_eq!(code, StatusCode::OK);
-    assert_eq!(headers["cache-control"], "no-store");
-    let body: Value = serde_json::from_slice(&to_bytes(out, 1 << 20).await.unwrap()).unwrap();
-    assert_eq!(body["version"], 1);
-    assert_eq!(body["state"], "idle");
-    assert_eq!(body["sources"][0]["name"], "app");
-    assert_eq!(body["sources"][0]["active"], 0);
-
-    // 상태 경로는 접속 토큰을 받지 않는다.
-    for path in ["/v1/status", "/v1/status/events"] {
-        let (code, ..) = rig.raw("GET", path, Some(&main), 41, "").await;
-        assert_eq!(code, StatusCode::UNAUTHORIZED, "{path}");
-        let (code, ..) = rig.raw("GET", path, None, 41, "").await;
-        assert_eq!(code, StatusCode::UNAUTHORIZED, "{path}");
+    for auth in [None, Some("Bearer wrong"), Some("Bearer abcdefghijklmnopqrstuvwxyz234567")] {
+        let (code, headers, out) = rig.raw("GET", "/v1/status", auth, 40, "").await;
+        assert_eq!(code, StatusCode::OK, "{auth:?}");
+        assert_eq!(headers["cache-control"], "no-store");
+        let body: Value = serde_json::from_slice(&to_bytes(out, 1 << 20).await.unwrap()).unwrap();
+        assert_eq!(body["version"], 1);
+        assert_eq!(body["state"], "idle");
+        assert_eq!(body["sources"][0]["name"], "app");
+        assert_eq!(body["sources"][0]["active"], 0);
     }
-    // 나머지 경로는 상태 토큰을 받지 않는다.
-    for path in ["/v1/conversations", "/v1/conversations/1", "/v1/events", "/v1/models"] {
-        let (code, ..) = rig.raw("GET", path, Some(&status), 42, "").await;
-        assert_eq!(code, StatusCode::UNAUTHORIZED, "{path}");
-    }
-    // 접속 토큰은 여전히 나머지 경로에서 통한다.
-    let (code, ..) = rig.raw("GET", "/v1/conversations", Some(&main), 42, "").await;
-    assert_eq!(code, StatusCode::OK);
-}
-
-#[tokio::test]
-async fn wrong_tokens_are_rate_limited_on_status() {
-    let rig = rig();
-    for _ in 0..10 {
-        let (code, ..) = rig.raw("GET", "/v1/status", Some("Bearer wrong"), 50, "").await;
-        assert_eq!(code, StatusCode::UNAUTHORIZED);
-    }
-    let (code, ..) = rig.raw("GET", "/v1/status", Some("Bearer wrong"), 50, "").await;
-    assert_eq!(code, StatusCode::TOO_MANY_REQUESTS);
-    // 맞는 상태 토큰은 늘 받는다.
-    let (code, ..) = rig.raw("GET", "/v1/status", Some(&format!("Bearer {STATUS}")), 50, "").await;
+    // 상태 흐름도 같다.
+    let (code, ..) = rig.raw("GET", "/v1/status/events", Some("Bearer wrong"), 41, "").await;
     assert_eq!(code, StatusCode::OK);
 }
 
