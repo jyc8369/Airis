@@ -1,0 +1,45 @@
+# 빌드 머신을 배정받지 못해 끝난 실행을 다시 줄 세운다. 코드 오류나 직접 취소한 실행은 건드리지 않는다.
+name: Requeue
+
+on:
+  workflow_run:
+    workflows: [Release, iOS, macOS, Android, Windows]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+concurrency:
+  group: requeue-${{ github.event.workflow_run.id }}
+
+jobs:
+  requeue:
+    if: github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN: ${{ github.event.workflow_run.id }}
+    steps:
+      - name: Rerun while no runner was assigned
+        run: |
+          api() { gh api "repos/$GITHUB_REPOSITORY/$1" "${@:2}"; }
+          starved() {
+            local id
+            for id in $(api "actions/runs/$RUN/jobs?per_page=100" --jq '.jobs[] | select(.conclusion=="failure" or .conclusion=="cancelled") | .id'); do
+              api "check-runs/$id/annotations" --jq '.[].message' | grep -q 'was not acquired by Runner' && return 0
+            done
+            return 1
+          }
+          for attempt in $(seq 1 12); do
+            if ! starved; then echo "배정 실패가 아닙니다. 끝냅니다."; exit 0; fi
+            echo "다시 줄 세움 $attempt/12"
+            sleep 300
+            gh run rerun "$RUN" --failed -R "$GITHUB_REPOSITORY"
+            sleep 30
+            while [ "$(api "actions/runs/$RUN" --jq .status)" != completed ]; do sleep 60; done
+            [ "$(api "actions/runs/$RUN" --jq .conclusion)" = success ] && { echo "성공했습니다."; exit 0; }
+          done
+          echo "::error::12번 다시 줄 세웠지만 빌드 머신을 배정받지 못했습니다."
+          exit 1
