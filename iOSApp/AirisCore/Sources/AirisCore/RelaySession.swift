@@ -18,6 +18,8 @@ public final class RelaySession {
     public private(set) var models: ModelCatalog = [:]
     /// A message to show once.
     public var notice: String?
+    /// 구독 사용량 화면의 상태.
+    public private(set) var usage = UsageState.loading
 
     public var anyRunning: Bool { conversations.contains { $0.state.isActive } }
 
@@ -149,6 +151,28 @@ public final class RelaySession {
         Task {
             guard let fetched = try? await api.models(), generation == self.generation else { return }
             models = fetched
+        }
+    }
+
+    /// Read when the usage screen opens, on refresh, and when the app comes back. Never polled.
+    public func loadUsage(refresh: Bool) {
+        guard let api = client else {
+            usage = .failed("서버 주소를 먼저 설정하세요.")
+            return
+        }
+        let generation = generation
+        usage = .loading
+        Task {
+            let next: UsageState
+            do {
+                next = .ready(usageCards(try await api.usage(refresh: refresh), now: now()))
+            } catch is CancellationError {
+                return
+            } catch {
+                next = usageFailure(error)
+            }
+            guard generation == self.generation else { return }
+            usage = next
         }
     }
 

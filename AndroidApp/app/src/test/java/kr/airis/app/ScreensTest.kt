@@ -24,6 +24,7 @@ import kr.airis.app.ui.ChatScreen
 import kr.airis.app.ui.EnginePicker
 import kr.airis.app.ui.SessionListScreen
 import kr.airis.app.ui.SettingsScreen
+import kr.airis.app.ui.UsageScreen
 import kr.airis.core.AppState
 import kr.airis.core.ChatState
 import kr.airis.core.Conversation
@@ -33,6 +34,10 @@ import kr.airis.core.Link
 import kr.airis.core.ModelOption
 import kr.airis.core.Role
 import kr.airis.core.RunState
+import kr.airis.core.UsageCard
+import kr.airis.core.UsageLevel
+import kr.airis.core.UsageRow
+import kr.airis.core.UsageState
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -64,6 +69,31 @@ class ScreensTest {
     private val now = System.currentTimeMillis()
     private fun conversation(id: Long, title: String, engine: Engine, state: RunState) =
         Conversation(id, title, engine, state = state, updated = now - id * 3_600_000)
+
+    @Test fun usageCards() {
+        val cards = listOf(
+            UsageCard(
+                Engine.CLAUDE, "Claude", null, null,
+                listOf(
+                    UsageRow("5시간", 94.0, "94% 사용", UsageLevel.WARN, "3시간 12분 뒤 초기화"),
+                    UsageRow("주간", 23.0, "23% 사용", UsageLevel.NORMAL, "12월 30일 14:00 초기화"),
+                ),
+            ),
+            UsageCard(Engine.CODEX, "Codex", null, "로그인이 필요합니다.", emptyList()),
+            UsageCard(Engine.GROK, "Grok", "Premium", null, listOf(UsageRow("주간", 97.0, "97% 사용", UsageLevel.DANGER, null))),
+        )
+        show { UsageScreen(UsageState.Ready(cards), {}, {}) }
+        rule.onNodeWithText("94% 사용").assertIsDisplayed()
+        rule.onNodeWithText("3시간 12분 뒤 초기화").assertIsDisplayed()
+        rule.onNodeWithText("로그인이 필요합니다.").assertIsDisplayed()
+        rule.onNodeWithText("Premium").assertIsDisplayed()
+        shot("usage")
+    }
+
+    @Test fun usageOldServer() {
+        show { UsageScreen(UsageState.Old, {}, {}) }
+        rule.onNodeWithText("이 서버는 사용량 기능이 없습니다. 서버를 업데이트해 주세요.").assertIsDisplayed()
+    }
 
     @Test fun sessionList() {
         show {

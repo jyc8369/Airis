@@ -17,6 +17,8 @@
   let wanted = { engine: "claude", model: "", effort: "" };
   let sending = false;
   let armed = null; // 삭제를 한 번 누른 대화
+  let usageOpen = false; // 사용량 화면이 떠 있는지
+  let usageTicket = 0; // 늦게 온 사용량 응답은 버린다
 
   function el(tag, cls, text) {
     const node = document.createElement(tag);
@@ -196,7 +198,7 @@
     const c = current();
     const engine = c ? c.engine : draft.engine;
     const running = !!c && store.isRunning(c.id);
-    $("title").textContent = c ? c.title || "새 대화" : "새 대화";
+    if (!usageOpen) $("title").textContent = c ? c.title || "새 대화" : "새 대화";
     $("engine-name").textContent = ENGINES[engine];
     $("engine-chip").firstElementChild.className = "dot " + engine;
     $("send").textContent = running ? "■" : "↑";
@@ -260,6 +262,7 @@
 
   async function openConversation(id) {
     showError("");
+    leaveUsage();
     $("engine-menu").hidden = true;
     switchDraft(id);
     await load(id);
@@ -269,6 +272,7 @@
 
   function newChat() {
     showError("");
+    leaveUsage();
     $("engine-menu").hidden = true;
     switchDraft(0);
     const c = current();
@@ -489,6 +493,104 @@
     } catch (err) {
       showError(err);
     }
+  });
+
+  // ---- 사용량 ----
+  const USAGE_LABEL = { claude: "Claude", codex: "Codex", grok: "Grok" };
+
+  function usageCard(provider) {
+    const card = el("article", "usage-card " + provider.engine);
+    const head = el("div", "usage-head");
+    head.append(el("span", "dot"), el("span", "", USAGE_LABEL[provider.engine] || provider.name));
+    if (provider.plan) head.append(el("span", "plan", provider.plan));
+    card.append(head);
+    if (!provider.ok) {
+      card.append(el("div", "bad", provider.error || "사용량을 가져오지 못했습니다."));
+      return card;
+    }
+    if (!provider.limits.length) card.append(el("div", "usage-reset", "표시할 한도가 없습니다."));
+    for (const limit of provider.limits) {
+      const row = el("div", "usage-limit");
+      const label = el("div", "usage-label");
+      label.append(el("span", "", limit.name), el("span", "pct", limit.percent_text));
+      const track = el("div", "usage-track");
+      const fill = el("div", "usage-fill" + (limit.level === "normal" ? "" : " " + limit.level));
+      fill.style.width = limit.percent + "%";
+      fill.setAttribute("role", "meter");
+      fill.setAttribute("aria-valuemin", "0");
+      fill.setAttribute("aria-valuemax", "100");
+      fill.setAttribute("aria-valuenow", String(Math.round(limit.percent)));
+      track.append(fill);
+      row.append(label, track);
+      if (limit.reset) row.append(el("div", "usage-reset", limit.reset));
+      card.append(row);
+    }
+    return card;
+  }
+
+  function renderUsage(view) {
+    const body = $("usage-body");
+    body.replaceChildren();
+    if (view.status === "ready") {
+      if (!view.providers.length) body.append(el("div", "state", "사용량 정보가 없습니다."));
+      for (const p of view.providers) body.append(usageCard(p));
+      return;
+    }
+    const text = {
+      old: "이 서버는 사용량 기능이 없습니다. 서버를 업데이트해 주세요.",
+      offline: "서버에 연결할 수 없습니다. 연결을 확인한 뒤 새로고침을 눌러 주세요.",
+      error: "사용량을 가져오지 못했습니다.",
+    }[view.status];
+    body.append(el("div", "state bad", view.message || text));
+  }
+
+  async function loadUsage(refresh) {
+    const ticket = (usageTicket += 1);
+    const body = $("usage-body");
+    const button = $("usage-refresh");
+    button.disabled = true;
+    $("usage-time").textContent = "불러오는 중…";
+    if (!body.childElementCount) body.replaceChildren(el("div", "state", "불러오는 중…"));
+    try {
+      const view = await invoke("usage", { refresh });
+      if (ticket !== usageTicket || !usageOpen) return;
+      renderUsage(view);
+      $("usage-time").textContent = "방금 확인";
+    } catch (e) {
+      if (ticket !== usageTicket || !usageOpen) return;
+      body.replaceChildren(el("div", "state bad", String(e)));
+      $("usage-time").textContent = "";
+    } finally {
+      if (ticket === usageTicket) button.disabled = false;
+    }
+  }
+
+  function openUsage() {
+    showError("");
+    usageOpen = true;
+    $("engine-menu").hidden = true;
+    $("scroll").hidden = true;
+    $("bottom").hidden = true;
+    $("usage").hidden = false;
+    $("title").textContent = "사용량";
+    loadUsage(false);
+  }
+
+  function leaveUsage() {
+    if (!usageOpen) return;
+    usageOpen = false;
+    usageTicket += 1;
+    $("usage").hidden = true;
+    $("scroll").hidden = false;
+    $("bottom").hidden = false;
+    renderControls();
+  }
+
+  $("open-usage").addEventListener("click", () => (usageOpen ? leaveUsage() : openUsage()));
+  $("usage-refresh").addEventListener("click", () => loadUsage(true));
+  // 앱이 다시 앞으로 올 때만 새로 읽는다. 주기적으로 묻지 않는다.
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && usageOpen) loadUsage(false);
   });
 
   // ---- 설정 ----

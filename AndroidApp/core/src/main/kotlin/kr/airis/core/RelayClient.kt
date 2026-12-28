@@ -92,6 +92,12 @@ class RelayClient(private val config: ServerConfig) {
         call(request("/v1/conversations").build()),
     )
 
+    /** 구독 사용량. 404는 예전 서버라는 뜻이라 호출하는 쪽이 가려낸다. */
+    suspend fun usage(refresh: Boolean): UsageResponse = json.decodeFromString(
+        UsageResponse.serializer(),
+        call(request(if (refresh) "/v1/usage?refresh=1" else "/v1/usage").build()),
+    )
+
     /** Empty on a server that does not offer the list yet. */
     suspend fun models(): ModelCatalog = try {
         parseModels(call(request("/v1/models").build()))

@@ -25,6 +25,8 @@ class FakeRelay(private val pingUnitMs: Long = 1000) : AutoCloseable {
     /** Null answers 404, like a server without the route. */
     @Volatile var models: String? = null
     val snapshots = java.util.concurrent.ConcurrentHashMap<Long, String>()
+    /** The /v1/usage body; null answers 404, like a server without the route. */
+    @Volatile var usage: String? = SAMPLE_USAGE
     @Volatile var sendStatus = 200
     @Volatile var historyFailures = 0
     /** Runs while a history request is in flight, before its response is written. */
@@ -47,6 +49,7 @@ class FakeRelay(private val pingUnitMs: Long = 1000) : AutoCloseable {
         val id = Regex("/v1/conversations/(\\d+)").find(path)?.groupValues?.get(1)?.toLong()
         when {
             path == "/v1/events" -> events(x)
+            path == "/v1/usage" -> reply(x, if (usage == null) 404 else 200, usage ?: "{}")
             path == "/v1/models" -> reply(x, if (models == null) 404 else 200, models ?: "{}")
             path == "/v1/conversations" && x.requestMethod == "GET" -> reply(x, 200, list)
             path == "/v1/conversations" -> reply(x, 200, """{"id":9,"title":"","engine":"grok","state":"idle","updated":9}""")
@@ -106,5 +109,13 @@ class FakeRelay(private val pingUnitMs: Long = 1000) : AutoCloseable {
         pool.shutdownNow()
     }
 
-    private companion object { const val CLOSE = "\u0000close" }
+    private companion object {
+        const val CLOSE = "\u0000close"
+        val SAMPLE_USAGE = """{"time":1,"providers":[
+            {"engine":"claude","ok":true,"error":null,"plan":null,"fetched":1,
+             "limits":[{"name":"5시간","used_percent":94.0,"resets_at":null},{"name":"주간","used_percent":23.0,"resets_at":null}]},
+            {"engine":"codex","ok":false,"error":"로그인이 필요합니다.","plan":null,"fetched":1,"limits":[]},
+            {"engine":"grok","ok":true,"error":null,"plan":"Premium","fetched":1,"limits":[{"name":"주간","used_percent":61.3,"resets_at":null}]}
+        ]}"""
+    }
 }

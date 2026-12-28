@@ -90,6 +90,17 @@ async fn model_catalog_or_missing() {
     assert!(Api::new(&old.1).unwrap().models().await.is_err());
 }
 
+#[tokio::test]
+async fn usage_or_missing() {
+    let server = fake(&[]);
+    let api = Api::new(&server.1).unwrap();
+    let usage = api.usage(false).await.unwrap();
+    assert_eq!(usage["providers"][0]["engine"], "claude");
+    assert_eq!(api.usage(true).await.unwrap()["providers"][0]["limits"][0]["used_percent"], 96.0);
+    let old = fake(&["--no-usage"]);
+    assert_eq!(Api::new(&old.1).unwrap().usage(false).await.unwrap_err(), Error::Missing);
+}
+
 fn quick() -> Timing {
     Timing {
         ping: 20,

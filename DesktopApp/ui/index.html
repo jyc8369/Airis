@@ -12,7 +12,10 @@
   <nav id="sessions" aria-label="대화 목록"></nav>
   <div id="side-foot">
     <span id="conn">연결 안 됨</span>
-    <button id="open-settings" type="button">설정</button>
+    <span>
+      <button id="open-usage" type="button">사용량</button>
+      <button id="open-settings" type="button">설정</button>
+    </span>
   </div>
 </aside>
 <main>
@@ -25,6 +28,13 @@
       <div id="status" class="row" hidden><span class="pulse"></span><span id="status-text"></span></div>
     </div>
   </div>
+  <section id="usage" aria-label="사용량" hidden>
+    <div id="usage-bar">
+      <span id="usage-time" class="hint"></span>
+      <button id="usage-refresh" type="button">새로고침</button>
+    </div>
+    <div id="usage-body"></div>
+  </section>
   <div id="bottom">
     <div id="error" role="alert" hidden></div>
     <div id="composer">

@@ -25,5 +25,7 @@ object Icons {
     val Plus = icon("M12,5 V19 M5,12 H19")
     val Settings = icon("M4,7 H14 M18,7 H20 M4,17 H6 M10,17 H20 M16,5 V9 M8,15 V19")
     val Down = icon("M6,10 L12,16 L18,10")
+    val Gauge = icon("M4,16 A8,8 0 0 1 20,16 M12,16 L16,10")
+    val Refresh = icon("M19,12 A7,7 0 1 1 16.5,6.5 M19,4 V8 H15")
     val Copy = icon("M9,9 H19 V20 H9 Z M5,15 V4 H15")
 }

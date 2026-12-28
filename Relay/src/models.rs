@@ -43,12 +43,16 @@ pub struct Catalog {
 pub struct Sources {
     pub claude_bin: PathBuf,
     pub grok_bin: PathBuf,
+    /// 사용량 조회가 쓰는 Codex 실행 파일. 모델 목록은 `codex_cache`를 읽으므로 CLI를 켜지 않는다.
+    pub codex_bin: PathBuf,
     /// Codex가 받아 둔 모델 목록.
     pub codex_cache: PathBuf,
     /// CLI를 돌리는 폴더.
     pub cwd: PathBuf,
     /// CLI 하나를 기다리는 시간.
     pub timeout: Duration,
+    /// 사용량 조회(`/v1/usage`)에서 CLI 하나를 기다리는 시간.
+    pub usage_timeout: Duration,
 }
 
 impl Sources {
@@ -56,9 +60,11 @@ impl Sources {
         Sources {
             claude_bin: "claude".into(),
             grok_bin: "grok".into(),
+            codex_bin: "codex".into(),
             codex_cache: crate::proc::home().join(".codex/models_cache.json"),
             cwd: cwd.into(),
             timeout: Duration::from_secs(20),
+            usage_timeout: Duration::from_secs(25),
         }
     }
 }

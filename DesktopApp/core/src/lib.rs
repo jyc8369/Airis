@@ -2,3 +2,4 @@
 pub mod api;
 pub mod md;
 pub mod sse;
+pub mod usage;

@@ -1,29 +1,61 @@
-# v로 시작하는 태그를 올리면 실행한다. 예: git tag v0.2.0 && git push origin v0.2.0
-# 결과는 초안(draft) 릴리즈다. 내용을 확인하고 GitHub에서 Publish를 눌러야 공개된다.
+# 태그를 올리면 실행한다. 버전 A.B.C에서 A.B는 모든 묶음이 함께 올리고, C는 한 묶음만의 수정이다.
+#   v0.2.0                                        모든 묶음
+#   server-v0.2.1, android-v0.2.1, ios-v0.2.1,
+#   macos-v0.2.1, windows-v0.2.1                  그 묶음만
+# 태그의 번호는 해당 묶음의 버전과 같아야 한다. 결과는 초안(draft) 릴리즈이며 Publish를 눌러야 공개된다.
 name: Release
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*", "server-v*", "android-v*", "ios-v*", "macos-v*", "windows-v*"]
 
 permissions:
   contents: read
 
 jobs:
-  version:
+  plan:
     runs-on: ubuntu-latest
+    outputs:
+      server: ${{ steps.plan.outputs.server }}
+      android: ${{ steps.plan.outputs.android }}
+      ios: ${{ steps.plan.outputs.ios }}
+      macos: ${{ steps.plan.outputs.macos }}
+      windows: ${{ steps.plan.outputs.windows }}
+      files: ${{ steps.plan.outputs.files }}
     steps:
       - uses: actions/checkout@v5
-      - name: Tag matches app versions
+      - id: plan
+        name: Select groups and check versions
         run: |
-          want="${GITHUB_REF_NAME#v}"
-          android=$(sed -n 's/^ *versionName = "\(.*\)"/\1/p' AndroidApp/app/build.gradle.kts)
-          desktop=$(jq -r .version DesktopApp/src-tauri/tauri.conf.json)
-          [ "$want" = "$android" ] && [ "$want" = "$desktop" ] || {
-            echo "::error::태그 $want 와 앱 버전이 다릅니다 (Android $android, Desktop $desktop)."; exit 1; }
+          tag="$GITHUB_REF_NAME"
+          case "$tag" in
+            v*) groups="server android ios macos windows"; want="${tag#v}" ;;
+            *-v*) groups="${tag%%-v*}"; want="${tag#*-v}" ;;
+          esac
+          [[ "$want" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::태그의 버전은 A.B.C 형식이어야 합니다: $tag"; exit 1; }
+          b=$(echo "$want" | cut -d. -f2)
+          [ "$b" -le 100 ] || { echo "::error::B는 100까지입니다. A를 올리고 B를 0으로 하세요: $tag"; exit 1; }
+          version_of() {
+            case "$1" in
+              server) sed -n 's/^version = "\(.*\)"/\1/p' Relay/Cargo.toml | head -1 ;;
+              android) sed -n 's/^ *versionName = "\(.*\)"/\1/p' AndroidApp/app/build.gradle.kts ;;
+              ios) sed -n 's/^.*MARKETING_VERSION = \(.*\);/\1/p' iOSApp/Airis.xcodeproj/project.pbxproj | head -1 ;;
+              macos) jq -r .version DesktopApp/src-tauri/tauri.macos.conf.json ;;
+              windows) jq -r .version DesktopApp/src-tauri/tauri.windows.conf.json ;;
+            esac
+          }
+          files=false
+          for g in $groups; do
+            have=$(version_of "$g")
+            [ "$have" = "$want" ] || { echo "::error::$g 의 버전은 $have 인데 태그는 $want 입니다."; exit 1; }
+            echo "$g=true" >> "$GITHUB_OUTPUT"
+            [ "$g" = ios ] || files=true
+          done
+          echo "files=$files" >> "$GITHUB_OUTPUT"
 
   server:
-    needs: version
+    needs: plan
+    if: needs.plan.outputs.server == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -42,18 +74,22 @@ jobs:
           retention-days: 1
 
   android:
-    needs: version
+    needs: plan
+    if: needs.plan.outputs.android == 'true'
     uses: ./.github/workflows/android.yml
     secrets: inherit
   windows:
-    needs: version
+    needs: plan
+    if: needs.plan.outputs.windows == 'true'
     uses: ./.github/workflows/desktop-windows.yml
   macos:
-    needs: version
+    needs: plan
+    if: needs.plan.outputs.macos == 'true'
     uses: ./.github/workflows/desktop-macos.yml
     secrets: inherit
   ios:
-    needs: version
+    needs: plan
+    if: needs.plan.outputs.ios == 'true'
     uses: ./.github/workflows/ios.yml
     with:
       testflight: true
@@ -61,7 +97,9 @@ jobs:
 
   # iOS는 TestFlight로 가므로 릴리즈 파일이 없고, 실패해도 릴리즈를 막지 않는다.
   release:
-    needs: [server, android, windows, macos]
+    needs: [plan, server, android, windows, macos]
+    # 이번 태그에 없는 묶음은 건너뛴 상태다. 실패나 취소가 하나라도 있으면 만들지 않는다.
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.files == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -76,10 +114,11 @@ jobs:
         run: |
           mkdir out
           v="$GITHUB_REF_NAME"
-          cp in/airis-apk/*.apk "out/airis-$v-android.apk"
-          cp in/airis-windows/*.exe "out/airis-$v-windows-x64.exe"
-          cp in/airis-macos/*.dmg "out/airis-$v-macos-universal.dmg"
-          cp in/airis-server/*.tar.gz "out/airis-$v-server-linux-x64.tar.gz"
+          add() { [ -z "$(ls $1 2>/dev/null)" ] || cp $1 "out/$2"; }
+          add "in/airis-apk/*.apk" "airis-$v-android.apk"
+          add "in/airis-windows/*.exe" "airis-$v-windows-x64.exe"
+          add "in/airis-macos/*.dmg" "airis-$v-macos-universal.dmg"
+          add "in/airis-server/*.tar.gz" "airis-$v-server-linux-x64.tar.gz"
           (cd out && sha256sum * > SHA256SUMS.txt)
           gh release create "$v" out/* -R "$GITHUB_REPOSITORY" --draft --verify-tag --title "Airis $v" --generate-notes
       # 공개 저장소의 artifact는 로그인한 누구나 받을 수 있으므로 릴리즈에 옮긴 뒤 지운다.

@@ -34,10 +34,17 @@ cd AndroidApp
 ./gradlew :app:assembleDebug
 ```
 
-## 릴리즈 만들기
+## 버전과 릴리즈
 
-1. Android(`versionName`, `versionCode`)와 데스크톱(`tauri.conf.json`)의 버전을 올립니다.
-2. `git tag v0.2.0 && git push origin v0.2.0`
+버전은 `A.B.C`입니다. 묶음은 서버, Android, iOS, macOS, Windows 다섯입니다.
+
+| 자리 | 언제 올리나 | 범위 |
+|---|---|---|
+| `A.B` | 새 기능, 서버와의 약속이 바뀔 때 | 모두 함께. `B`는 100까지이고, 넘으면 `A`를 올립니다 |
+| `C` | 한 묶음만의 버그 수정 | 그 묶음만. 크기 제한이 없습니다 |
+
+1. 해당 묶음의 버전을 올립니다. 서버 `Relay/Cargo.toml`, Android `versionName`과 `versionCode`, iOS `MARKETING_VERSION`, 데스크톱 `tauri.macos.conf.json` / `tauri.windows.conf.json`.
+2. 태그를 올립니다. 모두는 `v0.2.0`, 한 묶음만은 `ios-v0.2.1` 형식입니다.
 3. GitHub의 Releases에 생긴 초안을 확인하고 **Publish**를 누릅니다. iOS는 TestFlight에 올라갑니다.
 
 ## 라이선스

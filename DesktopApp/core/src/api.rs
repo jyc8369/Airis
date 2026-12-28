@@ -15,6 +15,8 @@ pub enum Error {
     Refused(String),
     /// 서버에 닿지 못했다.
     Offline,
+    /// 서버가 이 경로를 모른다(404). 예전 서버라는 뜻이다.
+    Missing,
 }
 
 impl std::fmt::Display for Error {
@@ -23,6 +25,7 @@ impl std::fmt::Display for Error {
             Error::Unauthorized => f.write_str("서버가 요청을 거부했습니다. 서버 주소를 확인해 주세요."),
             Error::Refused(m) => f.write_str(m),
             Error::Offline => f.write_str("서버에 연결할 수 없습니다."),
+            Error::Missing => f.write_str("이 서버는 사용량 기능을 지원하지 않습니다."),
         }
     }
 }
@@ -86,6 +89,26 @@ impl Api {
     /// 엔진별 모델 목록. 아직 없는 서버는 404로 답한다.
     pub async fn models(&self) -> Result<Value, Error> {
         self.call(Method::GET, "/v1/models", None).await
+    }
+
+    /// 구독 사용량 (GET /v1/usage). `refresh`는 서버 캐시를 건너뛴다.
+    pub async fn usage(&self, refresh: bool) -> Result<Value, Error> {
+        let path = if refresh { "/v1/usage?refresh=1" } else { "/v1/usage" };
+        let response = self
+            .http
+            .get(format!("{}{path}", self.base))
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(|_| Error::Offline)?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Err(Error::Missing);
+        }
+        check(response)
+            .await?
+            .json()
+            .await
+            .map_err(|_| Error::Refused("서버의 답을 읽을 수 없습니다.".into()))
     }
 
     pub async fn create(

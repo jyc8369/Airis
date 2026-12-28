@@ -10,6 +10,7 @@ AI CLI(Claude, Codex, Grok)를 켜 둔 채 대화하는 중계. 핵심 라이브
 | `src/claude.rs` | Claude Code CLI 어댑터 |
 | `src/codex.rs` | Codex CLI 어댑터 |
 | `src/grok.rs` | Grok CLI 어댑터 |
+| `src/usage.rs` | 사용량 조회(`GET /v1/usage`). 세 CLI에 한도만 묻고 60초 기억 |
 | `src/proc.rs` | CLI 프로세스의 환경 설정과 딸린 프로세스까지의 정리 |
 | `src/sessions.rs` | 대화 관리자 |
 | `src/access.rs` | 접근 규칙: 묶을 주소와 상대 주소 검사(루프백, Tailscale), 브라우저 요청 거절 |

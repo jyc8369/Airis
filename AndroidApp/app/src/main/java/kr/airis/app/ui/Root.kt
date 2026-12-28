@@ -34,6 +34,8 @@ fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications:
     val state by app.session.state.collectAsState()
     val always by app.alwaysConnected.collectAsState()
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    var usageOpen by rememberSaveable { mutableStateOf(false) }
+    val foreground by app.foreground.collectAsState()
     // Survives process death so that the open conversation is restored.
     var openId by rememberSaveable { mutableStateOf<Long?>(null) }
     var restored by remember { mutableStateOf(false) }
@@ -59,6 +61,10 @@ fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications:
         }
         openId = state.chat?.id
         state.chat?.id?.let { Notifications.cancel(context, it) }
+    }
+    // 사용량은 화면을 열 때와 앱이 앞으로 돌아올 때만 읽는다. 주기적으로 묻지 않는다.
+    LaunchedEffect(usageOpen, foreground) {
+        if (usageOpen && foreground) app.session.loadUsage(false)
     }
     LaunchedEffect(state.notice) {
         state.notice?.let {
@@ -92,6 +98,14 @@ fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications:
                         },
                     )
                 }
+                usageOpen -> {
+                    BackHandler { usageOpen = false }
+                    UsageScreen(
+                        state = state.usage,
+                        onBack = { usageOpen = false },
+                        onRefresh = { app.session.loadUsage(true) },
+                    )
+                }
                 chat != null -> {
                     BackHandler { app.session.close() }
                     ChatScreen(
@@ -121,6 +135,7 @@ fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications:
                     onSettings = { settingsOpen = true },
                     onRetry = app.session::reconnect,
                     onPick = app.session::loadModels,
+                    onUsage = { usageOpen = true },
                 )
             }
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp)) {

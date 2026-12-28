@@ -5,6 +5,7 @@ struct ConversationListView: View {
     @Environment(AppModel.self) private var model
     @State private var creating = false
     @State private var deleting: Conversation?
+    @State private var usageOpen = false
 
     var body: some View {
         let session = model.session
@@ -13,6 +14,13 @@ struct ConversationListView: View {
 
         VStack(spacing: 0) {
             TitleBar(title: "Airis") {
+                Button {
+                    usageOpen = true
+                } label: {
+                    Image(systemName: "gauge.with.dots.needle.50percent").font(.system(size: 19)).frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("사용량")
+                .accessibilityIdentifier("usage")
                 Button {
                     model.settingsOpen = true
                 } label: {
@@ -63,6 +71,9 @@ struct ConversationListView: View {
             .padding(.horizontal, 24)
             .padding(.vertical, 12)
             .background(Style.background)
+        }
+        .fullScreenCover(isPresented: $usageOpen) {
+            UsageView()
         }
         .sheet(isPresented: $creating) {
             EngineSheet(title: "새 대화", confirm: "시작", engine: .claude) { engine, chosen, effort in

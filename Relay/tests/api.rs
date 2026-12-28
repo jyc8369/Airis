@@ -74,6 +74,8 @@ fn rig() -> Rig {
     let mut models = Sources::new(&dir);
     models.claude_bin = dir.join("claude");
     models.grok_bin = dir.join("grok");
+    models.codex_bin = dir.join("codex");
+    models.usage_timeout = Duration::from_secs(2);
     models.codex_cache = dir.join("models_cache.json");
     models.timeout = Duration::from_secs(2);
     let router = router(Config {
@@ -175,7 +177,7 @@ async fn no_token_and_old_authorization_is_ignored() {
 #[tokio::test]
 async fn peer_must_be_loopback_or_tailscale_on_every_route() {
     let rig = rig();
-    let paths = ["/v1/health", "/apk", "/v1/conversations", "/v1/events", "/v1/models", "/v1/status", "/v1/status/events", "/nope"];
+    let paths = ["/v1/health", "/apk", "/v1/conversations", "/v1/events", "/v1/models", "/v1/usage", "/v1/status", "/v1/status/events", "/nope"];
     let refused: [IpAddr; 5] =
         ["10.0.0.2".parse().unwrap(), "192.168.1.5".parse().unwrap(), "8.8.8.8".parse().unwrap(), "100.128.0.1".parse().unwrap(), "::ffff:10.0.0.2".parse().unwrap()];
     for ip in refused {
@@ -468,6 +470,30 @@ async fn models() {
         let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).unwrap_or_default();
         assert!(stat.is_empty() || stat.contains(") Z "), "{stat}");
     }
+}
+
+#[tokio::test]
+async fn usage_route() {
+    let rig = rig();
+    let (status, ..) = rig.raw("GET", "/v1/usage", None, [10, 0, 0, 5], "").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    script(rig.dir.join("claude"), "exit 1");
+    script(rig.dir.join("codex"), "exec sleep 60");
+    script(rig.dir.join("grok"), r#"echo '{"status":"ok","plan":null,"period":"weekly","usedPercent":150}'"#);
+    let (status, headers, body) = rig.raw("GET", "/v1/usage?refresh=1", None, [127, 0, 0, 1], "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["cache-control"], "no-store");
+    let got: Value = serde_json::from_slice(&to_bytes(body, 1 << 16).await.unwrap()).unwrap();
+    assert!(got["time"].as_u64().is_some());
+    let providers = got["providers"].as_array().unwrap();
+    let engines: Vec<&str> = providers.iter().map(|p| p["engine"].as_str().unwrap()).collect();
+    assert_eq!(engines, ["claude", "codex", "grok"]);
+    assert_eq!((providers[0]["ok"].clone(), providers[0]["limits"].clone()), (json!(false), json!([])));
+    assert_eq!((providers[1]["ok"].clone(), providers[1]["error"].clone()), (json!(false), json!("시간 초과되었습니다.")));
+    assert_eq!(providers[2]["ok"], true);
+    assert_eq!(providers[2]["limits"][0]["used_percent"], 100.0);
+    assert_eq!(providers[2]["limits"][0]["resets_at"], Value::Null);
 }
 
 #[tokio::test]

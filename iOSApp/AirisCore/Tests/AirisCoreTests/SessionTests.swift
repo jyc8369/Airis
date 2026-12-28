@@ -21,6 +21,11 @@ private final class FakeAPI: RelayAPI, @unchecked Sendable {
     func interrupt(_ id: Int) async throws {}
     func switchEngine(_ id: Int, engine: Engine, model: String?, effort: String?) async throws -> Conversation { conversations[0] }
     func delete(_ id: Int) async throws {}
+    var usageError: Error?
+    func usage(refresh: Bool) async throws -> UsageResponse {
+        if let usageError { throw usageError }
+        return UsageResponse(providers: [UsageProvider(engine: "claude", ok: true, limits: [UsageLimit(name: "5시간", usedPercent: 94)])])
+    }
     func events(ping: Int) -> AsyncThrowingStream<StreamItem, Error> {
         AsyncThrowingStream { c in lock.withLock { streams.append(c) } }
     }
@@ -106,5 +111,15 @@ final class SessionTests: XCTestCase {
     func testBackoff() {
         XCTAssertEqual(nextBackoff(1), 2)
         XCTAssertEqual(nextBackoff(200), 300)
+    }
+
+    func testUsageLoadsAndReportsOldServer() async throws {
+        let api = FakeAPI()
+        let session = try await start(api)
+        session.loadUsage(refresh: false)
+        try await wait("usage") { if case .ready = session.usage { return true }; return false }
+        api.usageError = APIError(status: 404, message: "없음")
+        session.loadUsage(refresh: true)
+        try await wait("old") { session.usage == .old }
     }
 }

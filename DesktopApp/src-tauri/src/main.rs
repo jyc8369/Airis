@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use airis_core::api::{Api, DEFAULT_SERVER, Error, normalize_server};
-use airis_core::{md, sse};
+use airis_core::{md, sse, usage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager, State, Url, WebviewUrl, WebviewWindowBuilder};
@@ -217,6 +217,16 @@ async fn delete_conversation(app: AppHandle, id: u64) -> Result<Value, String> {
     text(api(&app)?.delete(id).await)
 }
 
+/// 구독 사용량. 화면에 바로 그릴 결과로 돌려준다.
+#[tauri::command]
+async fn usage(app: AppHandle, refresh: bool) -> Result<usage::View, String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    let result = api(&app)?.usage(refresh).await;
+    Ok(usage::view(result, now))
+}
+
 #[tauri::command]
 async fn markdown(source: String) -> Vec<md::Node> {
     md::parse(&source)
@@ -279,6 +289,7 @@ fn main() {
             interrupt,
             switch_engine,
             delete_conversation,
+            usage,
             markdown,
             open_link,
         ])

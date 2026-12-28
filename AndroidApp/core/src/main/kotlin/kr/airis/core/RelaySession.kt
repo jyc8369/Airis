@@ -27,6 +27,7 @@ data class AppState(
     val models: ModelCatalog = emptyMap(),
     /** A message to show once. */
     val notice: String? = null,
+    val usage: UsageState = UsageState.Loading,
 ) {
     val anyRunning get() = conversations.any { it.state.active }
 }
@@ -138,6 +139,30 @@ class RelaySession(
         val body = e.body
         if (body is ServerEvent.Body.Finished) {
             conversations.find { it.id == e.id }?.let { onTurnFinished(it, body.done) }
+        }
+    }
+
+    /**
+     * Reads the subscription usage. Called only when the screen opens, on refresh, and when the app
+     * comes back to the front; there is no polling.
+     */
+    fun loadUsage(refresh: Boolean) {
+        val api = client
+        if (api == null) {
+            mutable.update { it.copy(usage = UsageState.Failed("서버 주소를 먼저 설정하세요.")) }
+            return
+        }
+        mutable.update { it.copy(usage = UsageState.Loading) }
+        scope.launch(requests) {
+            val next = try {
+                UsageState.Ready(usageCards(api.usage(refresh), now()))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e !is IOException && e !is SerializationException && e !is IllegalArgumentException) throw e
+                usageFailure(e)
+            }
+            mutable.update { it.copy(usage = next) }
         }
     }
 

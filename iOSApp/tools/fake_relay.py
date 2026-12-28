@@ -34,6 +34,18 @@ MODELS = {
 }
 
 
+def usage_body(refresh):
+    t = int(time.time() * 1000)
+    return {"time": t, "providers": [
+        {"engine": "claude", "ok": True, "error": None, "plan": None, "fetched": t,
+         "limits": [{"name": "5시간", "used_percent": 96.0 if refresh else 94.0, "resets_at": t + 12120000},
+                    {"name": "주간", "used_percent": 23.0, "resets_at": t + 5 * 86400000}]},
+        {"engine": "codex", "ok": False, "error": "로그인이 필요합니다.", "plan": None, "fetched": t, "limits": []},
+        {"engine": "grok", "ok": True, "error": None, "plan": "Premium", "fetched": t,
+         "limits": [{"name": "주간", "used_percent": 61.3, "resets_at": t + 2 * 86400000}]},
+    ]}
+
+
 def now():
     return int(time.time() * 1000)
 
@@ -115,6 +127,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"ok": True, "version": "fake"})
         if path == ["v1", "events"]:
             return self.events()
+        if path == ["v1", "usage"]:
+            if args.no_usage:
+                return self.reply(404, {"error": "not_found", "message": "없습니다."})
+            return self.reply(200, usage_body("refresh=1" in self.path))
         if path == ["v1", "models"]:
             if args.no_models:
                 return self.reply(404, {"error": "not_found", "message": "없습니다."})
@@ -200,6 +216,7 @@ parser.add_argument("--host", default="127.0.0.1")
 parser.add_argument("--port", type=int, default=8788)
 parser.add_argument("--flaky", action="store_true")
 parser.add_argument("--no-models", action="store_true")
+parser.add_argument("--no-usage", action="store_true")
 args = parser.parse_args()
 server = ThreadingHTTPServer((args.host, args.port), Handler)
 server.daemon_threads = True

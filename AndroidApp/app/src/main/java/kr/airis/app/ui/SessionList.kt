@@ -48,6 +48,7 @@ fun SessionListScreen(
     onSettings: () -> Unit,
     onRetry: () -> Unit,
     onPick: () -> Unit = {},
+    onUsage: () -> Unit = {},
 ) {
     var creating by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<Conversation?>(null) }
@@ -55,7 +56,10 @@ fun SessionListScreen(
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            TopBar("Airis") { IconAction(Icons.Settings, "설정", onSettings) }
+            TopBar("Airis") {
+                IconAction(Icons.Gauge, "사용량", onUsage)
+                IconAction(Icons.Settings, "설정", onSettings)
+            }
             linkText(state.link)?.let {
                 Text(
                     it,

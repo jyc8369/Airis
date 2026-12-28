@@ -31,6 +31,7 @@ not_found 404, busy 409, invalid 400, full 429, storage 500, closed 503; plus fo
 | POST /v1/conversations/{id}/engine | `{"engine":"codex","model"?,"effort"?}` | Conversation |
 | DELETE /v1/conversations/{id} | | `{"ok":true}` |
 | GET /v1/events?ping=<seconds> | | Server-Sent Events, all conversations |
+| GET /v1/usage?refresh=1 | | `{"time","providers":[...]}`, 사용량 (아래) |
 
 ## Models
 `{"claude":[{"id":"opus","label":"Opus","efforts":["low","medium","high","xhigh","max"]}],"codex":[...],"grok":[...]}`
@@ -67,6 +68,29 @@ Order when (re)loading: open `/v1/events` first, wait for the 200 response, then
 the conversation, so nothing falls between them (buffer events until the history arrives).
 `n` and `cursor` start again from 0 when the server restarts: after every reload replace the stored
 cursor with the new one, even if it is smaller; never keep the maximum.
+
+## 사용량 (읽기 전용)
+
+Claude, Codex, Grok CLI에 남은 한도만 묻는다. 모델은 부르지 않는다. 항상 세 제공자를 `claude`, `codex`, `grok` 순서로 준다.
+
+```
+{"time":<unix ms>,"providers":[
+ {"engine":"claude","ok":true,"error":null,"plan":null,"fetched":<unix ms>,
+  "limits":[{"name":"5시간","used_percent":94.0,"resets_at":<unix ms|null>},{"name":"주간","used_percent":23.0,"resets_at":...}]},
+ {"engine":"codex", ...},
+ {"engine":"grok","ok":true,"error":null,"plan":"Premium","fetched":...,"limits":[{"name":"주간","used_percent":61.3,"resets_at":...}]}
+]}
+```
+
+- 실패하면 `ok:false`, `error`는 짧은 한국어 문장, `limits`는 `[]`다. CLI의 원문, 경로, 계정 정보는 응답에도 로그에도 싣지 않는다.
+- `used_percent`는 0..100. 이름은 짧은 한국어이며 범위가 있으면 `주간 · Opus`처럼 뒤에 붙는다.
+- 제공자 하나는 25초를 넘기면 끝낸다. 하나가 실패해도 나머지는 그대로 답한다.
+- 답은 60초 기억한다. `refresh=1`은 마지막 조회 뒤 10초가 지났을 때만 다시 묻는다. 겹친 요청은 한 번의 조회를 함께 받는다.
+- 응답은 `Cache-Control: no-store`다.
+
+```
+curl http://100.64.0.1:8788/v1/usage
+```
 
 ## 상태 (읽기 전용)
 

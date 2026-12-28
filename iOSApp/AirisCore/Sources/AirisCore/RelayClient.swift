@@ -37,6 +37,8 @@ public protocol RelayAPI: Sendable {
     func interrupt(_ id: Int) async throws
     func switchEngine(_ id: Int, engine: Engine, model: String?, effort: String?) async throws -> Conversation
     func delete(_ id: Int) async throws
+    /// 구독 사용량. 404는 예전 서버라는 뜻이다.
+    func usage(refresh: Bool) async throws -> UsageResponse
     /// Ends or throws when the connection does; the caller reconnects.
     func events(ping: Int) -> AsyncThrowingStream<StreamItem, Error>
 }
@@ -186,6 +188,10 @@ public struct RelayClient: RelayAPI {
         } catch let e as APIError where e.status == 404 {
             return [:]
         }
+    }
+
+    public func usage(refresh: Bool) async throws -> UsageResponse {
+        try await decode(UsageResponse.self, request("GET", refresh ? "/v1/usage?refresh=1" : "/v1/usage"))
     }
 
     public func history(_ id: Int) async throws -> Snapshot {

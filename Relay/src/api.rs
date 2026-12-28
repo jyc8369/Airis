@@ -32,6 +32,7 @@ use crate::access::{self, Refusal};
 use crate::adapter::{Done, Event};
 use crate::models::{Models, Sources};
 use crate::sessions::{Engine, Error, Manager, Notice, Update};
+use crate::usage::Usage;
 
 pub const MAX_BODY: usize = 256 * 1024;
 pub const MAX_STREAMS: usize = 8;
@@ -60,6 +61,7 @@ struct App {
     apk: PathBuf,
     stop: watch::Receiver<bool>,
     models: Models,
+    usage: Usage,
     streams: Arc<Mutex<Streams>>,
     status_streams: Arc<Mutex<Streams>>,
     clock: Arc<Mutex<Clock>>,
@@ -118,12 +120,14 @@ pub fn router(config: Config) -> Router {
             }
         });
     }
+    let usage_state = Usage::new(config.models.clone());
     let app = Arc::new(App {
         manager: config.manager,
         bind: config.bind,
         apk: config.apk,
         stop: config.stop,
         models: Models::new(config.models),
+        usage: usage_state,
         streams: Arc::default(),
         status_streams: Arc::default(),
         clock,
@@ -140,6 +144,7 @@ pub fn router(config: Config) -> Router {
         .route("/v1/conversations/{id}/engine", post(switch))
         .route("/v1/events", get(events))
         .route("/v1/models", get(models))
+        .route("/v1/usage", get(usage))
         .route("/v1/status", get(status_now))
         .route("/v1/status/events", get(status_events))
         .fallback(missing)
@@ -241,6 +246,12 @@ async fn health() -> Json<Value> {
 
 async fn models(State(app): Shared) -> Json<Value> {
     Json(json!(*app.models.get().await))
+}
+
+/// 세 CLI의 남은 한도. 60초 기억하며, `refresh=1`은 10초보다 오래된 답만 새로 만든다.
+async fn usage(State(app): Shared, RawQuery(query): RawQuery) -> Response {
+    let refresh = query.as_deref().is_some_and(|q| q.split('&').any(|p| p == "refresh=1"));
+    no_store(Json(app.usage.get(refresh).await.json()).into_response())
 }
 
 async fn list(State(app): Shared) -> Answer {
