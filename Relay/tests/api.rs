@@ -138,7 +138,12 @@ impl Rig {
 
     async fn stream(&self, path: &str) -> (StatusCode, BodyDataStream) {
         let (status, _, out) = self.raw("GET", path, None, [127, 0, 0, 1], "").await;
-        (status, out.into_data_stream())
+        let mut stream = out.into_data_stream();
+        // 대화 이벤트 흐름은 열자마자 한 줄을 보낸다(iOS가 연결이 열린 것을 알 수 있어야 한다).
+        if status == StatusCode::OK && path.starts_with("/v1/events") {
+            assert_eq!(chunk(&mut stream).await, ": connected\n\n");
+        }
+        (status, stream)
     }
 
     async fn create(&self) -> u64 {

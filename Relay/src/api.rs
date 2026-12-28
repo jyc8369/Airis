@@ -20,7 +20,7 @@ use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use futures_util::stream;
+use futures_util::{StreamExt, stream};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -347,7 +347,9 @@ async fn events(State(app): Shared, RawQuery(query): RawQuery) -> Result<Respons
         }
     });
     let keep_alive = KeepAlive::new().interval(Duration::from_secs(ping)).text("ping");
-    Ok(Sse::new(events).keep_alive(keep_alive).into_response())
+    // 연결하자마자 한 줄을 보낸다. iOS는 본문의 첫 바이트가 올 때까지 연결이 열린 것을 알려 주지 않는다.
+    let hello = stream::once(async { Ok::<_, Infallible>(SseEvent::default().comment("connected")) });
+    Ok(Sse::new(hello.chain(events)).keep_alive(keep_alive).into_response())
 }
 
 /// 상태 창이 읽는 값. 대화 제목이나 내용은 없다.

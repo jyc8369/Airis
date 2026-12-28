@@ -60,6 +60,8 @@ that sends no complete request header for 30 s is closed, including an idle keep
 
 Also served: `GET /apk` (the Android app file, 404 if absent). Typing `http://100.64.0.1:8788/apk` in a phone browser works, since it sends no `Origin` and `Sec-Fetch-Site: none`.
 
+On connect, `/v1/events` first sends the comment `: connected` (iOS reports the stream as open only after the first byte).
+
 A comment line `: ping` is sent every `ping` seconds (query parameter, default 60, clamped to
 20..600; a longer interval saves battery on mobile clients). Clients reconnect with backoff, reload the open
 conversation, and ignore events whose `n` is not above its `cursor` for that conversation.
