@@ -28,45 +28,56 @@ struct EngineSheet: View {
     var body: some View {
         let options = app.session.models[engine] ?? []
         let chosen = options.first { $0.id == model }
+        let efforts = chosen?.efforts ?? []
 
         ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(title).font(.title3.weight(.semibold)).padding(.bottom, 4)
-                ForEach(Engine.allCases) { item in
-                    Button {
-                        if item != engine {
-                            engine = item
-                            model = nil
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title).font(.title3.weight(.semibold)).padding(.bottom, 8)
+
+                section("엔진") {
+                    ForEach(Engine.allCases) { item in
+                        choice(item.label, selected: item == engine, id: "engine-\(item.rawValue)",
+                               leading: { EngineDot(engine: item) }) {
+                            if item != engine {
+                                engine = item
+                                model = nil
+                                effort = nil
+                            }
+                        }
+                    }
+                }
+
+                section("모델") {
+                    choice("기본값", selected: model == nil, id: "model-default", leading: { EmptyView() }) {
+                        selectModel(nil, options: options)
+                    }
+                    ForEach(options) { option in
+                        choice(option.label, selected: option.id == model, id: "model-\(option.id)", leading: { EmptyView() }) {
+                            selectModel(option.id, options: options)
+                        }
+                    }
+                }
+
+                if !efforts.isEmpty {
+                    section("추론 강도") {
+                        choice("기본값", selected: effort == nil, id: "effort-default", leading: { EmptyView() }) {
                             effort = nil
                         }
-                    } label: {
-                        HStack(spacing: 12) {
-                            EngineDot(engine: item)
-                            Text(item.label)
-                            Spacer()
-                            if item == engine { Image(systemName: "checkmark") }
+                        ForEach(efforts, id: \.self) { value in
+                            choice(value, selected: value == effort, id: "effort-\(value)", leading: { EmptyView() }) {
+                                effort = value
+                            }
                         }
-                        .padding(16)
-                        .background(item == engine ? Style.bubble : Style.surface,
-                                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("engine-\(item.rawValue)")
-                }
-                row("모델", value: chosen?.label ?? model, id: "model", options: options.map { ($0.id, $0.label) }) { id in
-                    model = id
-                    if let effort, !(options.first { $0.id == id }?.efforts.contains(effort) ?? false) {
-                        self.effort = nil
                     }
                 }
-                row("추론 강도", value: effort, id: "effort", options: (chosen?.efforts ?? []).map { ($0, $0) }) { effort = $0 }
+
                 Button(confirm) {
                     onConfirm(engine, model, effort)
                     dismiss()
                 }
                 .buttonStyle(PrimaryButtonStyle())
                 .accessibilityIdentifier("engine-confirm")
-                .padding(.top, 6)
+                .padding(.top, 14)
             }
             .foregroundStyle(Style.primary)
             .padding(20)
@@ -76,24 +87,46 @@ struct EngineSheet: View {
         .presentationBackground(Color(white: 0.08))
     }
 
-    /// A row that opens a list; the first choice is always the default.
-    private func row(_ label: String, value: String?, id: String, options: [(String, String)],
-                     pick: @escaping (String?) -> Void) -> some View {
-        Menu {
-            Button("기본값") { pick(nil) }
-            ForEach(options, id: \.0) { option in
-                Button(option.1) { pick(option.0) }
-            }
-        } label: {
-            HStack {
-                Text(label).foregroundStyle(Style.secondary)
-                Spacer()
-                Text(value ?? "기본값").lineLimit(1)
-                Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(Style.muted)
+    private func selectModel(_ id: String?, options: [ModelOption]) {
+        model = id
+        // An effort the new model does not accept is dropped.
+        if let effort, !(options.first { $0.id == id }?.efforts.contains(effort) ?? false) {
+            self.effort = nil
+        }
+    }
+
+    private func section<Content: View>(_ name: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(name)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Style.secondary)
+                .padding(.top, 10)
+            content()
+        }
+    }
+
+    /// One row of a list: the checkmark marks the current choice.
+    private func choice<Leading: View>(_ label: String, selected: Bool, id: String,
+                                       @ViewBuilder leading: () -> Leading,
+                                       action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                leading()
+                Text(label).lineLimit(1)
+                Spacer(minLength: 8)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.body.weight(.semibold))
+                }
             }
             .padding(16)
-            .background(Style.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(selected ? Style.bubble : Style.surface,
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
-        .accessibilityIdentifier("pick-\(id)")
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier(id)
     }
 }

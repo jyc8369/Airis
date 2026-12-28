@@ -5,35 +5,15 @@ struct ChatView: View {
     let id: Int
 
     @Environment(AppModel.self) private var model
-    @State private var switching = false
 
     var body: some View {
         let session = model.session
         let chat = session.chat?.id == id ? session.chat : nil
-        let engine = chat?.info?.engine
 
         VStack(spacing: 0) {
             TitleBar(title: chat?.info?.displayTitle ?? "대화", subtitle: session.link.message,
                      onBack: { model.path = [] }) {
-                if let engine {
-                    Button {
-                        // The keyboard must not stay up over the sheet.
-                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                        session.loadModels()
-                        switching = true
-                    } label: {
-                        HStack(spacing: 7) {
-                            EngineDot(engine: engine)
-                            Text(engine.label).font(.system(.footnote, design: .rounded).weight(.semibold))
-                            Image(systemName: "chevron.up.chevron.down").font(.system(size: 9))
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(height: 32)
-                        .overlay(Capsule().stroke(Style.separator, lineWidth: 1))
-                    }
-                    .accessibilityLabel("엔진 바꾸기")
-                    .accessibilityIdentifier("switch-engine")
-                }
+                EmptyView()
             }
             if let chat {
                 Transcript(chat: chat)
@@ -44,14 +24,6 @@ struct ChatView: View {
         }
         .foregroundStyle(Style.primary)
         .background(Style.background.ignoresSafeArea())
-        .sheet(isPresented: $switching) {
-            if let info = chat?.info {
-                EngineSheet(title: "엔진 바꾸기", confirm: "바꾸기", engine: info.engine,
-                            model: info.model, effort: info.effort) { engine, chosen, effort in
-                    session.switchEngine(id, engine: engine, model: chosen, effort: effort)
-                }
-            }
-        }
     }
 }
 

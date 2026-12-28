@@ -48,6 +48,13 @@ final class AirisUITests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
     }
 
+    /// The composer's model pill shows its value: the model (or engine) label and the effort.
+    private func pill(_ value: String, _ timeout: TimeInterval = 15) {
+        let match = NSPredicate(format: "value == %@", value)
+        let expectation = XCTNSPredicateExpectation(predicate: match, object: element("model-pill"))
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation], timeout: timeout), .completed, "pill value \(value)")
+    }
+
     private func appear(_ e: XCUIElement, _ timeout: TimeInterval = 15, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(e.waitForExistence(timeout: timeout), "\(e) did not appear", file: file, line: line)
     }
@@ -78,17 +85,15 @@ final class AirisUITests: XCTestCase {
         // New conversation with engine, model and effort from the lists.
         element("new-conversation").tap()
         appear(element("engine-claude"))
-        element("pick-model").tap()
         appear(app.buttons["Opus"])
         app.buttons["Opus"].tap()
-        element("pick-effort").tap()
         appear(app.buttons["high"])
         app.buttons["high"].tap()
         shot("01-new-conversation")
         element("engine-confirm").tap()
         gone(element("engine-confirm"))
         appear(element("message-input"))
-        appear(text(containing: "opus · high"))
+        pill("Opus High")
 
         // Send and watch the answer arrive.
         type("상태를 알려 줘")
@@ -128,11 +133,11 @@ final class AirisUITests: XCTestCase {
         shot("05-stopped")
 
         // Change the engine of an existing conversation.
-        element("switch-engine").tap()
+        element("model-pill").tap()
         appear(element("engine-grok"))
         element("engine-grok").tap()
         element("engine-confirm").tap()
-        appear(text(containing: "Grok"))
+        pill("Grok")
 
         element("back").tap()
         appear(element("conversation"))
