@@ -9,7 +9,7 @@ android {
     buildToolsVersion = "37.0.0"
 
     defaultConfig {
-        applicationId = "kr.airis.app"
+        applicationId = "jyc8369.airis.app"
         minSdk = 29
         targetSdk = 37
         versionCode = 2
