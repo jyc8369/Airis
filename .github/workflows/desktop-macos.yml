@@ -1,0 +1,33 @@
+# 손으로만 실행한다(Actions → macOS → Run workflow). Apple 개발자 서명 없이 만든다(ad-hoc).
+name: macOS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - name: Toolchain
+        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - name: Tests
+        working-directory: DesktopApp
+        run: |
+          cargo test -p airis-core
+          node --test tests/state.test.js
+      - name: Build
+        working-directory: DesktopApp/src-tauri
+        env:
+          APPLE_SIGNING_IDENTITY: "-"
+        run: npx -y @tauri-apps/cli@2 build --target universal-apple-darwin --bundles app,dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: airis-macos
+          path: DesktopApp/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 7
