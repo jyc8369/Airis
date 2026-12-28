@@ -456,7 +456,14 @@ async fn leftover_announced_before_next_turn_is_suppressed() {
     let done = turn(&mut h).await.1;
     assert!(done.ok);
     assert_eq!(done.text, "answer 2");
-    assert!(interrupted(&dir, "turn-left"));
+    // 끄기 요청은 보냈어도 가짜 CLI가 아직 읽어 적기 전일 수 있다.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !interrupted(&dir, "turn-left") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("turn-left not interrupted");
     close(h).await;
 }
 
