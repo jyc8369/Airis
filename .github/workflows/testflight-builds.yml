@@ -1,0 +1,52 @@
+# 손으로만 실행한다. TestFlight 빌드를 조회하고, 정한 버전의 빌드를 만료시킨다(만료는 되돌릴 수 없다).
+name: TestFlight builds
+
+on:
+  workflow_dispatch:
+    inputs:
+      expire_prefix:
+        description: "만료할 버전의 앞부분 (예: 1.). 비우면 조회만 한다"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  builds:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: List and expire
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          PREFIX: ${{ inputs.expire_prefix }}
+        run: |
+          pip install -q 'pyjwt[crypto]'
+          python3 - <<'PY'
+          import json, os, time, urllib.request, urllib.parse, jwt
+          token = jwt.encode({"iss": os.environ["ASC_ISSUER_ID"], "exp": int(time.time()) + 600, "aud": "appstoreconnect-v1"},
+                             os.environ["ASC_KEY_P8"], algorithm="ES256", headers={"kid": os.environ["ASC_KEY_ID"]})
+          def call(method, path, body=None):
+              r = urllib.request.Request("https://api.appstoreconnect.apple.com" + path, method=method,
+                                         data=json.dumps(body).encode() if body else None,
+                                         headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+              with urllib.request.urlopen(r, timeout=60) as res:
+                  return json.load(res)
+          app = call("GET", "/v1/apps?filter[bundleId]=jyc8369.airis.app")["data"][0]["id"]
+          def builds():
+              d = call("GET", f"/v1/builds?filter[app]={app}&include=preReleaseVersion&limit=200&sort=-uploadedDate")
+              versions = {i["id"]: i["attributes"]["version"] for i in d.get("included", []) if i["type"] == "preReleaseVersions"}
+              for b in d["data"]:
+                  v = versions.get(((b["relationships"].get("preReleaseVersion") or {}).get("data") or {}).get("id"), "?")
+                  yield b["id"], v, b["attributes"]
+          prefix = os.environ.get("PREFIX", "")
+          for bid, v, a in list(builds()):
+              if prefix and v.startswith(prefix) and not a["expired"]:
+                  call("PATCH", f"/v1/builds/{bid}", {"data": {"type": "builds", "id": bid, "attributes": {"expired": True}}})
+                  print("expired now:", v, a["version"])
+          for bid, v, a in builds():
+              print("BUILD", v, "build", a["version"], a["processingState"], "expired" if a["expired"] else "active")
+          PY
