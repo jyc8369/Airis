@@ -8,6 +8,11 @@ on:
         description: "TestFlight에 올리기"
         type: boolean
         default: false
+  workflow_call:
+    inputs:
+      testflight:
+        type: boolean
+        default: false
 
 permissions:
   contents: read

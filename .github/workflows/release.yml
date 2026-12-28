@@ -1,0 +1,90 @@
+# v로 시작하는 태그를 올리면 실행한다. 예: git tag v0.2.0 && git push origin v0.2.0
+# 결과는 초안(draft) 릴리즈다. 내용을 확인하고 GitHub에서 Publish를 눌러야 공개된다.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Tag matches app versions
+        run: |
+          want="${GITHUB_REF_NAME#v}"
+          android=$(sed -n 's/^ *versionName = "\(.*\)"/\1/p' AndroidApp/app/build.gradle.kts)
+          desktop=$(jq -r .version DesktopApp/src-tauri/tauri.conf.json)
+          [ "$want" = "$android" ] && [ "$want" = "$desktop" ] || {
+            echo "::error::태그 $want 와 앱 버전이 다릅니다 (Android $android, Desktop $desktop)."; exit 1; }
+
+  server:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Test and build
+        working-directory: Relay
+        run: |
+          cargo test
+          cargo build --release
+          tar czf "$RUNNER_TEMP/airis-relay.tar.gz" -C target/release airis-relay -C ../.. units README.md API.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: airis-server
+          path: ${{ runner.temp }}/airis-relay.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  android:
+    needs: version
+    uses: ./.github/workflows/android.yml
+    secrets: inherit
+  windows:
+    needs: version
+    uses: ./.github/workflows/desktop-windows.yml
+  macos:
+    needs: version
+    uses: ./.github/workflows/desktop-macos.yml
+    secrets: inherit
+  ios:
+    needs: version
+    uses: ./.github/workflows/ios.yml
+    with:
+      testflight: true
+    secrets: inherit
+
+  # iOS는 TestFlight로 가므로 릴리즈 파일이 없고, 실패해도 릴리즈를 막지 않는다.
+  release:
+    needs: [server, android, windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          path: in
+      - name: Create draft release
+        run: |
+          mkdir out
+          v="$GITHUB_REF_NAME"
+          cp in/airis-apk/*.apk "out/airis-$v-android.apk"
+          cp in/airis-windows/*.exe "out/airis-$v-windows-x64.exe"
+          cp in/airis-macos/*.dmg "out/airis-$v-macos-universal.dmg"
+          cp in/airis-server/*.tar.gz "out/airis-$v-server-linux-x64.tar.gz"
+          (cd out && sha256sum * > SHA256SUMS.txt)
+          gh release create "$v" out/* -R "$GITHUB_REPOSITORY" --draft --verify-tag --title "Airis $v" --generate-notes
+      # 공개 저장소의 artifact는 로그인한 누구나 받을 수 있으므로 릴리즈에 옮긴 뒤 지운다.
+      - name: Delete build artifacts
+        if: always()
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[].id' |
+            while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"; done

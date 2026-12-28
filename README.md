@@ -34,6 +34,12 @@ cd AndroidApp
 ./gradlew :app:assembleDebug
 ```
 
+## 릴리즈 만들기
+
+1. Android(`versionName`, `versionCode`)와 데스크톱(`tauri.conf.json`)의 버전을 올립니다.
+2. `git tag v0.2.0 && git push origin v0.2.0`
+3. GitHub의 Releases에 생긴 초안을 확인하고 **Publish**를 누릅니다. iOS는 TestFlight에 올라갑니다.
+
 ## 라이선스
 
 [MIT](LICENSE)
