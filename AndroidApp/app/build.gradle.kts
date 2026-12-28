@@ -30,6 +30,19 @@ android {
         }
     }
 
+    // 배포용 키: local/release.keystore와 local/release.pass가 있을 때만 release 빌드에 서명한다.
+    val releaseKey = rootProject.file("local/release.keystore")
+    val releasePass = rootProject.file("local/release.pass")
+    if (releaseKey.exists() && releasePass.exists()) {
+        val release = signingConfigs.create("release") {
+            storeFile = releaseKey
+            storePassword = releasePass.readText().trim()
+            keyAlias = "airis"
+            keyPassword = releasePass.readText().trim()
+        }
+        buildTypes.getByName("release").signingConfig = release
+    }
+
     buildFeatures { compose = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
