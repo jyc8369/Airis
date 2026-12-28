@@ -1,0 +1,30 @@
+# 손으로만 실행한다(Actions → Windows → Run workflow). 코드 서명 없이 만든다.
+name: Windows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - name: Tests
+        working-directory: DesktopApp
+        run: |
+          cargo test -p airis-core
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --test tests/state.test.js
+      - name: Build
+        working-directory: DesktopApp
+        run: cargo build --release -p airis
+      - uses: actions/upload-artifact@v4
+        with:
+          name: airis-windows
+          path: DesktopApp/target/release/Airis.exe
+          if-no-files-found: error
+          retention-days: 7
