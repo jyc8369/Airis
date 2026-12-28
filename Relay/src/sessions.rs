@@ -213,6 +213,7 @@ enum Request {
     Delete(Id, Reply<Result<(), Error>>),
     Switch(Id, Engine, Option<String>, Option<String>, Reply<Result<Info, Error>>),
     History(Id, u64, Reply<Result<Snapshot, Error>>),
+    Busy(Reply<usize>),
     Shutdown(Reply<()>),
 }
 
@@ -297,6 +298,11 @@ impl Manager {
 
     pub async fn history(&self, id: Id, after_seq: u64) -> Result<Snapshot, Error> {
         self.ask(|r| Request::History(id, after_seq, r)).await?
+    }
+
+    /// 작업 중이거나 밀린 말이 있는 대화의 수.
+    pub async fn busy(&self) -> Result<usize, Error> {
+        self.ask(Request::Busy).await
     }
 
     /// 뒤처지면(`Lagged`) `history`를 다시 읽는다.
@@ -543,6 +549,10 @@ impl Core {
         match request {
             Request::Create(engine, title, model, effort, reply) => {
                 let _ = reply.send(self.create(engine, title, model, effort));
+            }
+            Request::Busy(reply) => {
+                let count = self.conversations.values().filter(|c| matches!(c.state(), State::Running | State::Queued));
+                let _ = reply.send(count.count());
             }
             Request::List(reply) => {
                 let mut all: Vec<Info> = self.conversations.values().map(Conversation::info).collect();

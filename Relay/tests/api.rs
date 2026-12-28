@@ -70,6 +70,7 @@ fn rig() -> Rig {
     let router = router(Config {
         manager: manager.clone(),
         token: TOKEN.into(),
+        status_token: "status-token-status-token-x".into(),
         apk: dir.join("airis.apk"),
         stop: stopped,
         models,

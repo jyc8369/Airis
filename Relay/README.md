@@ -12,7 +12,7 @@ AI CLI(Claude, Codex, Grok)를 켜 둔 채 대화하는 중계. 핵심 라이브
 | `src/grok.rs` | Grok CLI 어댑터 |
 | `src/proc.rs` | CLI 프로세스의 환경 설정과 딸린 프로세스까지의 정리 |
 | `src/sessions.rs` | 대화 관리자 |
-| `src/api.rs` | HTTP API (약속은 `API.md`) |
+| `src/api.rs` | HTTP API (약속은 `API.md`, 상태 `/v1/status*`는 상태 토큰으로만 받음) |
 | `src/bin/airis-relay.rs` | 서버 |
 
 ## 대화 관리자
@@ -53,6 +53,7 @@ Environment=AIRIS_RELAY_PROMPT_FILE=/etc/airis-relay/prompt.txt
 |---|---|
 | `AIRIS_RELAY_BIND` | `127.0.0.1:8788` (`0.0.0.0`은 거절) |
 | `AIRIS_RELAY_TOKEN_FILE` | `/etc/airis-relay/token` |
+| `AIRIS_RELAY_STATUS_TOKEN_FILE` | `/etc/airis-relay/status-token` (상태 경로 전용, 접속 토큰과 달라야 함) |
 | `AIRIS_RELAY_STATE` | `/var/lib/airis-relay` (대화 기록) |
 | `AIRIS_RELAY_CWD` | 서버의 현재 폴더 (CLI의 작업 폴더) |
 | `AIRIS_RELAY_APK` | `/var/lib/airis-relay/airis.apk` (`GET /apk`, 인증 없음) |

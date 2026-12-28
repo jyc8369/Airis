@@ -51,6 +51,12 @@ async fn run() -> Result<(), String> {
     let prompt = load_prompt()?;
     let token_file = PathBuf::from(var("AIRIS_RELAY_TOKEN_FILE", "/etc/airis-relay/token"));
     let token = api::load_token(&token_file).map_err(|e| format!("토큰 파일 {}: {e}", token_file.display()))?;
+    let status_file = PathBuf::from(var("AIRIS_RELAY_STATUS_TOKEN_FILE", "/etc/airis-relay/status-token"));
+    let status_token =
+        api::load_token(&status_file).map_err(|e| format!("상태 토큰 파일 {}: {e}", status_file.display()))?;
+    if status_token == token {
+        return Err("상태 토큰 파일과 접속 토큰 파일의 값이 같습니다. 따로 두세요.".into());
+    }
 
     let fail = |e: std::io::Error| format!("신호를 받을 수 없습니다: {e}");
     let mut terminate = signal(SignalKind::terminate()).map_err(fail)?;
@@ -80,6 +86,7 @@ async fn run() -> Result<(), String> {
     let router = api::router(Config {
         manager: manager.clone(),
         token,
+        status_token,
         apk: var("AIRIS_RELAY_APK", "/var/lib/airis-relay/airis.apk").into(),
         stop: stopped,
         models: Sources::new(cwd),

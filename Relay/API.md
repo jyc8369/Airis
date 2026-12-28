@@ -63,3 +63,22 @@ Order when (re)loading: open `/v1/events` first, wait for the 200 response, then
 the conversation, so nothing falls between them (buffer events until the history arrives).
 `n` and `cursor` start again from 0 when the server restarts: after every reload replace the stored
 cursor with the new one, even if it is smaller; never keep the maximum.
+
+## 상태 (읽기 전용)
+
+다른 프로그램이 Airis가 작업 중인지 보는 용도다. 인증은 상태 토큰(`AIRIS_RELAY_STATUS_TOKEN_FILE`, 기본값 `/etc/airis-relay/status-token`)으로만 한다. 이 경로에서 접속 토큰은 401, 상태 토큰은 위 경로 말고는 모두 401이다. 틀린 토큰은 같은 제한(1분에 10번)을 받는다.
+
+| Method, path | Response |
+|---|---|
+| GET /v1/status | `{"version":1,"state":"idle\|working\|unknown","since":<unix ms>,"time":<unix ms>,"sources":[{"name":"app","state":"idle\|working\|unknown","active":<n>}]}` |
+| GET /v1/status/events | Server-Sent Events. 연결하면 지금 상태를, 상태나 흐름 수가 바뀔 때마다 전체를 보낸다 |
+
+- `app`: 작업 중이거나 밀린 말이 있는 대화가 하나라도 있으면 `working`. `active`는 그런 대화의 수다. 관리자가 응답하지 않으면 `unknown`.
+- `state`: 하나라도 `working`이면 `working`, 아니고 `unknown`이 있으면 `unknown`, 모두 `idle`이면 `idle`.
+- `since`: 전체 `state`가 마지막으로 바뀐 때. 서버를 켠 때부터 센다.
+- 제목이나 내용은 없다. 응답은 `Cache-Control: no-store`다.
+- `: ping`은 60초마다 온다. 흐름은 동시에 4개까지이며, 다섯째가 열리면 가장 오래된 흐름을 닫는다.
+
+```
+curl -H "Authorization: Bearer <상태 토큰>" http://100.64.0.1:8788/v1/status
+```

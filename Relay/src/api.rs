@@ -11,7 +11,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::BytesRejection;
@@ -37,9 +37,12 @@ use crate::sessions::{Engine, Error, Manager, Notice, Update};
 pub const MAX_BODY: usize = 256 * 1024;
 pub const MAX_STREAMS: usize = 8;
 pub const MAX_DOWNLOADS: usize = 4;
+pub const MAX_STATUS_STREAMS: usize = 4;
 /// 이벤트 흐름의 ping 간격(초). 휴대폰은 배터리를 아끼려고 길게 잡는다.
 const PING_DEFAULT: u64 = 60;
 const PING_RANGE: (u64, u64) = (20, 600);
+/// 상태 흐름의 ping 간격(초). 계약대로 고정이다.
+const STATUS_PING: Duration = Duration::from_secs(60);
 /// 틀린 토큰에 대한 답은 이만큼 늦춘다.
 const AUTH_DELAY: Duration = Duration::from_millis(500);
 /// 한 주소가 `AUTH_WINDOW` 안에 이만큼 틀리면 그동안 틀린 토큰에는 429를 낸다. 맞는 토큰은 늘 받는다.
@@ -51,6 +54,8 @@ const MIN_TOKEN: usize = 16;
 pub struct Config {
     pub manager: Manager,
     pub token: String,
+    /// 상태 경로(`/v1/status*`)만 받는 읽기 전용 토큰. 접속 토큰과 달라야 한다.
+    pub status_token: String,
     pub apk: PathBuf,
     /// `true`가 되면 열린 이벤트 흐름을 끝낸다.
     pub stop: watch::Receiver<bool>,
@@ -61,10 +66,13 @@ pub struct Config {
 struct App {
     manager: Manager,
     token: String,
+    status_token: String,
     apk: PathBuf,
     stop: watch::Receiver<bool>,
     models: Models,
-    streams: Mutex<Streams>,
+    streams: Arc<Mutex<Streams>>,
+    status_streams: Arc<Mutex<Streams>>,
+    clock: Arc<Mutex<Clock>>,
     downloads: Arc<Semaphore>,
     failures: Mutex<HashMap<IpAddr, (u32, Instant)>>,
 }
@@ -77,12 +85,25 @@ struct Streams {
 }
 
 /// 흐름이 끝나면 자리를 비운다.
-struct Slot(Arc<App>, u64);
+struct Slot(Arc<Mutex<Streams>>, u64);
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        lock(&self.0.streams).open.retain(|(id, _)| *id != self.1);
+        lock(&self.0).open.retain(|(id, _)| *id != self.1);
     }
+}
+
+/// 자리를 잡는다. 자리가 없으면 가장 오래된 흐름을 끝낸다. 사라진 연결이 새 연결을 막지 않게 한다.
+fn admit(streams: &Arc<Mutex<Streams>>, max: usize) -> (Slot, oneshot::Receiver<()>) {
+    let mut streams_now = lock(streams);
+    while streams_now.open.len() >= max {
+        streams_now.open.pop_front();
+    }
+    streams_now.last += 1;
+    let (sender, evicted) = oneshot::channel();
+    let id = streams_now.last;
+    streams_now.open.push_back((id, sender));
+    (Slot(streams.clone(), id), evicted)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -92,13 +113,32 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 type Shared = State<Arc<App>>;
 
 pub fn router(config: Config) -> Router {
+    let clock = Arc::new(Mutex::new(Clock { state: "idle", since: now_ms() }));
+    // 상태가 바뀐 때를 놓치지 않도록, 보는 이가 없어도 알림마다 시계를 맞춘다.
+    if let Ok(mut notices) = config.manager.subscribe() {
+        let (manager, clock) = (config.manager.clone(), clock.clone());
+        tokio::spawn(async move {
+            loop {
+                match notices.recv().await {
+                    Err(RecvError::Closed) => break,
+                    Ok(notice) if !changed(&notice.update) => {}
+                    _ => {
+                        read(&manager, &clock).await;
+                    }
+                }
+            }
+        });
+    }
     let app = Arc::new(App {
         manager: config.manager,
         token: config.token,
+        status_token: config.status_token,
         apk: config.apk,
         stop: config.stop,
         models: Models::new(config.models),
-        streams: Mutex::default(),
+        streams: Arc::default(),
+        status_streams: Arc::default(),
+        clock,
         downloads: Arc::new(Semaphore::new(MAX_DOWNLOADS)),
         failures: Mutex::default(),
     });
@@ -111,10 +151,15 @@ pub fn router(config: Config) -> Router {
         .route("/v1/events", get(events))
         .route("/v1/models", get(models))
         .route_layer(middleware::from_fn_with_state(app.clone(), authorize));
+    let status = Router::new()
+        .route("/v1/status", get(status_now))
+        .route("/v1/status/events", get(status_events))
+        .route_layer(middleware::from_fn_with_state(app.clone(), authorize_status));
     Router::new()
         .route("/v1/health", get(health))
         .route("/apk", get(apk))
         .merge(private)
+        .merge(status)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(app)
 }
@@ -167,12 +212,21 @@ fn same(given: &[u8], expected: &[u8]) -> bool {
 }
 
 async fn authorize(State(app): Shared, request: Request, next: Next) -> Response {
+    guard(&app, &app.token, request, next).await
+}
+
+/// 상태 경로는 상태 토큰만 받는다. 접속 토큰으로는 401이다.
+async fn authorize_status(State(app): Shared, request: Request, next: Next) -> Response {
+    guard(&app, &app.status_token, request, next).await
+}
+
+async fn guard(app: &App, expected: &str, request: Request, next: Next) -> Response {
     let denied = || problem(StatusCode::UNAUTHORIZED, "unauthorized", "인증이 필요합니다.");
     // 헤더가 없는 것은 추측이 아니므로 세지 않는다.
     let Some(given) = request.headers().get(header::AUTHORIZATION) else {
         return denied();
     };
-    if given.as_bytes().strip_prefix(b"Bearer ").is_some_and(|g| same(g, app.token.as_bytes())) {
+    if given.as_bytes().strip_prefix(b"Bearer ").is_some_and(|g| same(g, expected.as_bytes())) {
         return next.run(request).await;
     }
     let ip = request
@@ -337,18 +391,7 @@ fn notice_json(notice: &Notice) -> Option<Value> {
 async fn events(State(app): Shared, RawQuery(query): RawQuery) -> Result<Response, Failed> {
     let ping = number(query.as_deref(), "ping")?.unwrap_or(PING_DEFAULT).clamp(PING_RANGE.0, PING_RANGE.1);
     let notices = app.manager.subscribe()?;
-    // 자리가 없으면 가장 오래된 흐름을 끝낸다. 사라진 연결이 새 연결을 막지 않게 한다.
-    let (slot, evicted) = {
-        let mut streams = lock(&app.streams);
-        while streams.open.len() >= MAX_STREAMS {
-            streams.open.pop_front();
-        }
-        streams.last += 1;
-        let (sender, evicted) = oneshot::channel();
-        let id = streams.last;
-        streams.open.push_back((id, sender));
-        (Slot(app.clone(), id), evicted)
-    };
+    let (slot, evicted) = admit(&app.streams, MAX_STREAMS);
     let state = (notices, app.stop.clone(), evicted, slot);
     let events = stream::unfold(state, |(mut notices, mut stop, mut evicted, slot)| async move {
         loop {
@@ -374,6 +417,110 @@ async fn events(State(app): Shared, RawQuery(query): RawQuery) -> Result<Respons
     });
     let keep_alive = KeepAlive::new().interval(Duration::from_secs(ping)).text("ping");
     Ok(Sse::new(events).keep_alive(keep_alive).into_response())
+}
+
+/// 상태 창이 읽는 값. 대화 제목이나 내용은 없다.
+#[derive(Clone, PartialEq)]
+struct Source {
+    name: &'static str,
+    state: &'static str,
+    active: usize,
+}
+
+#[derive(Clone, PartialEq)]
+struct Status {
+    state: &'static str,
+    since: u64,
+    sources: Vec<Source>,
+}
+
+impl Status {
+    fn json(&self) -> Value {
+        let sources: Vec<Value> = self
+            .sources
+            .iter()
+            .map(|s| json!({"name": s.name, "state": s.state, "active": s.active}))
+            .collect();
+        json!({"version": 1, "state": self.state, "since": self.since, "time": now_ms(), "sources": sources})
+    }
+}
+
+/// 전체 상태가 마지막으로 바뀐 때. 서버를 켠 때부터 센다.
+struct Clock {
+    state: &'static str,
+    since: u64,
+}
+
+fn now_ms() -> u64 {
+    u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())).unwrap_or(u64::MAX)
+}
+
+/// 상태나 흐름 수가 바뀔 수 있는 알림인가. 글이 오가는 알림은 상태를 바꾸지 않는다.
+fn changed(update: &Update) -> bool {
+    matches!(update, Update::Changed(_) | Update::Deleted)
+}
+
+async fn read(manager: &Manager, clock: &Mutex<Clock>) -> Status {
+    let source = match manager.busy().await {
+        Ok(active) => Source { name: "app", state: if active > 0 { "working" } else { "idle" }, active },
+        Err(_) => Source { name: "app", state: "unknown", active: 0 },
+    };
+    let sources = vec![source];
+    let state = if sources.iter().any(|s| s.state == "working") {
+        "working"
+    } else if sources.iter().any(|s| s.state == "unknown") {
+        "unknown"
+    } else {
+        "idle"
+    };
+    let mut now = lock(clock);
+    if now.state != state {
+        now.state = state;
+        now.since = now_ms();
+    }
+    Status { state, since: now.since, sources }
+}
+
+fn no_store(mut response: Response) -> Response {
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn status_now(State(app): Shared) -> Response {
+    let status = read(&app.manager, &app.clock).await;
+    no_store(Json(status.json()).into_response())
+}
+
+/// 연결하면 지금 상태를 보내고, 상태나 흐름 수가 바뀔 때마다 전체를 다시 보낸다.
+async fn status_events(State(app): Shared) -> Result<Response, Failed> {
+    let notices = app.manager.subscribe()?;
+    let (slot, evicted) = admit(&app.status_streams, MAX_STATUS_STREAMS);
+    let state = (app.clone(), notices, app.stop.clone(), evicted, slot, None::<Status>);
+    let events = stream::unfold(state, |(app, mut notices, mut stop, mut evicted, slot, mut sent)| async move {
+        loop {
+            let now = read(&app.manager, &app.clock).await;
+            if sent.as_ref() != Some(&now) {
+                let event = SseEvent::default().data(now.json().to_string());
+                sent = Some(now);
+                return Some((Ok::<_, Infallible>(event), (app, notices, stop, evicted, slot, sent)));
+            }
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = stop.wait_for(|stop| *stop) => return None,
+                    _ = &mut evicted => return None,
+                    received = notices.recv() => match received {
+                        Err(RecvError::Closed) => return None,
+                        Err(RecvError::Lagged(_)) => break,
+                        Ok(notice) if changed(&notice.update) => break,
+                        Ok(_) => {}
+                    },
+                }
+            }
+        }
+    });
+    let keep_alive = KeepAlive::new().interval(STATUS_PING).text("ping");
+    Ok(no_store(Sse::new(events).keep_alive(keep_alive).into_response()))
 }
 
 async fn apk(State(app): Shared) -> Response {
