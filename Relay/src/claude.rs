@@ -1,0 +1,843 @@
+//! claude 어댑터. `claude -p`를 stream-json으로 켜 둔 채 말을 한 줄씩 넣는다.
+//!
+//! 보내는 말마다 uuid를 붙인다. CLI가 `command_lifecycle`로 그 말을 언제 가져갔는지 알려 주므로
+//! 지금 작업에 끼워졌는지 다음 작업이 되는지 가릴 수 있다. 멈출 때는 `cancel_queued`로
+//! 아직 가져가지 않은 말까지 버린다.
+use crate::adapter::{Command, Config, Done, Event, Failure, Handle, MAX_LINE, MAX_TEXT};
+use crate::proc;
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::process::Child;
+use tokio::sync::mpsc;
+use tokio::time::{Instant, sleep_until, timeout};
+
+/// 멈추라고 한 뒤 이 안에 끝나지 않으면 프로세스를 끈다.
+const INTERRUPT_GRACE: Duration = Duration::from_secs(5);
+/// 쉬고 있을 때 닫으면 CLI가 스스로 끝나기를 기다리는 시간.
+const CLOSE_GRACE: Duration = Duration::from_secs(2);
+/// CLI가 끝난 뒤 남은 출력을 기다리는 시간.
+const DRAIN_GRACE: Duration = Duration::from_secs(2);
+const MAX_STDERR: usize = 16 * 1024;
+/// 세션 파일은 끝에서 이만큼만 읽는다.
+const MAX_SCAN: u64 = 64 * 1024 * 1024;
+
+pub async fn start(config: Config) -> Result<Handle, Failure> {
+    if config.session_id.as_deref().is_some_and(|id| !valid_id(id)) {
+        return Err(Failure::NoSession);
+    }
+    let mut cmd = tokio::process::Command::new(&config.bin);
+    cmd.args([
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+    ])
+    .args(["--permission-mode", "bypassPermissions"]);
+    for (flag, value) in [
+        ("--resume", &config.session_id),
+        ("--model", &config.model),
+        ("--effort", &config.effort),
+    ] {
+        if let Some(value) = value {
+            cmd.args([flag, value]);
+        }
+    }
+    if let Some(prompt) = &config.prompt {
+        cmd.args(["--append-system-prompt", prompt]);
+    }
+    let marker = proc::new_marker();
+    proc::prepare(&mut cmd, &marker);
+    cmd.current_dir(&config.cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|_| Failure::Failed)?;
+    let (Some(mut stdin), Some(stdout), Some(stderr), Some(pid)) = (
+        child.stdin.take(),
+        child.stdout.take(),
+        child.stderr.take(),
+        child.id(),
+    ) else {
+        return Err(Failure::Failed);
+    };
+
+    let (input, mut input_rx) = mpsc::unbounded_channel::<String>();
+    tokio::spawn(async move {
+        while let Some(line) = input_rx.recv().await {
+            if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+                break;
+            }
+        }
+    });
+    let (line_tx, lines) = mpsc::channel(64);
+    tokio::spawn(read_lines(stdout, line_tx));
+    let stderr = tokio::spawn(read_tail(stderr));
+
+    let (commands, command_rx) = mpsc::unbounded_channel();
+    let (events, event_rx) = mpsc::unbounded_channel();
+    let effort_from = config
+        .session_id
+        .as_deref()
+        .and_then(|id| session_file(&config.cwd, id))
+        .and_then(|path| std::fs::metadata(&path).ok().map(|m| (path, m.len())));
+    let reaper = proc::Reaper::new(pid as i32, &marker);
+    let adapter = Adapter {
+        resumed: config.session_id.is_some(),
+        session: config.session_id,
+        cwd: config.cwd,
+        events,
+        input: Some(input),
+        turn: None,
+        pending: HashSet::new(),
+        lifecycle: false,
+        stopping: None,
+        held: Vec::new(),
+        failed_start: None,
+        succeeded: false,
+        model: None,
+        effort_from,
+        requests: 0,
+    };
+    tokio::spawn(adapter.run(child, reaper, command_rx, lines, stderr));
+    Ok(Handle {
+        commands,
+        events: event_rx,
+    })
+}
+
+/// 진행 중인 작업.
+#[derive(Default)]
+struct Turn {
+    /// CLI가 이 작업을 시작한 것을 봤다.
+    live: bool,
+    text: String,
+    chars: usize,
+    status: &'static str,
+    context: Option<u64>,
+    /// 실패를 가리는 데만 쓰는 CLI의 말.
+    errors: String,
+}
+
+struct Stopping {
+    request: String,
+    answered: bool,
+    deadline: Instant,
+}
+
+/// 프로세스를 어떻게 할지.
+enum Next {
+    Go,
+    /// 바로 끈다.
+    Kill,
+}
+
+struct Adapter {
+    resumed: bool,
+    session: Option<String>,
+    cwd: PathBuf,
+    events: mpsc::UnboundedSender<Event>,
+    input: Option<mpsc::UnboundedSender<String>>,
+    turn: Option<Turn>,
+    /// 보냈지만 CLI가 아직 가져가지 않은 말의 uuid.
+    pending: HashSet<String>,
+    /// CLI가 `command_lifecycle`을 낸다.
+    lifecycle: bool,
+    stopping: Option<Stopping>,
+    /// 멈추는 동안 들어온 말. 다 멈춘 뒤에 보낸다.
+    held: Vec<String>,
+    /// 말을 받기도 전에 CLI가 알려 준 시작 실패. 첫 말에 대한 답으로 알린다.
+    failed_start: Option<Failure>,
+    /// 성공한 작업이 있었다. 그 뒤 쉬다가 죽으면 지난 stderr로 까닭을 가리지 않는다.
+    succeeded: bool,
+    model: Option<String>,
+    /// (세션 파일, 이번 작업 전의 크기).
+    effort_from: Option<(PathBuf, u64)>,
+    requests: u64,
+}
+
+impl Adapter {
+    async fn run(
+        mut self,
+        child: Child,
+        reaper: proc::Reaper,
+        mut commands: mpsc::UnboundedReceiver<Command>,
+        mut lines: mpsc::Receiver<Vec<u8>>,
+        stderr: tokio::task::JoinHandle<String>,
+    ) {
+        // 선언한 반대 순서로 버려지므로 reaper가 child보다 먼저다.
+        let mut child = child;
+        let mut reaper = reaper;
+        let mut closing = false;
+        let next = loop {
+            let deadline = self.stopping.as_ref().map(|s| s.deadline);
+            let next = tokio::select! {
+                command = commands.recv() => match command {
+                    Some(Command::Send(text)) => self.send(text),
+                    Some(Command::Interrupt) => self.interrupt(),
+                    Some(Command::Close) | None => {
+                        closing = true;
+                        Next::Kill
+                    }
+                },
+                line = lines.recv() => match line {
+                    Some(line) => self.line(&line),
+                    None => break Next::Go,
+                },
+                _ = child.wait() => {
+                    // 백그라운드 명령이 출력을 잡고 있을 수 있어 끝까지 기다리지 않는다.
+                    let _ = timeout(DRAIN_GRACE, async {
+                        while let Some(line) = lines.recv().await {
+                            self.line(&line);
+                        }
+                    })
+                    .await;
+                    break Next::Go;
+                }
+                _ = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => Next::Kill,
+            };
+            if matches!(next, Next::Kill) {
+                break next;
+            }
+        };
+
+        if closing && self.turn.is_none() {
+            self.input = None;
+            let _ = timeout(CLOSE_GRACE, async {
+                tokio::select! {
+                    _ = child.wait() => {}
+                    _ = async { while lines.recv().await.is_some() {} } => {}
+                }
+            })
+            .await;
+        }
+        lines.close();
+        proc::kill_all(reaper.group, &reaper.marker).await;
+        reaper.disarm();
+        let _ = timeout(DRAIN_GRACE, child.wait()).await;
+        let stderr = timeout(DRAIN_GRACE, stderr)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+
+        // 말을 받기 전에 시작에 실패해 끝났으면 첫 말을 기다려 이유를 알린다.
+        if matches!(next, Next::Go) && !closing && !self.succeeded && self.turn.is_none() {
+            let failure = self.failed_start.or_else(|| {
+                let failure = self.classify("", &stderr);
+                (failure != Failure::Failed).then_some(failure)
+            });
+            if let Some(failure) = failure {
+                while let Some(command) = commands.recv().await {
+                    match command {
+                        Command::Send(_) => {
+                            self.open_turn();
+                            self.failed_start = Some(failure);
+                            break;
+                        }
+                        Command::Interrupt => {}
+                        Command::Close => break,
+                    }
+                }
+            }
+        }
+        if let Some(turn) = self.turn.take() {
+            let stopped = self.stopping.is_some();
+            let error = (!stopped && !closing).then(|| {
+                self.failed_start
+                    .unwrap_or_else(|| self.classify(&turn.errors, &stderr))
+            });
+            self.emit(Event::Done(Box::new(Done {
+                stopped,
+                error,
+                text: turn.text,
+                model: self.model.clone(),
+                context: turn.context,
+                ..Done::default()
+            })));
+        }
+    }
+
+    fn emit(&self, event: Event) {
+        let _ = self.events.send(event);
+    }
+
+    fn open_turn(&mut self) {
+        self.turn = Some(Turn::default());
+        self.emit(Event::TurnStarted);
+    }
+
+    fn write(&self, value: Value) {
+        if let Some(input) = &self.input {
+            let _ = input.send(format!("{value}\n"));
+        }
+    }
+
+    fn send(&mut self, text: String) -> Next {
+        if let Some(failure) = self.failed_start {
+            self.open_turn();
+            self.failed_start = Some(failure);
+            return Next::Kill;
+        }
+        if self.stopping.is_some() {
+            self.held.push(text);
+            return Next::Go;
+        }
+        if self.turn.is_none() {
+            self.open_turn();
+        }
+        let id = new_uuid();
+        self.write(
+            json!({"type": "user", "uuid": id, "message": {"role": "user", "content": text}}),
+        );
+        self.pending.insert(id);
+        Next::Go
+    }
+
+    fn interrupt(&mut self) -> Next {
+        self.held.clear();
+        if self.turn.is_none() || self.stopping.is_some() {
+            return Next::Go;
+        }
+        self.requests += 1;
+        let request = format!("airis-interrupt-{}-{}", std::process::id(), self.requests);
+        self.write(json!({"type": "control_request", "request_id": request,
+            "request": {"subtype": "interrupt", "cancel_queued": true}}));
+        self.stopping = Some(Stopping {
+            request,
+            answered: false,
+            deadline: Instant::now() + INTERRUPT_GRACE,
+        });
+        Next::Go
+    }
+
+    /// 멈추기가 끝났으면 그동안 들어온 말을 보낸다.
+    fn settle(&mut self) -> Next {
+        if self.turn.is_some() || !self.stopping.as_ref().is_some_and(|s| s.answered) {
+            return Next::Go;
+        }
+        self.stopping = None;
+        for text in std::mem::take(&mut self.held) {
+            if matches!(self.send(text), Next::Kill) {
+                return Next::Kill;
+            }
+        }
+        Next::Go
+    }
+
+    fn line(&mut self, raw: &[u8]) -> Next {
+        let Ok(line) = serde_json::from_slice::<Value>(raw) else {
+            return Next::Go;
+        };
+        let kind = line["type"].as_str().unwrap_or("");
+        // 시작 실패 줄의 대화 번호는 쓰지 않는다.
+        if kind == "result" && line["startup_failure_reason"].is_string() {
+            return self.startup_failure(&line);
+        }
+        if let Some(id) = line["session_id"].as_str()
+            && valid_id(id)
+            && self.session.as_deref() != Some(id)
+        {
+            self.session = Some(id.to_string());
+            self.emit(Event::Session(id.to_string()));
+        }
+        match kind {
+            "system" if line["subtype"] == "init" => {
+                if let Some(model) = word(&line["model"]) {
+                    self.model = Some(model);
+                }
+                // 백그라운드 일이 끝나 CLI가 스스로 시작한 작업도 하나의 작업이다.
+                if self.turn.is_none() {
+                    self.open_turn();
+                }
+                if let Some(turn) = &mut self.turn {
+                    turn.live = true;
+                }
+                self.status("시작하는 중");
+            }
+            "command_lifecycle" => self.lifecycle(&line),
+            "assistant" => self.assistant(&line),
+            "control_response" => return self.control_response(&line["response"]),
+            "result" => return self.result(&line),
+            _ => {}
+        }
+        Next::Go
+    }
+
+    fn startup_failure(&mut self, line: &Value) -> Next {
+        let failure = if line["startup_failure_reason"] == "resume_target_not_found" {
+            Failure::NoSession
+        } else {
+            self.classify(&error_words(line), "")
+        };
+        self.failed_start = Some(failure);
+        self.pending.clear();
+        if self.turn.is_some() {
+            Next::Kill
+        } else {
+            Next::Go
+        }
+    }
+
+    fn lifecycle(&mut self, line: &Value) {
+        self.lifecycle = true;
+        let id = line["command_uuid"].as_str().unwrap_or("");
+        let state = line["state"].as_str().unwrap_or("");
+        if state == "queued" || !self.pending.remove(id) {
+            return;
+        }
+        let Some(turn) = &mut self.turn else {
+            return;
+        };
+        if state == "started" || state == "completed" {
+            turn.live = true;
+        } else if !turn.live && self.pending.is_empty() && self.stopping.is_none() {
+            // 돌지 않고 버려졌다. 결과가 오지 않는다.
+            self.turn = None;
+            self.emit(Event::Done(Box::new(Done {
+                error: Some(Failure::Failed),
+                ..Done::default()
+            })));
+        }
+    }
+
+    fn status(&mut self, status: &'static str) {
+        if let Some(turn) = &mut self.turn
+            && turn.status != status
+        {
+            turn.status = status;
+            self.emit(Event::Status(status.into()));
+        }
+    }
+
+    fn assistant(&mut self, line: &Value) {
+        // 하위 작업의 말은 답이 아니다.
+        if !line["parent_tool_use_id"].is_null() {
+            return;
+        }
+        let message = &line["message"];
+        let model = word(&message["model"]);
+        let Some(turn) = &mut self.turn else {
+            return;
+        };
+        if line["error"].is_string() || model.as_deref().is_some_and(|m| m.starts_with('<')) {
+            // CLI가 지어낸 안내문은 답이 아니다.
+            note(&mut turn.errors, line["error"].as_str());
+            for block in message["content"].as_array().into_iter().flatten() {
+                note(&mut turn.errors, block["text"].as_str());
+            }
+            return;
+        }
+        if model.is_some() {
+            self.model = model;
+        }
+        // result의 usage는 모든 호출의 합이라 대화 크기는 마지막 답의 usage로 본다.
+        if let Some(context) = input_tokens(&message["usage"]) {
+            turn.context = Some(context);
+        }
+        for block in message["content"].as_array().into_iter().flatten() {
+            match block["type"].as_str() {
+                Some("tool_use") => self.status(tool_status(block["name"].as_str().unwrap_or(""))),
+                Some("thinking") => self.status("생각 중"),
+                Some("text") => {
+                    self.status("답변 쓰는 중");
+                    self.text(block["text"].as_str().unwrap_or(""));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn text(&mut self, text: &str) {
+        let Some(turn) = &mut self.turn else {
+            return;
+        };
+        if text.is_empty() || turn.chars >= MAX_TEXT {
+            return;
+        }
+        let gap = if turn.text.is_empty() { "" } else { "\n\n" };
+        let piece: String = gap
+            .chars()
+            .chain(text.chars())
+            .take(MAX_TEXT - turn.chars)
+            .collect();
+        turn.chars += piece.chars().count();
+        turn.text.push_str(&piece);
+        self.emit(Event::Text(piece));
+    }
+
+    fn control_response(&mut self, response: &Value) -> Next {
+        let Some(stopping) = &mut self.stopping else {
+            return Next::Go;
+        };
+        if response["request_id"].as_str() != Some(&stopping.request) {
+            return Next::Go;
+        }
+        // 버리지 못한 말이 남으면 다음 작업으로 실행되므로 프로세스를 끈다.
+        let left = response["response"]["still_queued"]
+            .as_array()
+            .is_some_and(|q| !q.is_empty());
+        if response["subtype"] != "success" || left {
+            return Next::Kill;
+        }
+        stopping.answered = true;
+        self.pending.clear();
+        // CLI가 시작하기 전에 버린 작업은 결과가 오지 않는다.
+        if self.turn.as_ref().is_some_and(|t| !t.live) {
+            self.turn = None;
+            self.emit(Event::Done(Box::new(Done {
+                stopped: true,
+                ..Done::default()
+            })));
+        }
+        self.settle()
+    }
+
+    fn result(&mut self, line: &Value) -> Next {
+        let Some(mut turn) = self.turn.take() else {
+            return Next::Go;
+        };
+        let ok = line["is_error"] == Value::Bool(false) && line["subtype"] == "success";
+        self.succeeded |= ok;
+        let stopped = !ok && self.stopping.is_some();
+        let answer: String = line["result"]
+            .as_str()
+            .unwrap_or("")
+            .chars()
+            .take(MAX_TEXT)
+            .collect();
+        let error = (!ok && !stopped).then(|| {
+            note(&mut turn.errors, Some(&error_words(line)));
+            self.classify(&turn.errors, "")
+        });
+        let text = if ok && !answer.is_empty() {
+            answer
+        } else {
+            turn.text
+        };
+        let effort = self.effort();
+        self.emit(Event::Done(Box::new(Done {
+            ok,
+            text,
+            stopped,
+            error,
+            model: self.model.clone(),
+            effort,
+            thinking: line["usage"]["output_tokens_details"]["thinking_tokens"].as_u64(),
+            context: turn.context,
+        })));
+        if !self.lifecycle {
+            self.pending.clear();
+        }
+        if self.stopping.is_some() {
+            return self.settle();
+        }
+        // 끼워 넣지 못한 말은 CLI가 이어서 다음 작업으로 돌린다.
+        if !self.pending.is_empty() {
+            self.open_turn();
+        }
+        Next::Go
+    }
+
+    fn classify(&self, errors: &str, stderr: &str) -> Failure {
+        let (errors, stderr) = (errors.to_lowercase(), stderr.to_lowercase());
+        if self.resumed
+            && NO_SESSION
+                .iter()
+                .any(|mark| errors.contains(mark) || stderr.contains(mark))
+        {
+            return Failure::NoSession;
+        }
+        for said in [&errors, &stderr] {
+            if is_login(said) {
+                return Failure::Login;
+            }
+            if is_limit(said) {
+                return Failure::Limit;
+            }
+        }
+        Failure::Failed
+    }
+
+    /// 추론 수준은 출력에 없어 세션 파일에서 이번 작업에 적힌 줄만 본다.
+    fn effort(&mut self) -> Option<String> {
+        let path = session_file(&self.cwd, self.session.as_deref()?)?;
+        let start = match &self.effort_from {
+            Some((old, size)) if *old == path => *size,
+            _ => 0,
+        };
+        let mut file = std::fs::File::open(&path).ok()?;
+        let size = file.metadata().ok()?.len();
+        let from = start.max(size.saturating_sub(MAX_SCAN));
+        self.effort_from = Some((path, size));
+        // 한 바이트 앞부터 읽어, 첫 조각(줄 중간이거나 빈 것)을 버린다.
+        file.seek(SeekFrom::Start(from.saturating_sub(1))).ok()?;
+        let mut bytes = Vec::new();
+        file.take(size.saturating_sub(from) + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        bytes
+            .split(|b| *b == b'\n')
+            .skip(usize::from(from > 0))
+            .filter(|line| line.len() <= MAX_LINE && line.windows(8).any(|w| w == b"\"effort\""))
+            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+            .filter(|record| record["isSidechain"] != Value::Bool(true))
+            .filter_map(|record| word(&record["effort"]))
+            .last()
+    }
+}
+
+/// 출력을 줄로 나눠 보낸다. MAX_LINE을 넘는 줄은 통째로 버린다.
+async fn read_lines(mut from: impl AsyncRead + Unpin, to: mpsc::Sender<Vec<u8>>) {
+    let mut chunk = vec![0; 64 * 1024];
+    let mut line = Vec::new();
+    let mut skipping = false;
+    loop {
+        let read = match from.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(read) => read,
+        };
+        for part in chunk[..read].split_inclusive(|b| *b == b'\n') {
+            let (body, ends) = match part.strip_suffix(b"\n") {
+                Some(body) => (body, true),
+                None => (part, false),
+            };
+            if !skipping {
+                line.extend_from_slice(body);
+                if line.len() > MAX_LINE {
+                    line = Vec::new();
+                    skipping = true;
+                }
+            }
+            if ends {
+                if !skipping && to.send(std::mem::take(&mut line)).await.is_err() {
+                    return;
+                }
+                skipping = false;
+            }
+        }
+    }
+    if !skipping && !line.is_empty() {
+        let _ = to.send(line).await;
+    }
+}
+
+/// stderr는 오류를 가리는 데 쓸 끝부분만 남긴다.
+async fn read_tail(mut from: impl AsyncRead + Unpin) -> String {
+    let mut chunk = [0; 4096];
+    let mut tail: Vec<u8> = Vec::new();
+    while let Ok(read @ 1..) = from.read(&mut chunk).await {
+        tail.extend_from_slice(&chunk[..read]);
+        let excess = tail.len().saturating_sub(MAX_STDERR);
+        tail.drain(..excess);
+    }
+    String::from_utf8_lossy(&tail).into_owned()
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() <= 200
+        && id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+fn session_file(cwd: &Path, id: &str) -> Option<PathBuf> {
+    if !valid_id(id) {
+        return None;
+    }
+    let base = std::env::var_os("AIRIS_CLAUDE_SESSIONS")
+        .map_or_else(|| proc::home().join(".claude/projects"), PathBuf::from);
+    let slug: String = std::fs::canonicalize(cwd)
+        .ok()?
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let path = base.join(slug).join(format!("{id}.jsonl"));
+    path.is_file().then_some(path)
+}
+
+fn new_uuid() -> String {
+    let mut b = [0u8; 16];
+    if std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut b))
+        .is_err()
+    {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        b = nanos.to_le_bytes();
+    }
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let hex = format!("{:032x}", u128::from_be_bytes(b));
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}
+
+fn word(value: &Value) -> Option<String> {
+    value.as_str().filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+/// 캐시에서 읽거나 새로 만든 것까지 합친 입력 토큰.
+fn input_tokens(usage: &Value) -> Option<u64> {
+    let input = usage["input_tokens"].as_u64()?;
+    let cached: u64 = ["cache_creation_input_tokens", "cache_read_input_tokens"]
+        .iter()
+        .filter_map(|key| usage[*key].as_u64())
+        .sum();
+    Some(input + cached).filter(|total| *total > 0)
+}
+
+fn note(errors: &mut String, message: Option<&str>) {
+    if let Some(message) = message
+        && errors.len() < 8000
+    {
+        errors.push('\n');
+        errors.extend(message.chars().take(4000));
+    }
+}
+
+fn error_words(line: &Value) -> String {
+    let mut words = String::new();
+    note(&mut words, line["result"].as_str());
+    note(&mut words, line["subtype"].as_str());
+    for error in line["errors"].as_array().into_iter().flatten() {
+        note(&mut words, error.as_str());
+    }
+    words
+}
+
+const NO_SESSION: [&str; 4] = [
+    "no conversation found",
+    "session not found",
+    "no rollout found",
+    "no session found",
+];
+
+/// `said`는 소문자.
+fn is_login(said: &str) -> bool {
+    const MARKS: [&str; 22] = [
+        "not logged in",
+        "not logged-in",
+        "not loggedin",
+        "not signed in",
+        "not signed-in",
+        "please log in",
+        "please login",
+        "please /login",
+        "please run /login",
+        "claude login",
+        "unauthorized",
+        "authentication failed",
+        "authentication_failed",
+        "authentication error",
+        "authentication_error",
+        "authentication required",
+        "authentication_required",
+        "invalid api key",
+        "token has expired",
+        "token expired",
+        "session has expired",
+        "session expired",
+    ];
+    MARKS.iter().any(|mark| said.contains(mark))
+        || has_word(said, "/login")
+        || has_word(said, "401")
+}
+
+/// `said`는 소문자.
+fn is_limit(said: &str) -> bool {
+    const MARKS: [&str; 16] = [
+        "usage limit",
+        "usage_limit",
+        "usage-limit",
+        "usagelimit",
+        "rate limit",
+        "rate_limit",
+        "rate-limit",
+        "ratelimit",
+        "session limit",
+        "weekly limit",
+        "limit reached",
+        "too many requests",
+        "quota",
+        "out of credits",
+        "credit balance",
+        "billing_error",
+    ];
+    MARKS.iter().any(|mark| said.contains(mark))
+        || has_word(said, "429")
+        || said.match_indices("hit your ").any(|(at, found)| {
+            let rest: String = said[at + found.len()..].chars().take(36).collect();
+            rest.lines()
+                .next()
+                .is_some_and(|line| line.contains(" limit"))
+        })
+}
+
+/// `word` 뒤(`/`로 시작하지 않으면 앞도)에 글자나 숫자가 붙지 않은 곳이 있다.
+fn has_word(said: &str, word: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    said.match_indices(word).any(|(at, _)| {
+        let before = word.starts_with('/') || !said[..at].chars().next_back().is_some_and(part);
+        before && !said[at + word.len()..].chars().next().is_some_and(part)
+    })
+}
+
+fn tool_status(name: &str) -> &'static str {
+    match name.to_lowercase().as_str() {
+        "bash" | "bashoutput" | "powershell" => "명령 실행 중",
+        "edit" | "write" | "multiedit" | "notebookedit" => "파일 고치는 중",
+        "read" | "ls" => "파일 읽는 중",
+        "glob" | "grep" => "파일 찾는 중",
+        "webfetch" | "websearch" => "웹 찾아보는 중",
+        "task" | "agent" => "하위 작업 맡기는 중",
+        _ => "도구 사용 중",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failure_words() {
+        for said in [
+            "not logged in · please run /login",
+            "api error: 401 {}",
+            "authentication_failed",
+        ] {
+            assert!(is_login(said), "{said}");
+        }
+        for said in [
+            "you've hit your five-hour limit",
+            "error 429:",
+            "credit balance is too low",
+            "rate_limit",
+        ] {
+            assert!(is_limit(said), "{said}");
+        }
+        assert!(!is_login("port 4010 /loginpage") && !is_limit("line 14290"));
+    }
+
+    #[test]
+    fn uuid_shape() {
+        let id = new_uuid();
+        assert_eq!((id.len(), &id[14..15]), (36, "4"));
+        assert!(valid_id(&id) && !valid_id("../x") && !valid_id("-x"));
+    }
+}

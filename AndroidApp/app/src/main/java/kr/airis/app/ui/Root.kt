@@ -1,0 +1,132 @@
+package kr.airis.app.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import kr.airis.app.AirisApp
+import kr.airis.app.Notifications
+import kr.airis.core.Link
+
+@Composable
+fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications: () -> Unit) = AirisTheme {
+    val state by app.session.state.collectAsState()
+    val always by app.alwaysConnected.collectAsState()
+    var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    // Survives process death so that the open conversation is restored.
+    var openId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var restored by remember { mutableStateOf(false) }
+    val drafts = remember { mutableStateMapOf<Long, String>() }
+    val snackbar = remember { SnackbarHostState() }
+    val context = LocalContext.current
+
+    LaunchedEffect(openRequest.value) {
+        openRequest.value?.let {
+            settingsOpen = false
+            app.session.open(it)
+            openRequest.value = null
+        }
+    }
+    LaunchedEffect(state.chat?.id) {
+        if (!restored) {
+            restored = true
+            val saved = openId
+            if (state.chat == null && saved != null && openRequest.value == null) {
+                app.session.open(saved)
+                return@LaunchedEffect
+            }
+        }
+        openId = state.chat?.id
+        state.chat?.id?.let { Notifications.cancel(context, it) }
+    }
+    LaunchedEffect(state.notice) {
+        state.notice?.let {
+            snackbar.currentSnackbarData?.dismiss()
+            snackbar.showSnackbar(it)
+            app.session.noticeShown()
+        }
+    }
+
+    Surface(Modifier.fillMaxSize(), color = Color.Black) {
+        Box(Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
+            val chat = state.chat
+            when {
+                settingsOpen || state.link == Link.NOT_CONFIGURED -> {
+                    BackHandler(settingsOpen) { settingsOpen = false }
+                    SettingsScreen(
+                        address = app.settings.address,
+                        hasToken = state.link != Link.NOT_CONFIGURED,
+                        link = state.link,
+                        always = always,
+                        canGoBack = settingsOpen,
+                        onBack = { settingsOpen = false },
+                        onAlways = {
+                            if (it) askNotifications()
+                            app.setAlwaysConnected(it)
+                        },
+                        onSave = { address, token ->
+                            app.settings.saveServer(address, token)
+                            app.applySettings()
+                            askNotifications()
+                            settingsOpen = false
+                        },
+                    )
+                }
+                chat != null -> {
+                    BackHandler { app.session.close() }
+                    ChatScreen(
+                        chat = chat,
+                        link = state.link,
+                        draft = drafts[chat.id].orEmpty(),
+                        onDraft = { drafts[chat.id] = it },
+                        onBack = app.session::close,
+                        onSend = { text ->
+                            askNotifications()
+                            drafts[chat.id] = ""
+                            app.session.send(chat.id, text) { ok ->
+                                if (!ok && drafts[chat.id].isNullOrEmpty()) drafts[chat.id] = text
+                            }
+                        },
+                        onStop = { app.session.interrupt(chat.id) },
+                        onSwitch = { engine, model, effort -> app.session.switchEngine(chat.id, engine, model, effort) },
+                        models = state.models,
+                        onPick = app.session::loadModels,
+                    )
+                }
+                else -> SessionListScreen(
+                    state = state,
+                    onOpen = app.session::open,
+                    onCreate = { engine, model, effort -> app.session.create(engine, model, effort) },
+                    onDelete = { app.session.delete(it) },
+                    onSettings = { settingsOpen = true },
+                    onRetry = app.session::reconnect,
+                    onPick = app.session::loadModels,
+                )
+            }
+            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp)) {
+                Snackbar(it, containerColor = Surface2, contentColor = Ink)
+            }
+        }
+    }
+}

@@ -1,0 +1,21 @@
+[Unit]
+Description=Airis Relay (AI CLI HTTP server)
+Wants=network-online.target
+After=network-online.target tailscaled.service
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/local/bin/airis-relay
+WorkingDirectory=/root
+Environment=HOME=/root
+Environment=PATH=/root/.local/bin:/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=LANG=C.UTF-8
+Restart=on-failure
+RestartSec=5
+KillMode=mixed
+OOMPolicy=continue
+LimitNOFILE=65536
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

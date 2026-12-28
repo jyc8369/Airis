@@ -1,0 +1,133 @@
+//! tools/fake_relay.py를 띄워 실제 HTTP와 SSE로 확인한다.
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+use airis_core::api::{Api, Error, normalize_server};
+use airis_core::sse::{Parser, Signal, Timing, run};
+use tokio::sync::mpsc;
+
+struct Fake(Child, String);
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn fake(args: &[&str]) -> Fake {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../tools/fake_relay.py");
+    let mut child = Command::new("python3")
+        .arg(script)
+        .args(["--port", "0", "--token", "tok"])
+        .args(args)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    Fake(child, line.trim().to_string())
+}
+
+#[test]
+fn server_address() {
+    assert_eq!(
+        normalize_server(" http://100.64.0.1:8788/ ").unwrap(),
+        "http://100.64.0.1:8788"
+    );
+    for bad in ["ftp://a", "http://u:p@a", "http://a/x", "a:1", ""] {
+        assert!(normalize_server(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn parser_handles_split_chunks_pings_and_crlf() {
+    let input = ": ping\n\ndata: {\"a\":\"한글\"}\r\n\r\ndata: 2\n\n".as_bytes();
+    let mut parser = Parser::default();
+    let mut out = Vec::new();
+    for byte in input {
+        out.extend(parser.push(&[*byte]).unwrap());
+    }
+    assert_eq!(out, ["{\"a\":\"한글\"}", "2"]);
+}
+
+#[tokio::test]
+async fn calls_and_errors() {
+    let server = fake(&[]);
+    let api = Api::new(&server.1, "tok").unwrap();
+    let made = api.create("codex", Some("m"), Some(" ")).await.unwrap();
+    assert_eq!(
+        (made["engine"].as_str(), made["model"].as_str()),
+        (Some("codex"), Some("m"))
+    );
+    assert!(made["effort"].is_null());
+    let id = made["id"].as_u64().unwrap();
+    api.send(id, "안녕").await.unwrap();
+    assert_eq!(api.history(id).await.unwrap()["entries"][0]["text"], "안녕");
+    assert_eq!(api.list().await.unwrap().as_array().unwrap().len(), 1);
+    api.interrupt(id).await.unwrap();
+    api.delete(id).await.unwrap();
+    assert_eq!(
+        api.history(id).await.unwrap_err(),
+        Error::Refused("대화가 없습니다.".into())
+    );
+    let wrong = Api::new(&server.1, "no").unwrap();
+    assert_eq!(wrong.list().await.unwrap_err(), Error::Unauthorized);
+    let nobody = Api::new("http://127.0.0.1:1", "tok").unwrap();
+    assert_eq!(nobody.list().await.unwrap_err(), Error::Offline);
+}
+
+#[tokio::test]
+async fn model_catalog_or_missing() {
+    let server = fake(&[]);
+    let api = Api::new(&server.1, "tok").unwrap();
+    assert_eq!(api.models().await.unwrap()["claude"][0]["id"], "opus");
+    let old = fake(&["--no-models"]);
+    assert!(Api::new(&old.1, "tok").unwrap().models().await.is_err());
+}
+
+fn quick() -> Timing {
+    Timing {
+        ping: 20,
+        idle: Duration::from_secs(2),
+        backoff_min: Duration::from_millis(50),
+        backoff_max: Duration::from_millis(200),
+    }
+}
+
+async fn next(rx: &mut mpsc::UnboundedReceiver<Signal>) -> Signal {
+    tokio::time::timeout(Duration::from_secs(10), rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn stream_reconnects_after_drop_and_silence() {
+    // 첫 연결은 이벤트 하나 뒤에 끊고, 둘째는 아무것도 안 보내고, 셋째부터 정상.
+    let server = fake(&["--flaky"]);
+    let api = Api::new(&server.1, "tok").unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let task = tokio::spawn(run(api, quick(), move |s| {
+        let _ = tx.send(s);
+    }));
+    assert_eq!(next(&mut rx).await, Signal::Connected);
+    assert!(matches!(next(&mut rx).await, Signal::Event(v) if v["type"] == "reset"));
+    assert_eq!(next(&mut rx).await, Signal::Offline);
+    assert_eq!(next(&mut rx).await, Signal::Connected);
+    assert_eq!(next(&mut rx).await, Signal::Offline);
+    assert_eq!(next(&mut rx).await, Signal::Connected);
+    task.abort();
+}
+
+#[tokio::test]
+async fn stream_stops_on_bad_token() {
+    let server = fake(&[]);
+    let api = Api::new(&server.1, "no").unwrap();
+    let mut seen = Vec::new();
+    run(api, quick(), |s| seen.push(s)).await;
+    assert_eq!(seen, [Signal::Unauthorized]);
+}

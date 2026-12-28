@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- This file cannot express the Tailscale range 100.64.0.0/10, only fixed hosts. Cleartext is
+     therefore permitted here and restricted to that range in kr.airis.core.ServerAddress, which is
+     the only way a server address reaches the HTTP client. Redirects are disabled there too. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

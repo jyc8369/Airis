@@ -1,0 +1,20 @@
+# 허용 목록: 아래에 적은 것만 저장소에 들어간다. 이 폴더의 다른 내용은 공개하지 않는다.
+/*
+!/.gitignore
+!/README.md
+!/LICENSE
+!/Relay/
+!/AndroidApp/
+!/DesktopApp/
+!/iOSApp/
+
+# 빌드 결과와 비밀
+target/
+dist/
+build/
+local/
+local.properties
+*.apk
+*.keystore
+.DS_Store
+._*

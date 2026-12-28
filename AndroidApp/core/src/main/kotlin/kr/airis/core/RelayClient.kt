@@ -1,0 +1,160 @@
+package kr.airis.core
+
+import java.io.IOException
+import java.net.Proxy
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+class ApiException(val status: Int, message: String) : IOException(message)
+
+sealed interface StreamItem {
+    data object Open : StreamItem
+    data class Event(val event: ServerEvent) : StreamItem
+}
+
+/** `toString` is deliberately not generated: the token must never reach a log. */
+class ServerConfig(val baseUrl: String, val token: String)
+
+private val sharedHttp = OkHttpClient.Builder()
+    // The bearer token must not follow a redirect or pass through an HTTP proxy.
+    .followRedirects(false)
+    .followSslRedirects(false)
+    .proxy(Proxy.NO_PROXY)
+    .connectTimeout(10, TimeUnit.SECONDS)
+    .readTimeout(30, TimeUnit.SECONDS)
+    .build()
+
+class RelayClient(private val config: ServerConfig) {
+    private val jsonType = "application/json".toMediaType()
+
+    private fun request(path: String) = Request.Builder()
+        .url(config.baseUrl + path)
+        .header("Authorization", "Bearer ${config.token}")
+
+    private fun error(response: Response): ApiException {
+        val message = if (response.code == 401) "토큰이 올바르지 않습니다." else runCatching {
+            json.parseToJsonElement(response.peekBody(64 * 1024).string())
+                .jsonObject["message"]?.jsonPrimitive?.contentOrNull
+        }.getOrNull() ?: "서버 오류 (${response.code})"
+        return ApiException(response.code, message)
+    }
+
+    private suspend fun call(request: Request): String = suspendCancellableCoroutine { cont ->
+        val call = sharedHttp.newCall(request)
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) = cont.resumeWithException(e)
+
+            override fun onResponse(call: Call, response: Response) {
+                val result = runCatching {
+                    response.use { if (it.isSuccessful) it.body.string() else throw error(it) }
+                }
+                result.fold(cont::resume, cont::resumeWithException)
+            }
+        })
+    }
+
+    private fun body(o: JsonObject): RequestBody = o.toString().toRequestBody(jsonType)
+    private val empty get() = ByteArray(0).toRequestBody(jsonType)
+
+    private fun engineBody(engine: Engine, model: String?, effort: String?) = body(
+        buildJsonObject {
+            put("engine", engine.wire)
+            if (!model.isNullOrBlank()) put("model", model.trim())
+            if (!effort.isNullOrBlank()) put("effort", effort.trim())
+        },
+    )
+
+    suspend fun list(): List<Conversation> = json.decodeFromString(
+        ListSerializer(Conversation.serializer()),
+        call(request("/v1/conversations").build()),
+    )
+
+    /** Empty on a server that does not offer the list yet. */
+    suspend fun models(): ModelCatalog = try {
+        parseModels(call(request("/v1/models").build()))
+    } catch (e: ApiException) {
+        if (e.status == 404) emptyMap() else throw e
+    }
+
+    suspend fun history(id: Long): Snapshot = json.decodeFromString(
+        Snapshot.serializer(),
+        call(request("/v1/conversations/$id").build()),
+    )
+
+    suspend fun create(engine: Engine, model: String?, effort: String?): Conversation = json.decodeFromString(
+        Conversation.serializer(),
+        call(request("/v1/conversations").post(engineBody(engine, model, effort)).build()),
+    )
+
+    suspend fun send(id: Long, text: String) {
+        call(request("/v1/conversations/$id/messages").post(body(buildJsonObject { put("text", text) })).build())
+    }
+
+    suspend fun interrupt(id: Long) {
+        call(request("/v1/conversations/$id/interrupt").post(empty).build())
+    }
+
+    suspend fun switchEngine(id: Long, engine: Engine, model: String?, effort: String?): Conversation =
+        json.decodeFromString(
+            Conversation.serializer(),
+            call(request("/v1/conversations/$id/engine").post(engineBody(engine, model, effort)).build()),
+        )
+
+    suspend fun delete(id: Long) {
+        call(request("/v1/conversations/$id").delete().build())
+    }
+
+    /**
+     * The event stream. Completes or throws when the connection ends; the caller reconnects.
+     * [ping] is the server's keep-alive interval in seconds: longer means fewer radio wake-ups.
+     */
+    fun events(ping: Int): Flow<StreamItem> = channelFlow {
+        val seconds = ping.coerceIn(20, 600)
+        val client = sharedHttp.newBuilder().readTimeout(seconds * 2 + 30L, TimeUnit.SECONDS).build()
+        val call = client.newCall(request("/v1/events?ping=$seconds").header("Accept", "text/event-stream").build())
+        launch(Dispatchers.IO) {
+            try {
+                call.execute().use { response ->
+                    if (!response.isSuccessful) throw error(response)
+                    send(StreamItem.Open)
+                    val source = response.body.source()
+                    val decoder = SseDecoder()
+                    while (true) {
+                        val line = source.readUtf8Line() ?: break
+                        val data = decoder.feed(line) ?: continue
+                        parseEvent(data)?.let { send(StreamItem.Event(it)) }
+                    }
+                }
+                channel.close()
+            } catch (e: IOException) {
+                channel.close(e)
+            }
+        }
+        awaitClose { call.cancel() }
+    }.buffer(Channel.UNLIMITED)
+}

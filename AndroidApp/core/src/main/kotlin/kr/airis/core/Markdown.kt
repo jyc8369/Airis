@@ -1,0 +1,142 @@
+package kr.airis.core
+
+/** The subset of Markdown that assistant answers commonly use. */
+sealed interface Block {
+    data class Paragraph(val text: String) : Block
+    data class Heading(val level: Int, val text: String) : Block
+    data class Code(val language: String, val code: String) : Block
+    data class Item(val marker: String, val depth: Int, val text: String) : Block
+    data class Quote(val text: String) : Block
+    data class Table(val header: List<String>, val rows: List<List<String>>) : Block
+    data object Rule : Block
+}
+
+private val heading = Regex("""^ {0,3}(#{1,6})\s+(.*)$""")
+private val item = Regex("""^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$""")
+private val fence = Regex("""^ {0,3}(`{3,}|~{3,})\s*([^`]*)$""")
+private val rule = Regex("""^ {0,3}([-*_])(\s*\1){2,}\s*$""")
+private val separatorCell = Regex("""^:?-+:?$""")
+
+fun parseMarkdown(source: String): List<Block> {
+    val lines = source.replace("\r\n", "\n").split('\n')
+    val out = mutableListOf<Block>()
+    val paragraph = mutableListOf<String>()
+    fun flush() {
+        if (paragraph.isNotEmpty()) out += Block.Paragraph(paragraph.joinToString("\n"))
+        paragraph.clear()
+    }
+    var i = 0
+    while (i < lines.size) {
+        val line = lines[i]
+        val open = fence.find(line)
+        if (open != null) {
+            flush()
+            val mark = open.groupValues[1]
+            val indent = line.indexOfFirst { it != ' ' }
+            val code = mutableListOf<String>()
+            i++
+            // An unclosed fence is normal while the answer is still streaming.
+            while (i < lines.size && !(lines[i].trim().startsWith(mark) && lines[i].trim().all { it == mark[0] })) {
+                code += lines[i].drop(minOf(indent, lines[i].indexOfFirst { it != ' ' }.coerceAtLeast(0)))
+                i++
+            }
+            out += Block.Code(open.groupValues[2].trim(), code.joinToString("\n"))
+            i++
+            continue
+        }
+        if ('|' in line && i + 1 < lines.size && isSeparator(lines[i + 1])) {
+            flush()
+            val header = cells(line)
+            val rows = mutableListOf<List<String>>()
+            i += 2
+            while (i < lines.size && '|' in lines[i] && lines[i].isNotBlank()) {
+                val row = cells(lines[i])
+                rows += List(header.size) { row.getOrElse(it) { "" } }
+                i++
+            }
+            out += Block.Table(header, rows)
+            continue
+        }
+        val h = heading.find(line)
+        val li = item.find(line)
+        when {
+            line.isBlank() -> flush()
+            h != null -> {
+                flush()
+                out += Block.Heading(h.groupValues[1].length, h.groupValues[2].trimEnd('#', ' '))
+            }
+            rule.matches(line) -> {
+                flush()
+                out += Block.Rule
+            }
+            li != null -> {
+                flush()
+                val marker = li.groupValues[2].let { if (it.length == 1 && it[0] in "-*+") "•" else it }
+                out += Block.Item(marker, (li.groupValues[1].length / 2).coerceAtMost(4), li.groupValues[3])
+            }
+            line.trimStart().startsWith(">") -> {
+                flush()
+                val text = line.trimStart().removePrefix(">").removePrefix(" ")
+                val last = out.lastOrNull()
+                if (last is Block.Quote && i > 0 && lines[i - 1].trimStart().startsWith(">")) {
+                    out[out.lastIndex] = Block.Quote(last.text + "\n" + text)
+                } else {
+                    out += Block.Quote(text)
+                }
+            }
+            else -> paragraph += line
+        }
+        i++
+    }
+    flush()
+    return out
+}
+
+private fun cells(line: String): List<String> {
+    val t = line.trim().removePrefix("|").let { if (it.endsWith("|") && !it.endsWith("\\|")) it.dropLast(1) else it }
+    return t.split(Regex("""(?<!\\)\|""")).map { it.trim().replace("\\|", "|") }
+}
+
+private fun isSeparator(line: String) =
+    '-' in line && '|' in line && cells(line).all { separatorCell.matches(it) }
+
+data class Span(
+    val text: String,
+    val bold: Boolean = false,
+    val italic: Boolean = false,
+    val code: Boolean = false,
+    val strike: Boolean = false,
+    val link: String? = null,
+)
+
+private val inline = Regex(
+    """`([^`\n]+)`""" +
+        """|\*\*(\S(?:.*?\S)??)\*\*""" +
+        """|~~(\S(?:.*?\S)??)~~""" +
+        """|\[([^\]\n]+)]\(([^)\s]+)\)""" +
+        """|(?<![*\w])\*([^*\s](?:[^*\n]*[^*\s])?)\*(?![*\w])""" +
+        """|(https?://[^\s<>()\[\]`*]+[^\s<>()\[\]`*.,;:!?'"])""",
+)
+
+/** Underscore emphasis is left alone on purpose: it mangles identifiers like `a_b_c`. */
+fun parseInline(text: String, base: Span = Span("")): List<Span> {
+    val out = mutableListOf<Span>()
+    var at = 0
+    for (m in inline.findAll(text)) {
+        if (m.range.first > at) out += base.copy(text = text.substring(at, m.range.first))
+        val (code, bold, strike, label, url, italic, bare) = m.destructured
+        when {
+            code.isNotEmpty() -> out += base.copy(text = code, code = true)
+            bold.isNotEmpty() -> out += parseInline(bold, base.copy(bold = true))
+            strike.isNotEmpty() -> out += parseInline(strike, base.copy(strike = true))
+            label.isNotEmpty() -> out += parseInline(label, base.copy(link = url.takeIf(::isWeb)))
+            italic.isNotEmpty() -> out += parseInline(italic, base.copy(italic = true))
+            else -> out += base.copy(text = bare, link = bare)
+        }
+        at = m.range.last + 1
+    }
+    if (at < text.length) out += base.copy(text = text.substring(at))
+    return out
+}
+
+private fun isWeb(url: String) = url.startsWith("https://") || url.startsWith("http://")

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Airis</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside id="sidebar">
+  <button id="new-chat" type="button">＋ 새 대화 <kbd id="new-kbd">Ctrl N</kbd></button>
+  <nav id="sessions" aria-label="대화 목록"></nav>
+  <div id="side-foot">
+    <span id="conn">연결 안 됨</span>
+    <button id="open-settings" type="button">설정</button>
+  </div>
+</aside>
+<main>
+  <header><h1 id="title">새 대화</h1></header>
+  <div id="scroll">
+    <div id="chat">
+      <div id="empty">무엇을 도와드릴까요?</div>
+      <div id="entries"></div>
+      <div id="streaming" class="md assistant" hidden></div>
+      <div id="status" class="row" hidden><span class="pulse"></span><span id="status-text"></span></div>
+    </div>
+  </div>
+  <div id="bottom">
+    <div id="error" role="alert" hidden></div>
+    <div id="composer">
+      <textarea id="input" rows="1" placeholder="Airis에게 메시지 보내기" spellcheck="false"></textarea>
+      <div id="composer-row">
+        <button id="engine-chip" type="button"><span class="dot"></span><span id="engine-name">Claude</span> ▾</button>
+        <button id="send" type="button" aria-label="보내기">↑</button>
+      </div>
+      <form id="engine-menu" hidden>
+        <div class="choices">
+          <label><input type="radio" name="engine" value="claude" checked><span class="dot claude"></span>Claude</label>
+          <label><input type="radio" name="engine" value="codex"><span class="dot codex"></span>Codex</label>
+          <label><input type="radio" name="engine" value="grok"><span class="dot grok"></span>Grok</label>
+        </div>
+        <label class="field">모델 <select id="model"></select></label>
+        <label class="field">추론 <select id="effort"></select></label>
+        <button type="submit" class="primary">적용</button>
+      </form>
+    </div>
+    <footer id="meta"></footer>
+  </div>
+</main>
+<dialog id="settings">
+  <form id="settings-form">
+    <h2>설정</h2>
+    <label class="field">서버 주소 <input id="server" type="text" placeholder="http://100.64.0.1:8788" autocomplete="off" spellcheck="false" required></label>
+    <label class="field">토큰 <input id="token" type="password" autocomplete="off"></label>
+    <p class="hint">토큰은 운영체제의 자격 증명 저장소에만 저장됩니다.</p>
+    <p id="settings-error" class="bad" hidden></p>
+    <div class="actions">
+      <button type="button" id="settings-cancel">닫기</button>
+      <button type="submit" class="primary">저장</button>
+    </div>
+  </form>
+</dialog>
+<script src="state.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
