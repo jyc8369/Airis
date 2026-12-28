@@ -114,11 +114,12 @@ jobs:
         run: |
           mkdir out
           v="$GITHUB_REF_NAME"
-          add() { [ -z "$(ls $1 2>/dev/null)" ] || cp $1 "out/$2"; }
-          add "in/airis-apk/*.apk" "airis-$v-android.apk"
-          add "in/airis-windows/*.exe" "airis-$v-windows-x64.exe"
-          add "in/airis-macos/*.dmg" "airis-$v-macos-universal.dmg"
-          add "in/airis-server/*.tar.gz" "airis-$v-server-linux-x64.tar.gz"
+          # 내려받은 artifact가 하나뿐이면 in/ 바로 아래에, 여럿이면 in/<이름>/에 놓인다. 어느 쪽이든 찾는다.
+          add() { find in -type f -name "$1" -exec cp {} "out/$2" \; ; }
+          add "*.apk" "airis-$v-android.apk"
+          add "*.exe" "airis-$v-windows-x64.exe"
+          add "*.dmg" "airis-$v-macos-universal.dmg"
+          add "*.tar.gz" "airis-$v-server-linux-x64.tar.gz"
           (cd out && sha256sum * > SHA256SUMS.txt)
           gh release create "$v" out/* -R "$GITHUB_REPOSITORY" --draft --verify-tag --title "Airis $v" --generate-notes
       # 공개 저장소의 artifact는 로그인한 누구나 받을 수 있으므로 릴리즈에 옮긴 뒤 지운다.
