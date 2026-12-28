@@ -1,0 +1,2 @@
+// Signing is personal. Put DEVELOPMENT_TEAM in Local.xcconfig, which git ignores.
+#include? "Local.xcconfig"

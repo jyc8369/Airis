@@ -19,7 +19,7 @@ A personal app for talking to the AI coding CLIs (Claude Code, Codex, Grok) runn
 | [`Relay/`](Relay/README.md) | 서버 (Rust, Linux) | 사용 중 |
 | `AndroidApp/` | Android 앱 (Kotlin, Compose) | 기기에 설치해 시험 중 |
 | [`DesktopApp/`](DesktopApp/README.md) | Windows, macOS 앱 (Rust, Tauri) | Windows는 빌드만 됨, macOS는 빌드한 적 없음 |
-| [`iOSApp/`](iOSApp/README.md) | iOS 화면 시안 (SwiftUI) | 서버에 연결하지 않는 시안 |
+| [`iOSApp/`](iOSApp/README.md) | iOS 앱 (SwiftUI) | 시뮬레이터에서 확인, 실제 기기 시험 전 |
 
 ## 시작하기
 

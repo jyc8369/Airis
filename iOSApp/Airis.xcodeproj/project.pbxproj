@@ -1,0 +1,148 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+		A10000000000000000000020 = {isa = PBXBuildFile; productRef = A1000000000000000000001F;};
+		A10000000000000000000022 = {isa = PBXContainerItemProxy; containerPortal = A10000000000000000000001; proxyType = 1; remoteGlobalIDString = A10000000000000000000007; remoteInfo = Airis;};
+		A10000000000000000000009 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Airis.app; sourceTree = BUILT_PRODUCTS_DIR;};
+		A1000000000000000000000A = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AirisUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR;};
+		A1000000000000000000000B = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Airis.xcconfig; sourceTree = "<group>";};
+		A1000000000000000000000C = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>";};
+		A1000000000000000000000D = {isa = PBXFileReference; lastKnownFileType = text; path = Local.xcconfig.example; sourceTree = "<group>";};
+		A10000000000000000000004 = {isa = PBXFileSystemSynchronizedRootGroup; path = Airis; sourceTree = "<group>";};
+		A10000000000000000000005 = {isa = PBXFileSystemSynchronizedRootGroup; path = AirisUITests; sourceTree = "<group>";};
+		A10000000000000000000015 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000020); runOnlyForDeploymentPostprocessing = 0;};
+		A10000000000000000000018 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
+		A10000000000000000000002 = {isa = PBXGroup; children = (A10000000000000000000004, A10000000000000000000005, A10000000000000000000006, A10000000000000000000003); sourceTree = "<group>";};
+		A10000000000000000000006 = {isa = PBXGroup; children = (A1000000000000000000000B, A1000000000000000000000D, A1000000000000000000000C); path = Config; sourceTree = "<group>";};
+		A10000000000000000000003 = {isa = PBXGroup; children = (A10000000000000000000009, A1000000000000000000000A); name = Products; sourceTree = "<group>";};
+		A10000000000000000000007 = {isa = PBXNativeTarget; buildConfigurationList = A10000000000000000000029; buildPhases = (A10000000000000000000014, A10000000000000000000015, A10000000000000000000016); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = (A10000000000000000000004); name = Airis; packageProductDependencies = (A1000000000000000000001F); productName = Airis; productReference = A10000000000000000000009; productType = "com.apple.product-type.application";};
+		A10000000000000000000008 = {isa = PBXNativeTarget; buildConfigurationList = A1000000000000000000002A; buildPhases = (A10000000000000000000017, A10000000000000000000018, A10000000000000000000019); buildRules = (); dependencies = (A10000000000000000000021); fileSystemSynchronizedGroups = (A10000000000000000000005); name = AirisUITests; productName = AirisUITests; productReference = A1000000000000000000000A; productType = "com.apple.product-type.bundle.ui-testing";};
+		A10000000000000000000001 = {isa = PBXProject; attributes = {BuildIndependentTargetsInParallel = 1; LastSwiftUpdateCheck = 2630; LastUpgradeCheck = 2630; TargetAttributes = {A10000000000000000000008 = {TestTargetID = A10000000000000000000007;};};}; buildConfigurationList = A10000000000000000000028; developmentRegion = ko; hasScannedForEncodings = 0; knownRegions = (ko, Base); mainGroup = A10000000000000000000002; minimizedProjectReferenceProxies = 1; packageReferences = (A1000000000000000000001E); preferredProjectObjectVersion = 77; productRefGroup = A10000000000000000000003; projectDirPath = ""; projectRoot = ""; targets = (A10000000000000000000007, A10000000000000000000008);};
+		A10000000000000000000016 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
+		A10000000000000000000019 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
+		A10000000000000000000014 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
+		A10000000000000000000017 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
+		A10000000000000000000021 = {isa = PBXTargetDependency; target = A10000000000000000000007; targetProxy = A10000000000000000000022;};
+		A10000000000000000000032 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = ("DEBUG=1", "$(inherited)");
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		A10000000000000000000033 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 5.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		A10000000000000000000034 = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A1000000000000000000000B;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Config/Info.plist;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = jyc8369.airis.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		A10000000000000000000035 = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A1000000000000000000000B;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Config/Info.plist;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = jyc8369.airis.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		A10000000000000000000036 = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A1000000000000000000000B;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = jyc8369.airis.app.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = Airis;
+			};
+			name = Debug;
+		};
+		A10000000000000000000037 = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A1000000000000000000000B;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = jyc8369.airis.app.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = Airis;
+			};
+			name = Release;
+		};
+		A10000000000000000000028 = {isa = XCConfigurationList; buildConfigurations = (A10000000000000000000032, A10000000000000000000033); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+		A10000000000000000000029 = {isa = XCConfigurationList; buildConfigurations = (A10000000000000000000034, A10000000000000000000035); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+		A1000000000000000000002A = {isa = XCConfigurationList; buildConfigurations = (A10000000000000000000036, A10000000000000000000037); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+		A1000000000000000000001E = {isa = XCLocalSwiftPackageReference; relativePath = AirisCore;};
+		A1000000000000000000001F = {isa = XCSwiftPackageProductDependency; productName = AirisCore;};
+	};
+	rootObject = A10000000000000000000001;
+}
