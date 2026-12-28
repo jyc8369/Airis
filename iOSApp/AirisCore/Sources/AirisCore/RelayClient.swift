@@ -1,23 +1,15 @@
 import Foundation
 
-/// Printing or interpolating this never shows the token.
 public struct ServerConfig: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     public let baseURL: URL
-    let token: String
 
-    public init(baseURL: URL, token: String) {
+    public init(baseURL: URL) {
         self.baseURL = baseURL
-        self.token = token
     }
 
     public var description: String { "ServerConfig(\(baseURL.absoluteString))" }
     public var debugDescription: String { description }
     public var customMirror: Mirror { Mirror(self, children: ["baseURL": baseURL]) }
-
-    /// A token is one run of printable ASCII; anything else cannot go into a header.
-    public static func isValidToken(_ token: String) -> Bool {
-        !token.isEmpty && token.unicodeScalars.allSatisfy { (0x21...0x7E).contains($0.value) }
-    }
 }
 
 public struct APIError: Error, Equatable, Sendable {
@@ -67,7 +59,7 @@ public func describe(_ error: Error) -> String {
 }
 
 private func serverError(_ status: Int, _ body: Data) -> APIError {
-    if status == 401 { return APIError(status: status, message: "토큰이 올바르지 않습니다.") }
+    if status == 401 { return APIError(status: status, message: "서버가 요청을 거부했습니다. 서버 주소를 확인하세요.") }
     if (300..<400).contains(status) {
         return APIError(status: status, message: "서버가 다른 주소로 보내려 해서 막았습니다. 주소를 확인하세요.")
     }
@@ -76,7 +68,7 @@ private func serverError(_ status: Int, _ body: Data) -> APIError {
     return APIError(status: status, message: message ?? "서버 오류 (\(status))")
 }
 
-/// The bearer token must not follow a redirect.
+/// Requests must not follow a redirect.
 private final class NoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
@@ -135,7 +127,7 @@ public struct RelayClient: RelayAPI {
     }
 
     private static func configuration(timeout: TimeInterval) -> URLSessionConfiguration {
-        // Ephemeral: no cache or cookies on disk. No proxy may see the token.
+        // Ephemeral: no cache or cookies on disk. No proxy may see the requests.
         let c = URLSessionConfiguration.ephemeral
         c.timeoutIntervalForRequest = timeout
         c.connectionProxyDictionary = [:]
@@ -145,11 +137,10 @@ public struct RelayClient: RelayAPI {
         return c
     }
 
-    private func request(_ method: String, _ path: String, body: [String: String]? = nil, auth: Bool = true) throws -> URLRequest {
+    private func request(_ method: String, _ path: String, body: [String: String]? = nil) throws -> URLRequest {
         guard let url = URL(string: config.baseURL.absoluteString + path) else { throw URLError(.badURL) }
         var r = URLRequest(url: url)
         r.httpMethod = method
-        if auth { r.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization") }
         if let body {
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")
             r.httpBody = try JSONEncoder().encode(body)
@@ -178,7 +169,7 @@ public struct RelayClient: RelayAPI {
 
     public func health() async throws -> String {
         struct Health: Decodable { var ok: Bool; var version: String }
-        var r = try request("GET", "/v1/health", auth: false)
+        var r = try request("GET", "/v1/health")
         // Used by the connection test: a wrong address should not keep the user waiting.
         r.timeoutInterval = 10
         return try await decode(Health.self, r).version

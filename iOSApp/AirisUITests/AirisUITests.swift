@@ -1,7 +1,7 @@
 import XCTest
 
 /// Runs against iOSApp/tools/fake_relay.py. Give the server through
-/// TEST_RUNNER_AIRIS_TEST_SERVER and TEST_RUNNER_AIRIS_TEST_TOKEN; without them the tests are skipped.
+/// TEST_RUNNER_AIRIS_TEST_SERVER; without it the tests are skipped.
 /// TEST_RUNNER_AIRIS_TEST_SHOTS may name a folder for screenshots.
 final class AirisUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -19,12 +19,12 @@ final class AirisUITests: XCTestCase {
     }
 
     private func launch(injected: Bool = true) throws {
-        guard let server = env["AIRIS_TEST_SERVER"], let token = env["AIRIS_TEST_TOKEN"] else {
+        guard let server = env["AIRIS_TEST_SERVER"] else {
             throw XCTSkip("no test server")
         }
         app = XCUIApplication()
         if injected {
-            app.launchEnvironment = ["AIRIS_TEST_SERVER": server, "AIRIS_TEST_TOKEN": token]
+            app.launchEnvironment = ["AIRIS_TEST_SERVER": server]
         }
         app.launch()
     }
@@ -169,11 +169,10 @@ final class AirisUITests: XCTestCase {
         appear(element("stop"))
         XCUIDevice.shared.press(.home)
         // The fake relay writes a slow answer for up to a minute; stop it from outside the app.
-        let server = env["AIRIS_TEST_SERVER"]!, token = env["AIRIS_TEST_TOKEN"]!
+        let server = env["AIRIS_TEST_SERVER"]!
         func call(_ method: String, _ path: String) -> Data {
             var request = URLRequest(url: URL(string: server + path)!)
             request.httpMethod = method
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             let done = expectation(description: path)
             var out = Data()
             URLSession.shared.dataTask(with: request) { data, _, _ in
@@ -212,7 +211,7 @@ final class AirisUITests: XCTestCase {
 
     func testSettingsErrorsAndSaving() throws {
         try launch(injected: false)
-        let server = env["AIRIS_TEST_SERVER"]!, token = env["AIRIS_TEST_TOKEN"]!
+        let server = env["AIRIS_TEST_SERVER"]!
         // Left over from an earlier run.
         if element("new-conversation").waitForExistence(timeout: 3) {
             element("settings").tap()
@@ -223,7 +222,6 @@ final class AirisUITests: XCTestCase {
         shot("10-settings-empty")
 
         let address = element("server-address")
-        let secret = element("token")
         func replace(_ field: XCUIElement, _ value: String) {
             field.tap()
             if let old = field.value as? String, !old.isEmpty {
@@ -239,13 +237,7 @@ final class AirisUITests: XCTestCase {
         test("서버 주소를 입력하세요.")
         replace(address, "http://192.0.2.1:8788")
         test("Tailscale 주소(100.64.0.0/10)에만")
-        replace(address, server)
-        test("토큰을 입력하세요.")
-        replace(secret, "wrong-token")
-        test("토큰이 올바르지 않습니다.")
-        shot("11-settings-wrong-token")
         replace(address, "http://100.64.0.1:9")
-        replace(secret, token)
         test("서버에 연결할 수 없습니다.")
         replace(address, server)
         test("연결되었습니다.")
@@ -254,7 +246,7 @@ final class AirisUITests: XCTestCase {
         allowNotifications()
         appear(element("new-conversation"))
 
-        // The token survives a restart (Keychain).
+        // The saved address survives a restart.
         app.terminate()
         app.launch()
         appear(element("new-conversation"))

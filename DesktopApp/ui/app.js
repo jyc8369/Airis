@@ -5,7 +5,7 @@
   const store = Airis.createStore();
   const $ = (id) => document.getElementById(id);
   const ENGINES = { claude: "Claude", codex: "Codex", grok: "Grok" };
-  const STATES = { connected: "● 연결됨", offline: "○ 다시 연결 중…", unauthorized: "○ 토큰 확인 필요", none: "○ 설정 필요" };
+  const STATES = { connected: "● 연결됨", offline: "○ 다시 연결 중…", unauthorized: "○ 서버가 거부함", none: "○ 설정 필요" };
   const mac = navigator.platform.startsWith("Mac");
 
   let epoch = 0;
@@ -365,7 +365,7 @@
         if (store.open) load(store.open.id);
         refreshList();
         loadModels();
-      } else if (payload.state === "unauthorized") openSettings("토큰이 맞지 않습니다.");
+      } else if (payload.state === "unauthorized") openSettings("서버가 요청을 거부했습니다. 서버 주소를 확인해 주세요.");
       return;
     }
     const ev = payload.event;
@@ -495,19 +495,16 @@
   async function openSettings(message) {
     const s = await invoke("get_settings");
     $("server").value = s.server;
-    $("token").value = "";
-    $("token").placeholder = s.has_token ? "저장됨 (바꿀 때만 입력)" : "토큰 입력";
     $("settings-error").textContent = message || "";
     $("settings-error").hidden = !message;
     if (!$("settings").open) $("settings").showModal();
   }
   $("open-settings").addEventListener("click", () => openSettings());
   $("settings-cancel").addEventListener("click", () => $("settings").close());
-  $("settings").addEventListener("close", () => ($("token").value = ""));
   $("settings-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
-      await invoke("save_settings", { server: $("server").value, token: $("token").value || null });
+      await invoke("save_settings", { server: $("server").value });
     } catch (err) {
       $("settings-error").textContent = err;
       $("settings-error").hidden = false;
@@ -526,10 +523,10 @@
     await listen("relay", onRelay);
     render();
     const s = await invoke("get_settings");
-    if (s.has_token) await connect();
+    if (s.server) await connect();
     else {
       $("conn").textContent = STATES.none;
-      openSettings(s.server ? "" : "서버 주소와 토큰을 입력해 주세요.");
+      openSettings(s.server ? "" : "서버 주소를 입력해 주세요.");
     }
     $("input").focus();
   }

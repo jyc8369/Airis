@@ -36,11 +36,10 @@ sealed interface StreamItem {
     data class Event(val event: ServerEvent) : StreamItem
 }
 
-/** `toString` is deliberately not generated: the token must never reach a log. */
-class ServerConfig(val baseUrl: String, val token: String)
+class ServerConfig(val baseUrl: String)
 
 private val sharedHttp = OkHttpClient.Builder()
-    // The bearer token must not follow a redirect or pass through an HTTP proxy.
+    // Requests must not follow a redirect or pass through an HTTP proxy.
     .followRedirects(false)
     .followSslRedirects(false)
     .proxy(Proxy.NO_PROXY)
@@ -53,10 +52,9 @@ class RelayClient(private val config: ServerConfig) {
 
     private fun request(path: String) = Request.Builder()
         .url(config.baseUrl + path)
-        .header("Authorization", "Bearer ${config.token}")
 
     private fun error(response: Response): ApiException {
-        val message = if (response.code == 401) "토큰이 올바르지 않습니다." else runCatching {
+        val message = if (response.code == 401) "서버가 요청을 거부했습니다. 서버 주소를 확인하세요." else runCatching {
             json.parseToJsonElement(response.peekBody(64 * 1024).string())
                 .jsonObject["message"]?.jsonPrimitive?.contentOrNull
         }.getOrNull() ?: "서버 오류 (${response.code})"

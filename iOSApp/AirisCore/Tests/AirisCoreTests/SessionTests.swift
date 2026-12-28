@@ -94,10 +94,10 @@ final class SessionTests: XCTestCase {
         try await wait("result") { accepted == true }
     }
 
-    func testBadTokenStopsRetrying() async throws {
+    func testRefusedClientStopsRetrying() async throws {
         let api = FakeAPI()
         let session = try await start(api)
-        api.drop(APIError(status: 401, message: "토큰이 올바르지 않습니다."))
+        api.drop(APIError(status: 401, message: "서버가 요청을 거부했습니다."))
         try await wait("auth") { session.link == .authFailed }
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(api.streamCount, 1)

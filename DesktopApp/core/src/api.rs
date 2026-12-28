@@ -1,7 +1,7 @@
-//! 릴레이 HTTP API (Relay/API.md). 토큰은 여기 안에만 있고 밖으로 내지 않는다.
+//! 릴레이 HTTP API (Relay/API.md). 인증은 쓰지 않는다. 접근은 Tailscale 주소로 막는다.
 use std::time::Duration;
 
-use reqwest::{Client, Method, StatusCode, Url, header, redirect};
+use reqwest::{Client, Method, StatusCode, Url, redirect};
 use serde_json::{Value, json};
 
 /// 정해 둔 서버는 없다. 사용자가 입력한다.
@@ -9,7 +9,7 @@ pub const DEFAULT_SERVER: &str = "";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Error {
-    /// 토큰이 틀렸다.
+    /// 서버가 요청을 거부했다(401).
     Unauthorized,
     /// 서버가 거절했다. 사람에게 보일 말.
     Refused(String),
@@ -20,14 +20,14 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Error::Unauthorized => f.write_str("토큰이 맞지 않습니다. 설정에서 다시 입력해 주세요."),
+            Error::Unauthorized => f.write_str("서버가 요청을 거부했습니다. 서버 주소를 확인해 주세요."),
             Error::Refused(m) => f.write_str(m),
             Error::Offline => f.write_str("서버에 연결할 수 없습니다."),
         }
     }
 }
 
-/// 주소를 `scheme://host[:port]` 꼴로 다듬는다. 토큰은 이 값에 묶어 저장한다.
+/// 주소를 `scheme://host[:port]` 꼴로 다듬는다.
 pub fn normalize_server(input: &str) -> Result<String, Error> {
     let bad = || Error::Refused("서버 주소는 http://호스트:포트 형식이어야 합니다.".into());
     let url = Url::parse(input.trim()).map_err(|_| bad())?;
@@ -51,15 +51,11 @@ pub struct Api {
 }
 
 impl Api {
-    pub fn new(server: &str, token: &str) -> Result<Self, Error> {
+    pub fn new(server: &str) -> Result<Self, Error> {
         let base = normalize_server(server)?;
-        let mut auth = header::HeaderValue::from_str(&format!("Bearer {}", token.trim()))
-            .map_err(|_| Error::Refused("토큰에 쓸 수 없는 글자가 있습니다.".into()))?;
-        auth.set_sensitive(true);
         let http = Client::builder()
-            .default_headers(header::HeaderMap::from_iter([(header::AUTHORIZATION, auth)]))
             .connect_timeout(Duration::from_secs(10))
-            // Tailscale 주소는 시스템 프록시를 거치지 않는다. 토큰이 다른 곳으로 따라가지 않게 한다.
+            // Tailscale 주소는 시스템 프록시를 거치지 않는다. 요청이 다른 곳으로 따라가지 않게 한다.
             .no_proxy()
             .redirect(redirect::Policy::none())
             .build()

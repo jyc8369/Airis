@@ -7,8 +7,7 @@ struct SettingsView: View {
 
     @Environment(AppModel.self) private var model
     @State private var address = ""
-    @State private var token = ""
-    @State private var hasToken = false
+    @State private var hasSaved = false
     @State private var message: (text: String, good: Bool)?
     @State private var testing = false
     @State private var confirmingClear = false
@@ -26,12 +25,6 @@ struct SettingsView: View {
                         .autocorrectionDisabled()
                         .field()
                         .accessibilityIdentifier("server-address")
-                    Text("토큰").font(.footnote.weight(.semibold)).foregroundStyle(Style.secondary)
-                    SecureField("", text: $token, prompt: Text(hasToken ? "저장됨 · 바꿀 때만 입력" : "토큰"))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .field()
-                        .accessibilityIdentifier("token")
                     if let message {
                         Text(message.text)
                             .font(.callout)
@@ -55,7 +48,7 @@ struct SettingsView: View {
                     }
                     .disabled(testing)
                     .accessibilityIdentifier("test")
-                    if hasToken {
+                    if hasSaved {
                         Button("저장한 연결 정보 지우기", role: .destructive) { confirmingClear = true }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
@@ -71,11 +64,10 @@ struct SettingsView: View {
         .background(Style.background.ignoresSafeArea())
         .onAppear {
             address = model.settings.address
-            hasToken = model.settings.token != nil
+            hasSaved = !model.settings.address.isEmpty
         }
         .onChange(of: address) { message = nil }
-        .onChange(of: token) { message = nil }
-        .alert("저장한 주소와 토큰을 지울까요?", isPresented: $confirmingClear) {
+        .alert("저장한 주소를 지울까요?", isPresented: $confirmingClear) {
             Button("지우기", role: .destructive) {
                 model.settings.clear()
                 onClose?()
@@ -85,48 +77,33 @@ struct SettingsView: View {
         }
     }
 
-    /// The address and token to use, or nil after showing why not.
-    private func input() -> (address: String, token: String)? {
+    /// The address to use, or nil after showing why not.
+    private func input() -> URL? {
         switch ServerAddress.parse(address) {
         case .failure(let rejected):
             message = (rejected.reason, false)
+            return nil
         case .success(let url):
-            let typed = token.trimmingCharacters(in: .whitespacesAndNewlines)
-            var saved: URL?
-            if case .success(let old) = ServerAddress.parse(model.settings.address) { saved = old }
-            if !typed.isEmpty {
-                if ServerConfig.isValidToken(typed) { return (url.absoluteString, typed) }
-                message = ("토큰에 쓸 수 없는 문자가 있습니다.", false)
-            } else if let stored = model.settings.token, url == saved {
-                return (url.absoluteString, stored)
-            } else {
-                // A stored token is never sent to a different server without being typed again.
-                message = ("토큰을 입력하세요.", false)
-            }
+            return url
         }
-        return nil
     }
 
     private func save() {
-        guard let input = input() else { return }
-        guard model.settings.save(input) else {
-            message = ("토큰을 키체인에 저장하지 못했습니다.", false)
-            return
-        }
-        token = ""
+        guard let url = input() else { return }
+        model.settings.save(address: url.absoluteString)
         Notifications.ask()
         onClose?()
         model.connect()
     }
 
     private func test() {
-        guard let input = input(), let url = URL(string: input.address) else { return }
-        let client = RelayClient(ServerConfig(baseURL: url, token: input.token))
+        guard let url = input() else { return }
+        let client = RelayClient(ServerConfig(baseURL: url))
         testing = true
         message = nil
         Task {
             do {
-                // Health needs no token and the list does: together they tell the two apart.
+                // Health and the list are both read: together they tell a wrong address from a refused one.
                 let version = try await client.health()
                 _ = try await client.list()
                 message = ("연결되었습니다. 서버 버전 \(version)", true)

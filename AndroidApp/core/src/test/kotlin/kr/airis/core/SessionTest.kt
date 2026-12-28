@@ -39,8 +39,8 @@ class SessionTest {
     private suspend fun await(check: (AppState) -> Boolean) = withTimeout(8000) { session.state.first(check) }
     private suspend fun until(check: () -> Boolean) = withTimeout(8000) { while (!check()) delay(10) }
 
-    private suspend fun connect(token: String = "test-token") = main {
-        session.configure(ServerConfig(relay.url, token))
+    private suspend fun connect() = main {
+        session.configure(ServerConfig(relay.url))
         session.setWanted(true, 60)
     }
 
@@ -131,8 +131,9 @@ class SessionTest {
         assertEquals(emptyList<ModelOption>(), session.state.value.models[Engine.CODEX])
     }
 
-    @Test fun wrongTokenStopsRetrying() = runBlocking {
-        connect("nope")
+    @Test fun refusedClientStopsRetrying() = runBlocking {
+        relay.refuse = true
+        connect()
         await { it.link == Link.AUTH_FAILED }
         delay(1500)
         assertEquals(1, relay.requests.count { it.contains("/v1/events") })
@@ -156,7 +157,7 @@ class SessionTest {
     @Test fun pingIsSentAndClampedAndKeepAliveLinesAreSkipped() = runBlocking {
         // A fake ping "second" lasts 2 ms here, so several comment lines arrive before the event.
         FakeRelay(pingUnitMs = 2).use { fast ->
-            val client = RelayClient(ServerConfig(fast.url, "test-token"))
+            val client = RelayClient(ServerConfig(fast.url))
             for ((asked, sent) in listOf(5 to 20, 90 to 90, 9999 to 600)) {
                 val items = withTimeout(8000) {
                     val job = async { client.events(asked).take(2).toList() }

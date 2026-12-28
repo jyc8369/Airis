@@ -86,7 +86,7 @@ extension LinkState {
         switch self {
         case .connecting: "연결하는 중…"
         case .offline: "연결 끊김 · 다시 시도 중"
-        case .authFailed: "토큰이 올바르지 않습니다. 설정을 확인하세요."
+        case .authFailed: "서버가 연결을 거부했습니다. 서버 주소를 확인하세요."
         default: nil
         }
     }

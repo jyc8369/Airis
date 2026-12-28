@@ -64,7 +64,7 @@ fun IconAction(icon: ImageVector, label: String, onClick: () -> Unit) {
 fun linkText(link: Link): String? = when (link) {
     Link.CONNECTING -> "연결하는 중…"
     Link.OFFLINE -> "연결 끊김 · 다시 시도 중"
-    Link.AUTH_FAILED -> "토큰이 올바르지 않습니다. 설정을 확인하세요."
+    Link.AUTH_FAILED -> "서버가 연결을 거부했습니다. 서버 주소를 확인하세요."
     else -> null
 }
 

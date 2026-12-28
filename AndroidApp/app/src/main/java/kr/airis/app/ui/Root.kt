@@ -76,7 +76,6 @@ fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications:
                     BackHandler(settingsOpen) { settingsOpen = false }
                     SettingsScreen(
                         address = app.settings.address,
-                        hasToken = state.link != Link.NOT_CONFIGURED,
                         link = state.link,
                         always = always,
                         canGoBack = settingsOpen,
@@ -85,8 +84,8 @@ fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications:
                             if (it) askNotifications()
                             app.setAlwaysConnected(it)
                         },
-                        onSave = { address, token ->
-                            app.settings.saveServer(address, token)
+                        onSave = { address ->
+                            app.settings.saveServer(address)
                             app.applySettings()
                             askNotifications()
                             settingsOpen = false

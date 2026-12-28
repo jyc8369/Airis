@@ -9,7 +9,7 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 /** A small in-process stand-in for the relay, following Relay/API.md. */
-class FakeRelay(private val token: String = "test-token", private val pingUnitMs: Long = 1000) : AutoCloseable {
+class FakeRelay(private val pingUnitMs: Long = 1000) : AutoCloseable {
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
     private val pool = Executors.newCachedThreadPool { Thread(it).apply { isDaemon = true } }
     val url get() = "http://127.0.0.1:${server.address.port}"
@@ -20,6 +20,8 @@ class FakeRelay(private val token: String = "test-token", private val pingUnitMs
     private val streams = CopyOnWriteArrayList<LinkedBlockingQueue<String>>()
 
     @Volatile var list = "[]"
+    /** Answers every request with 401, like a server that refuses the client. */
+    @Volatile var refuse = false
     /** Null answers 404, like a server without the route. */
     @Volatile var models: String? = null
     val snapshots = java.util.concurrent.ConcurrentHashMap<Long, String>()
@@ -37,7 +39,7 @@ class FakeRelay(private val token: String = "test-token", private val pingUnitMs
     private fun serve(x: HttpExchange) {
         val path = x.requestURI.path
         requests += "${x.requestMethod} ${x.requestURI}"
-        if (x.requestHeaders.getFirst("Authorization") != "Bearer $token" && path != "/v1/health") {
+        if (refuse) {
             return reply(x, 401, """{"error":"unauthorized","message":"x"}""")
         }
         val body = x.requestBody.readBytes().decodeToString()

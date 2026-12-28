@@ -7,17 +7,18 @@
 | 경로 | 내용 |
 |---|---|
 | `core/` | 릴레이 HTTP 호출, SSE 다시 연결, 마크다운 해석. 화면 없이 시험합니다 |
-| `src-tauri/` | 창, 토큰 보관, 알림, 화면이 부르는 명령 |
+| `src-tauri/` | 창, 서버 주소 저장, 알림, 화면이 부르는 명령 |
 | `ui/` | HTML/CSS/JS. 빌드 도구 없이 그대로 앱에 담깁니다 |
 | `tools/` | 가짜 릴레이, 아이콘 생성, 리눅스 전체 시험 |
 
-- 모든 HTTP 요청은 Rust가 합니다. 웹 화면은 저장된 토큰을 읽을 수 없습니다.
-- 토큰은 Windows 자격 증명 관리자 / macOS 키체인에 서버 주소별로 저장합니다. 주소를 바꾸면 다시 입력합니다.
+- 모든 HTTP 요청은 Rust가 합니다.
+- 인증 토큰은 쓰지 않습니다. 접근은 Tailscale 주소로 막습니다. 서버 주소만 있으면 연결됩니다.
 - 서버 주소는 앱 설정 폴더의 `config.json`에 둡니다. 기본값은 없습니다.
+- 0.1.x에서 자격 증명 저장소(Windows 자격 증명 관리자, macOS 키체인)에 넣은 토큰은 앱이 지우지 않습니다. 쓰지 않으니 운영체제의 저장소에서 직접 지워도 됩니다.
 
 ## 사용
 
-처음 실행하면 설정 창에서 릴레이 서버 주소(예: `http://100.64.0.1:8788`, 서버의 Tailscale IP)와 토큰을 입력합니다. Tailscale이 켜져 있어야 합니다.
+처음 실행하면 설정 창에서 릴레이 서버 주소(예: `http://100.64.0.1:8788`, 서버의 Tailscale IP)를 입력합니다. Tailscale이 켜져 있어야 합니다.
 
 | 키 | 동작 |
 |---|---|
@@ -32,7 +33,7 @@
 ```sh
 cargo test -p airis-core
 node --test tests/state.test.js
-# 리눅스 전체 시험 (webkit2gtk-driver, xvfb, gnome-keyring 필요. 잠금을 푼 키링이 있는 세션에서)
+# 리눅스 전체 시험 (webkit2gtk-driver, xvfb 필요)
 cargo build -p airis && xvfb-run -a python3 tools/e2e.py /tmp/shots
 ```
 
@@ -65,8 +66,8 @@ cp target/x86_64-pc-windows-msvc/release/Airis.exe dist/
    Intel과 Apple Silicon 겸용은 `rustup target add x86_64-apple-darwin aarch64-apple-darwin` 뒤에 `--target universal-apple-darwin`을 붙입니다.
 6. 결과는 `target/release/bundle/macos/Airis.app`과 `target/release/bundle/dmg/`에 있습니다(겸용은 `target/universal-apple-darwin/release/bundle/`).
 7. `Airis.app`을 응용 프로그램 폴더로 옮겨 실행합니다. 서명하지 않은 앱이므로 다른 Mac에 복사하면 `xattr -dr com.apple.quarantine /Applications/Airis.app`이 필요할 수 있습니다.
-8. 첫 실행에서 알림을 허용하고, 키체인 접근을 물으면 "항상 허용"을 누릅니다. 다시 빌드하면 서명이 달라져 또 물을 수 있습니다.
+8. 첫 실행에서 알림을 허용합니다.
 
-확인할 것: 한글 입력 중 Enter가 한 번만 보내는지, ⌘N과 ⌘. 단축키, 알림, 키체인 저장.
+확인할 것: 한글 입력 중 Enter가 한 번만 보내는지, ⌘N과 ⌘. 단축키, 알림.
 
 알림은 `.app` 번들로 실행해야 제대로 뜹니다(`cargo tauri dev`나 맨 실행 파일은 다를 수 있습니다).

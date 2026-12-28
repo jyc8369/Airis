@@ -11,6 +11,7 @@ use tauri::{AppHandle, Emitter, Manager, State, Url, WebviewUrl, WebviewWindowBu
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
+#[cfg(windows)]
 const ID: &str = "dev.airis.desktop";
 
 #[derive(Default)]
@@ -27,7 +28,6 @@ struct Config {
 #[derive(Serialize)]
 struct Settings {
     server: String,
-    has_token: bool,
 }
 
 fn config_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
@@ -47,18 +47,6 @@ fn load_server(app: &AppHandle) -> String {
         .unwrap_or_else(|| DEFAULT_SERVER.to_string())
 }
 
-/// 토큰은 서버 주소마다 따로 둔다. 주소를 바꾸면 토큰을 다시 넣어야 하므로 다른 곳으로 새지 않는다.
-fn credential(server: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(ID, server).map_err(|_| "자격 증명 저장소를 열 수 없습니다.".to_string())
-}
-
-fn load_token(server: &str) -> Option<String> {
-    if server.is_empty() {
-        return None;
-    }
-    credential(server).ok()?.get_password().ok()
-}
-
 fn api(app: &AppHandle) -> Result<Api, String> {
     let relay = app.state::<Relay>();
     let mut cached = relay.api.lock().unwrap();
@@ -69,32 +57,20 @@ fn api(app: &AppHandle) -> Result<Api, String> {
     if server.is_empty() {
         return Err("설정에서 서버 주소를 입력해 주세요.".into());
     }
-    let token = load_token(&server).ok_or("설정에서 토큰을 입력해 주세요.")?;
-    let api = Api::new(&server, &token).map_err(|e| e.to_string())?;
+    let api = Api::new(&server).map_err(|e| e.to_string())?;
     *cached = Some(api.clone());
     Ok(api)
 }
 
 #[tauri::command]
 async fn get_settings(app: AppHandle) -> Settings {
-    let server = load_server(&app);
-    let has_token = load_token(&server).is_some();
-    Settings { server, has_token }
+    Settings { server: load_server(&app) }
 }
 
 #[tauri::command]
-async fn save_settings(app: AppHandle, server: String, token: Option<String>) -> Result<(), String> {
+async fn save_settings(app: AppHandle, server: String) -> Result<(), String> {
     let server = normalize_server(&server).map_err(|e| e.to_string())?;
-    match token.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        Some(token) => {
-            Api::new(&server, token).map_err(|e| e.to_string())?;
-            credential(&server)?
-                .set_password(token)
-                .map_err(|_| "토큰을 저장하지 못했습니다.")?;
-        }
-        None if load_token(&server).is_none() => return Err("이 주소의 토큰을 입력해 주세요.".into()),
-        None => {}
-    }
+    Api::new(&server).map_err(|e| e.to_string())?;
     let path = config_path(&app)?;
     let write = || -> std::io::Result<()> {
         std::fs::create_dir_all(path.parent().unwrap_or(&path))?;

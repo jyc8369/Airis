@@ -99,8 +99,8 @@ class Handler(BaseHTTPRequestHandler):
     def handle_any(self):
         path = self.path.split("?")[0].strip("/").split("/")
         body = self.body()
-        if self.headers.get("Authorization") != "Bearer " + args.token:
-            return self.reply(401, {"error": "unauthorized", "message": "인증 실패"})
+        if args.refuse:
+            return self.reply(401, {"error": "unauthorized", "message": "거부"})
         if path == ["v1", "events"]:
             return self.events()
         if path == ["v1", "models"]:
@@ -185,8 +185,8 @@ class Handler(BaseHTTPRequestHandler):
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--port", type=int, default=8788)
-parser.add_argument("--token", default="test-token")
 parser.add_argument("--flaky", action="store_true")
+parser.add_argument("--refuse", action="store_true")
 parser.add_argument("--no-models", action="store_true")
 args = parser.parse_args()
 server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)

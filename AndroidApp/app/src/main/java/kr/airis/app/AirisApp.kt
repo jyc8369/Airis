@@ -87,11 +87,8 @@ class AirisApp : Application() {
     }
 
     fun applySettings() {
-        val token = settings.token()
         val address = ServerAddress.parse(settings.address)
-        session.configure(
-            if (token != null && address is ServerAddress.Result.Ok) ServerConfig(address.url, token) else null,
-        )
+        session.configure(if (address is ServerAddress.Result.Ok) ServerConfig(address.url) else null)
     }
 
     fun setAlwaysConnected(on: Boolean) {

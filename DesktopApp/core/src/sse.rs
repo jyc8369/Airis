@@ -81,7 +81,7 @@ impl Default for Timing {
     }
 }
 
-/// 끊길 때마다 늘어나는 간격으로 다시 연결한다. 토큰이 틀리면 돌아온다.
+/// 끊길 때마다 늘어나는 간격으로 다시 연결한다. 서버가 거부하면(401) 멈춘다.
 pub async fn run(api: Api, timing: Timing, mut sink: impl FnMut(Signal) + Send) {
     let mut wait = timing.backoff_min;
     loop {

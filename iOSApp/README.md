@@ -20,11 +20,11 @@ Airis 릴레이([Relay/API.md](../Relay/API.md))에 붙는 iPhone 앱이다. 대
 
 ## 연결
 
-앱을 처음 열면 설정 화면이 나온다. 서버 주소(예: `http://100.64.0.1:8788`)와 토큰을 넣고 "연결 시험" 후 "저장하고 연결"을 누른다. 휴대전화의 Tailscale이 켜져 있어야 한다.
+앱을 처음 열면 설정 화면이 나온다. 서버 주소(예: `http://100.64.0.1:8788`)를 넣고 "연결 시험" 후 "저장하고 연결"을 누른다. 휴대전화의 Tailscale이 켜져 있어야 한다. 인증 토큰은 쓰지 않는다. 접근은 Tailscale 주소로만 막는다.
 
 - `http`는 Tailscale 주소(`100.64.0.0/10`, IP로 적은 것)에만 쓸 수 있고 그 밖에는 `https`가 필요하다. 앱 코드(`ServerAddress`)와 ATS 설정(`Config/Info.plist`) 양쪽에서 막는다.
 - 서버가 다른 주소로 돌려보내는 응답(redirect)은 따라가지 않고, 시스템 프록시를 쓰지 않는다.
-- 토큰은 키체인에만 저장한다(이 기기 전용, iCloud로 옮겨지지 않음).
+- 서버 주소만 기기에 저장한다(UserDefaults). 1.1 이전 빌드가 키체인에 둔 토큰은 앱이 첫 실행 때 지운다.
 
 ## 알림: 오지 않을 수 있다
 
@@ -61,11 +61,11 @@ cd AirisCore && swift test
 화면 시험은 가짜 서버를 Tailscale 주소(http가 허용되는 유일한 범위)에 띄우고 돌린다. 서버 값이 없으면 건너뛴다.
 
 ```sh
-python3 tools/fake_relay.py --host 100.64.0.1 --port 8796 --token test-token
+python3 tools/fake_relay.py --host 100.64.0.1 --port 8796
 
-TEST_RUNNER_AIRIS_TEST_SERVER=http://100.64.0.1:8796 TEST_RUNNER_AIRIS_TEST_TOKEN=test-token \
+TEST_RUNNER_AIRIS_TEST_SERVER=http://100.64.0.1:8796 \
   xcodebuild -project Airis.xcodeproj -scheme Airis \
   -destination 'platform=iOS Simulator,name=<시뮬레이터 이름>' test
 ```
 
-DEBUG 빌드는 실행 환경 변수 `AIRIS_TEST_SERVER`, `AIRIS_TEST_TOKEN`을 주면 그 값으로 바로 연결한다(저장하지 않는다). Release 빌드에는 없다.
+DEBUG 빌드는 실행 환경 변수 `AIRIS_TEST_SERVER`를 주면 그 주소로 바로 연결한다(저장하지 않는다). Release 빌드에는 없다.

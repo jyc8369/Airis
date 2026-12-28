@@ -51,7 +51,7 @@ final class AppModel {
         monitor.start(queue: .global(qos: .utility))
     }
 
-    /// (Re)applies the stored server and token.
+    /// (Re)applies the stored server.
     func connect() {
         path = []
         drafts = [:]

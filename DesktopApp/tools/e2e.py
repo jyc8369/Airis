@@ -51,7 +51,7 @@ def key(code, **extra):
        {"code": code, **extra})
 
 
-relay = subprocess.Popen([sys.executable, str(ROOT / "tools/fake_relay.py"), "--port", "0", "--token", "e2e-token"],
+relay = subprocess.Popen([sys.executable, str(ROOT / "tools/fake_relay.py"), "--port", "0"],
                          stdout=subprocess.PIPE, text=True)
 server = relay.stdout.readline().strip()
 driver = subprocess.Popen(["WebKitWebDriver", "--port=4555"], env=env,
@@ -65,10 +65,9 @@ try:
     wait("document.getElementById('settings') && document.getElementById('settings').open", "첫 실행은 설정 창")
     wait("document.getElementById('server').value === '' && document.getElementById('server').placeholder === 'http://100.64.0.1:8788'"
          " && !document.getElementById('settings-error').hidden", "서버 주소는 비어 있고 입력을 요청함")
-    js("document.getElementById('server').value=arguments[0]; document.getElementById('token').value='e2e-token';"
+    js("document.getElementById('server').value=arguments[0];"
        "document.getElementById('settings-form').requestSubmit()", server)
     wait("document.getElementById('conn').textContent.includes('연결됨')", "저장 후 연결")
-    assert js("return document.getElementById('token').value") == "", "token left in DOM"
 
     say("첫 질문")
     wait("document.querySelector('#entries .md table') && document.querySelector('#entries .md pre code')", "표와 코드 블록")
@@ -116,14 +115,12 @@ try:
 
     relay.kill(); relay.wait()
     wait("document.getElementById('conn').textContent.includes('다시 연결')", "서버가 죽으면 표시")
-    relay = subprocess.Popen([sys.executable, str(ROOT / "tools/fake_relay.py"), "--port", server.rsplit(":", 1)[1],
-                              "--token", "e2e-token"], stdout=subprocess.PIPE, text=True)
+    relay = subprocess.Popen([sys.executable, str(ROOT / "tools/fake_relay.py"), "--port", server.rsplit(":", 1)[1]],
+                             stdout=subprocess.PIPE, text=True)
     relay.stdout.readline()
     wait("document.getElementById('conn').textContent.includes('연결됨') && !document.querySelector('#sessions .session')", "다시 연결하고 목록을 새로 읽음", 45)
     csp = js("try { eval('1'); return 'eval-allowed' } catch (e) { return 'blocked' }")
     print("CSP eval:", csp)
-    print("token in config:", any("e2e-token" in p.read_text(errors="ignore")
-                                  for p in pathlib.Path(home, "config").rglob("*") if p.is_file()))
     print("screenshots:", SHOTS)
 finally:
     if sid:

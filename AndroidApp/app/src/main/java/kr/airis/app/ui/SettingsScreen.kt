@@ -30,7 +30,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kr.airis.core.Link
 import kr.airis.core.ServerAddress
@@ -38,18 +37,14 @@ import kr.airis.core.ServerAddress
 @Composable
 fun SettingsScreen(
     address: String,
-    hasToken: Boolean,
     link: Link,
     always: Boolean,
     canGoBack: Boolean,
     onBack: () -> Unit,
     onAlways: (Boolean) -> Unit,
-    /** A null token keeps the stored one. */
-    onSave: (String, String?) -> Unit,
+    onSave: (String) -> Unit,
 ) {
     var server by rememberSaveable { mutableStateOf(address) }
-    // Deliberately not saveable: the token must not end up in the saved instance state.
-    var token by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
 
@@ -70,13 +65,6 @@ fun SettingsScreen(
                 },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
             )
-            OutlinedTextField(
-                token, { token = it; error = null }, Modifier.fillMaxWidth(),
-                label = { Text(if (hasToken) "토큰 (저장됨 · 바꿀 때만 입력)" else "토큰") },
-                singleLine = true, shape = MaterialTheme.shapes.medium,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-            )
             error?.let { Text(it, color = ErrorRed, style = MaterialTheme.typography.bodyMedium) }
             linkText(link)?.let { Text(it, color = Dim, style = MaterialTheme.typography.bodyMedium) }
             Text(
@@ -87,19 +75,7 @@ fun SettingsScreen(
                 onClick = {
                     when (val parsed = ServerAddress.parse(server)) {
                         is ServerAddress.Result.Rejected -> error = parsed.reason
-                        is ServerAddress.Result.Ok -> {
-                            val clean = token.trim()
-                            val moved = parsed.url != (ServerAddress.parse(address) as? ServerAddress.Result.Ok)?.url
-                            when {
-                                clean.any { it.code !in 0x21..0x7e } -> error = "토큰에 쓸 수 없는 문자가 있습니다."
-                                // A stored token is never sent to a different server without being retyped.
-                                clean.isEmpty() && (!hasToken || moved) -> error = "토큰을 입력하세요."
-                                else -> {
-                                    token = ""
-                                    onSave(parsed.url, clean.ifEmpty { null })
-                                }
-                            }
-                        }
+                        is ServerAddress.Result.Ok -> onSave(parsed.url)
                     }
                 },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),

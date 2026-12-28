@@ -31,14 +31,9 @@ final class AddressTests: XCTestCase {
         }
     }
 
-    func testTokenNeverPrints() {
-        let config = ServerConfig(baseURL: URL(string: "http://100.64.0.1:8788")!, token: "SECRET")
-        var dumped = ""
-        dump(config, to: &dumped)
-        XCTAssertFalse("\(config) \(String(reflecting: config)) \(dumped)".contains("SECRET"))
-        XCTAssertTrue(ServerConfig.isValidToken("abc-123"))
-        XCTAssertFalse(ServerConfig.isValidToken("a b"))
-        XCTAssertFalse(ServerConfig.isValidToken("토큰"))
-        XCTAssertFalse(ServerConfig.isValidToken(""))
+    func testConfigPrintsOnlyTheAddress() {
+        let config = ServerConfig(baseURL: URL(string: "http://100.64.0.1:8788")!)
+        XCTAssertEqual("\(config)", "ServerConfig(http://100.64.0.1:8788)")
+        XCTAssertEqual(String(reflecting: config), "ServerConfig(http://100.64.0.1:8788)")
     }
 }

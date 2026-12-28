@@ -1,7 +1,7 @@
 import Foundation
 
 /// Server address policy: cleartext http only inside Tailscale (100.64.0.0/10), https everywhere else.
-/// The token goes to whatever passes here, so this is checked in code and not left to ATS alone.
+/// Requests go to whatever passes here, so this is checked in code and not left to ATS alone.
 public enum ServerAddress {
     public static let example = "http://100.64.0.1:8788"
 

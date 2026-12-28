@@ -170,8 +170,8 @@ class ScreensTest {
     }
 
     @Test fun settingsRejectsPublicHttp() {
-        val saved = mutableListOf<Pair<String, String?>>()
-        show { SettingsScreen("http://10.0.0.5:8788", false, Link.NOT_CONFIGURED, true, false, {}, {}, { a, t -> saved += a to t }) }
+        val saved = mutableListOf<String>()
+        show { SettingsScreen("http://10.0.0.5:8788", Link.NOT_CONFIGURED, true, false, {}, {}, { saved += it }) }
         rule.onNodeWithText("저장하고 연결").performClick()
         rule.onNodeWithText("암호화되지 않은 http", substring = true).assertIsDisplayed()
         rule.onNodeWithText("배터리 최적화 설정 열기").assertExists()
