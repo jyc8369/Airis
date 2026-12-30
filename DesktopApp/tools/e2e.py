@@ -46,6 +46,26 @@ def say(text):
        "i.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',keyCode:13,bubbles:true,cancelable:true}))", text)
 
 
+def menu_click(text):
+    js("[...document.querySelectorAll('#menu button')].find(b => b.textContent === arguments[0]).click()", text)
+
+
+def png_bytes():
+    import struct, zlib
+    raw = b"".join(b"\x00" + b"\xff\x44\x44" * 8 for _ in range(8))
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 8, 8, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+UPLOAD = ("const dt = new DataTransfer();"
+          "for (const [n, arr] of arguments[0]) dt.items.add(new File([new Uint8Array(arr)], n));"
+          "const i = document.getElementById('file-input'); i.files = dt.files;"
+          "i.dispatchEvent(new Event('change'))")
+
+
 def key(code, **extra):
     js("document.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,...arguments[0]}))",
        {"code": code, **extra})
@@ -72,7 +92,7 @@ try:
     say("첫 질문")
     wait("document.querySelector('#entries .md table') && document.querySelector('#entries .md pre code')", "표와 코드 블록")
     wait("document.querySelector('#entries').textContent.includes('<img src=x onerror=alert(1)>') && !document.querySelector('#entries img')", "원문 HTML은 글자로")
-    wait("document.getElementById('meta').textContent.includes('컨텍스트 12.3k')", "바닥 줄의 모델/추론/컨텍스트")
+    wait("document.getElementById('meta').textContent.includes('컨텍스트 84.0k')", "바닥 줄의 모델/추론/컨텍스트")
     wait("document.querySelector('#sessions .name').textContent === '첫 질문'", "목록 제목")
     shot("chat")
 
@@ -109,9 +129,69 @@ try:
     wait("document.querySelector('#entries .md h2')", "Grok 답")
     js("[...document.querySelectorAll('#sessions .open')].find(b=>b.textContent.includes('첫 질문')).click()")
     wait("document.querySelectorAll('.user').length === 3", "이전 대화 다시 열기")
-    js("document.querySelector('.session.active .del').click()")
-    js("document.querySelector('.session.active .del').click()")
-    wait("document.querySelectorAll('#sessions .session').length === 1", "두 번 눌러 삭제")
+    # 0.2: 대화 화면 위 사용량 줄, 컨텍스트 링과 상세, 하위 에이전트
+    wait("document.querySelectorAll('#usage-line .ul-item').length === 3", "대화 화면 위 사용량 줄")
+    wait("document.querySelector('#ring .num') && document.querySelector('#ring .num').textContent === '42'", "컨텍스트 링 42%")
+    js("document.getElementById('ring').click()")
+    wait("document.getElementById('context-body').textContent.includes('남은 토큰 116,000')"
+         " && document.getElementById('context-body').textContent.includes('압축 횟수')", "컨텍스트 상세")
+    shot("context")
+    js("document.getElementById('context-close').click()")
+    say("에이전트 돌려")
+    wait("document.getElementById('agents-line').textContent.includes('하위 에이전트 2개 작업 중')", "하위 에이전트 줄")
+    js("document.getElementById('agents-line').click()")
+    wait("document.getElementById('agents-body').textContent.includes('자료 조사')"
+         " && document.getElementById('agents-body').textContent.includes('작업 중')", "하위 에이전트 패널")
+    shot("agents")
+    js("document.getElementById('agents-close').click()")
+    wait("document.getElementById('agents-line').textContent.includes('하위 에이전트 2개') && !document.getElementById('agents-line').textContent.includes('작업 중')", "에이전트 끝남")
+
+    # 첨부: 올리기, 한도, 보내기, 큰 보기, 받기
+    js(UPLOAD, [["사진.png", list(png_bytes())], ["보고서.txt", list(b"hello")]])
+    wait("document.querySelectorAll('.file-chip .fsize').length === 2 && document.querySelector('.file-chip img')", "첨부 두 개가 올라감", 30)
+    js(UPLOAD, [[f"f{i}.txt", [65]] for i in range(9)])
+    wait("document.getElementById('error').textContent.includes('10개')", "한 번에 10개 넘으면 막음")
+    js("document.getElementById('error').hidden = true")
+    say("첨부 보낸다")
+    wait("[...document.querySelectorAll('.attach-card .fname')].map(e => e.textContent).join() === '사진.png,보고서.txt'"
+         " && document.getElementById('files').hidden", "첨부와 함께 보냄")
+    shot("attachments")
+    js("[...document.querySelectorAll('.attach-card')].find(b => b.textContent.includes('사진.png')).click()")
+    wait("document.getElementById('quicklook').open && document.getElementById('quicklook-img').getAttribute('src').startsWith('blob:')"
+         " && document.getElementById('quicklook-img').naturalWidth === 8", "큰 보기로 이미지", 30)
+    shot("quicklook")
+    js("document.getElementById('quicklook-close').click()")
+    js("[...document.querySelectorAll('.attach-card')].find(b => b.textContent.includes('보고서.txt')).click()")
+    import os, glob
+    target = os.path.join(home, "Downloads", "Airis", "보고서.txt")
+    end = time.time() + 30
+    while time.time() < end and not os.path.exists(target):
+        time.sleep(.3)
+    if not os.path.exists(target):
+        shot("failed-download")
+        raise SystemExit("FAIL 받은 파일이 저장 폴더에 없음: " + target)
+    print("ok   받은 파일이 다운로드 폴더 Airis에 저장됨")
+
+    # 보관, 이름 바꾸기, 압축
+    js("document.getElementById('chat-more').click()")
+    menu_click("아카이브")
+    wait("document.querySelector('#sessions .fold') && document.querySelector('#sessions .fold').textContent.includes('아카이브 · 1')", "아카이브 구역")
+    js("document.getElementById('chat-more').click()")
+    menu_click("이름 바꾸기")
+    js("const i = document.getElementById('rename-input'); i.value = '새 이름'; document.getElementById('rename-form').requestSubmit()")
+    wait("document.getElementById('title').textContent === '새 이름'", "이름 바꾸기")
+    js("document.getElementById('chat-more').click()")
+    menu_click("컨텍스트 압축")
+    wait("document.getElementById('notice').hidden === false && document.getElementById('notice-text').textContent.includes('압축')"
+         " && document.getElementById('entries').textContent.includes('대화를 압축했습니다')", "컨텍스트 압축")
+    shot("chat-menu-after")
+
+    # 삭제 (확인 창)
+    js("document.getElementById('chat-more').click()")
+    menu_click("삭제")
+    wait("document.getElementById('confirm-dialog').open", "삭제 확인 창")
+    js("document.getElementById('confirm-ok').click()")
+    wait("document.querySelectorAll('#sessions .session').length === 1", "삭제")
 
     relay.kill(); relay.wait()
     wait("document.getElementById('conn').textContent.includes('다시 연결')", "서버가 죽으면 표시")

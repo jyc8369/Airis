@@ -3,11 +3,12 @@
 
 메시지에 "느리게"가 있으면 멈출 때까지(최대 60초) 답을 이어 쓴다.
 """
-import argparse, json, queue, threading, time
+import argparse, json, queue, secrets, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 lock = threading.RLock()
 convs, streams = {}, []
+files = {}  # 첨부 번호 -> {"name", "data"}
 counter = {"n": 0, "id": 100, "events": 0}
 
 REPLY = """## 답
@@ -61,9 +62,9 @@ def notify(cid, kind, **extra):
             q.put(event)
 
 
-def add(c, role, text, stopped=False):
+def add(c, role, text, stopped=False, attachments=None):
     entry = {"seq": len(c["entries"]) + 1, "role": role, "engine": c["info"]["engine"], "text": text,
-             "ok": True, "stopped": stopped, "error": None, "time": now()}
+             "ok": True, "stopped": stopped, "error": None, "time": now(), "attachments": attachments or []}
     c["entries"].append(entry)
     c["info"]["updated"] = entry["time"]
     notify(c["info"]["id"], "message", entry=entry)
@@ -77,6 +78,15 @@ def turn(cid):
     notify(cid, "changed", info=dict(info))
     c["status"] = "생각 중"
     notify(cid, "status", text="생각 중")
+    last = c["entries"][-1]["text"] if c["entries"] else ""
+    agents = "에이전트" in last and info["engine"] == "claude"
+    if agents:
+        info["agents"] = [
+            {"id": "a1", "title": "자료 조사", "state": "running", "started": now(), "ended": None, "status": "문서 3개 읽는 중"},
+            {"id": "a2", "title": "테스트 작성", "state": "running", "started": now(), "ended": None, "status": "관련 문서 찾는 중"},
+        ]
+        notify(cid, "changed", info=dict(info))
+        c["stop"].wait(3)  # 하위 에이전트가 3초 동안 작업 중이도록
     slow = any("느리게" in e["text"] for e in c["entries"][-1:])
     pieces = ["계속 "] * 600 if slow else [REPLY[i:i + 7] for i in range(0, len(REPLY), 7)]
     for piece in pieces:
@@ -92,6 +102,12 @@ def turn(cid):
         add(c, "assistant", text, stopped)
         notify(cid, "done", done={"ok": True, "text": text, "stopped": stopped, "error": None,
                                   "model": "fake-model", "effort": "high", "thinking": None, "context": 12345})
+        if info["engine"] == "claude":
+            info["context"] = {"used": 84000, "window": 200000, "model": "fake-model", "compactions": c.get("compactions", 0), "updated": now()}
+        else:
+            info["context"] = {"used": 5000, "window": None, "model": None, "compactions": 0, "updated": now()}
+        for agent in info.get("agents", []):
+            agent.update(state="done", ended=now(), status=None)
         info["state"] = "idle"
         notify(cid, "changed", info=dict(info))
 
@@ -114,7 +130,34 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_any(self):
         path = self.path.split("?")[0].strip("/").split("/")
-        body = self.body()
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        is_json = self.headers.get("Content-Type", "").startswith("application/json")
+        body = json.loads(raw or b"{}") if is_json else {}
+        if path == ["v1", "attachments"] and self.command == "POST":
+            if self.headers.get("Content-Type") != "application/octet-stream":
+                return self.reply(415, {"error": "unsupported_media", "message": "형식"})
+            if len(raw) > 20 * 1024 * 1024:
+                return self.reply(413, {"error": "too_large", "message": "20MB를 넘는 파일입니다."})
+            from urllib.parse import unquote
+            name = unquote(self.path.split("name=", 1)[1]) if "name=" in self.path else "data"
+            fid = secrets.token_hex(16)
+            with lock:
+                files[fid] = {"name": name, "data": raw}
+            return self.reply(200, {"id": fid, "name": name, "size": len(raw)})
+        if len(path) == 3 and path[:2] == ["v1", "attachments"] and self.command == "GET":
+            with lock:
+                f = files.get(path[2])
+            if not f:
+                return self.reply(404, {"error": "not_found", "message": "파일이 없습니다."})
+            from urllib.parse import quote
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(f["data"])))
+            self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + quote(f["name"]))
+            self.end_headers()
+            self.wfile.write(f["data"])
+            return
         if args.refuse:
             return self.reply(401, {"error": "unauthorized", "message": "거부"})
         if path == ["v1", "health"]:
@@ -140,7 +183,8 @@ class Handler(BaseHTTPRequestHandler):
                 counter["id"] += 1
                 cid = counter["id"]
                 info = {"id": cid, "title": body.get("title") or "", "engine": body["engine"],
-                        "model": body.get("model"), "effort": body.get("effort"), "state": "idle", "updated": now()}
+                        "model": body.get("model"), "effort": body.get("effort"), "state": "idle", "updated": now(),
+                        "archived": False, "context": None, "agents": []}
                 convs[cid] = {"info": info, "entries": [], "partial": "", "status": None, "stop": threading.Event()}
                 notify(cid, "changed", info=dict(info))
                 return self.reply(200, info)
@@ -157,11 +201,43 @@ class Handler(BaseHTTPRequestHandler):
             elif self.command == "GET":
                 return self.reply(200, {"info": c["info"], "entries": c["entries"], "partial": c["partial"],
                                         "status": c["status"], "cursor": counter["n"]})
+            elif self.command == "PATCH":
+                if "title" in body:
+                    if not str(body["title"]).strip():
+                        return self.reply(400, {"error": "invalid", "message": "이름이 비어 있습니다."})
+                    c["info"]["title"] = str(body["title"]).strip()
+                if "archived" in body:
+                    c["info"]["archived"] = bool(body["archived"])
+                notify(cid, "changed", info=dict(c["info"]))
+                return self.reply(200, c["info"])
+            elif action == "compact":
+                if c["info"]["state"] in ("running", "queued"):
+                    return self.reply(409, {"error": "busy", "message": "작업 중에는 압축할 수 없습니다."})
+                if c["info"]["engine"] != "claude":
+                    return self.reply(400, {"error": "unsupported", "message": "이 엔진은 압축을 지원하지 않습니다."})
+                c["compactions"] = c.get("compactions", 0) + 1
+                add(c, "assistant", "대화를 압축했습니다.")
+                ctx = c["info"].get("context") or {"used": 0, "window": 200000, "model": None, "updated": now()}
+                c["info"]["context"] = {**ctx, "compactions": c["compactions"], "used": 20000, "updated": now()}
+                notify(cid, "changed", info=dict(c["info"]))
+                return self.reply(200, {"ok": True})
             elif action == "messages":
                 running = c["info"]["state"] == "running"
+                attached = body.get("attachments") or []
+                if len(attached) > 10:
+                    return self.reply(400, {"error": "invalid", "message": "첨부는 10개까지입니다."})
+                if not body.get("text") and not attached:
+                    return self.reply(400, {"error": "invalid", "message": "글이나 첨부가 필요합니다."})
+                infos = []
+                for fid in attached:
+                    f = files.get(fid)
+                    if not f:
+                        return self.reply(400, {"error": "invalid", "message": "첨부 번호가 없습니다."})
+                    infos.append({"id": fid, "name": f["name"], "size": len(f["data"])})
+                text = body.get("text") or ""
                 if not c["info"]["title"]:
-                    c["info"]["title"] = body["text"].strip().splitlines()[0][:40]
-                add(c, "user", body["text"])
+                    c["info"]["title"] = (text.strip().splitlines() or [infos[0]["name"]])[0][:40]
+                add(c, "user", text, attachments=infos)
                 if not running:
                     c["info"]["state"] = "running"
                     c["stop"] = threading.Event()
@@ -205,7 +281,7 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 streams.remove(q)
 
-    do_GET = do_POST = do_DELETE = handle_any
+    do_GET = do_POST = do_DELETE = do_PATCH = handle_any
 
 
 parser = argparse.ArgumentParser()

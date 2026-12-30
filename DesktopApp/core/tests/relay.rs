@@ -66,7 +66,7 @@ async fn calls_and_errors() {
     );
     assert!(made["effort"].is_null());
     let id = made["id"].as_u64().unwrap();
-    api.send(id, "안녕").await.unwrap();
+    api.send(id, "안녕", &[]).await.unwrap();
     assert_eq!(api.history(id).await.unwrap()["entries"][0]["text"], "안녕");
     assert_eq!(api.list().await.unwrap().as_array().unwrap().len(), 1);
     api.interrupt(id).await.unwrap();

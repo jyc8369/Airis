@@ -161,10 +161,82 @@ impl Api {
             .await
     }
 
-    pub async fn send(&self, id: u64, text: &str) -> Result<Value, Error> {
+    /// 글과 첨부(업로드가 준 번호들)를 보낸다. 글이 비면 첨부만 보낸다.
+    pub async fn send(&self, id: u64, text: &str, attachments: &[String]) -> Result<Value, Error> {
         let path = format!("/v1/conversations/{id}/messages");
-        self.call(Method::POST, &path, Some(json!({ "text": text })))
+        let mut body = json!({});
+        if !text.trim().is_empty() {
+            body["text"] = json!(text);
+        }
+        if !attachments.is_empty() {
+            body["attachments"] = json!(attachments);
+        }
+        self.call(Method::POST, &path, Some(body)).await
+    }
+
+    /// 제목과 보관 상태를 고친다. 둘 중 하나 이상이어야 한다. 제목은 빈 글이면 서버가 400을 준다.
+    pub async fn update(&self, id: u64, title: Option<&str>, archived: Option<bool>) -> Result<Value, Error> {
+        let mut body = json!({});
+        if let Some(title) = title {
+            body["title"] = json!(title);
+        }
+        if let Some(archived) = archived {
+            body["archived"] = json!(archived);
+        }
+        self.call(Method::PATCH, &format!("/v1/conversations/{id}"), Some(body))
             .await
+    }
+
+    /// 대화를 줄인다(Claude만). 작업 중이면 409다.
+    pub async fn compact(&self, id: u64) -> Result<Value, Error> {
+        self.call(Method::POST, &format!("/v1/conversations/{id}/compact"), None)
+            .await
+    }
+
+    /// 파일 내용을 그대로 올린다. 응답은 `{id, name, size}`.
+    pub async fn upload(&self, name: &str, bytes: Vec<u8>) -> Result<Value, Error> {
+        let url = format!(
+            "{}/v1/attachments?name={}",
+            self.base,
+            crate::attachments::query_name(name)
+        );
+        let response = self
+            .http
+            .post(url)
+            .timeout(Duration::from_secs(300))
+            .header("Content-Type", "application/octet-stream")
+            .body(bytes)
+            .send()
+            .await
+            .map_err(|_| Error::Offline)?;
+        check(response)
+            .await?
+            .json()
+            .await
+            .map_err(|_| Error::Refused("서버의 답을 읽을 수 없습니다.".into()))
+    }
+
+    /// 올린 파일을 내려받는다. 한도보다 크면 거절한다.
+    pub async fn download(&self, id: &str) -> Result<Vec<u8>, Error> {
+        if !id.chars().all(|c| c.is_ascii_hexdigit()) || id.is_empty() {
+            return Err(Error::Refused("첨부 파일 번호가 올바르지 않습니다.".into()));
+        }
+        let response = self
+            .http
+            .get(format!("{}/v1/attachments/{id}", self.base))
+            .timeout(Duration::from_secs(300))
+            .send()
+            .await
+            .map_err(|_| Error::Offline)?;
+        let response = check(response).await?;
+        if response.content_length().is_some_and(|n| n > crate::attachments::MAX_BYTES) {
+            return Err(Error::Refused("파일이 너무 커서 받을 수 없습니다.".into()));
+        }
+        let bytes = response.bytes().await.map_err(|_| Error::Offline)?;
+        if bytes.len() as u64 > crate::attachments::MAX_BYTES {
+            return Err(Error::Refused("파일이 너무 커서 받을 수 없습니다.".into()));
+        }
+        Ok(bytes.to_vec())
     }
 
     pub async fn interrupt(&self, id: u64) -> Result<Value, Error> {

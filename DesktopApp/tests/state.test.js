@@ -90,3 +90,53 @@ test("서버가 api 값을 보내지 않으면 알 수 없음이라고 쓴다", 
   assert.match(text, /서버 API 버전: 알 수 없음/);
   assert.match(text, /구버전 서버일 수 있습니다\./);
 });
+
+const S = require("../ui/state.js");
+
+test("보관한 대화는 아카이브 구역에만 보인다", () => {
+  const s = createStore();
+  s.setList([info(1), info(2, { archived: true }), info(3, { archived: true, state: "running" })]);
+  const g = s.grouped();
+  assert.deepEqual([g.recent.map((c) => c.id), g.running.map((c) => c.id), g.archived.map((c) => c.id)], [[1], [3], [2]]);
+});
+
+test("컨텍스트 비율은 창 크기가 있을 때만 있고 70%와 90%에서 바뀐다", () => {
+  assert.equal(S.contextPercent({ used: 10, window: null }), null);
+  assert.equal(S.contextPercent(null), null);
+  assert.equal(S.contextPercent({ used: 50, window: 200 }), 25);
+  assert.equal(S.contextLevel(null), "normal");
+  assert.equal(S.contextLevel(69.9), "normal");
+  assert.equal(S.contextLevel(70), "warn");
+  assert.equal(S.contextLevel(90), "danger");
+});
+
+test("컨텍스트 상세는 서버가 준 값만 보인다", () => {
+  const withWindow = S.contextRows({ engine: "claude", context: { used: 84000, window: 200000, compactions: 1, updated: 0 } }, {});
+  assert.deepEqual(withWindow.map((r) => r[0]), ["사용 토큰", "전체 창", "남은 토큰", "엔진", "모델", "압축 횟수"]);
+  assert.equal(withWindow.find((r) => r[0] === "남은 토큰")[1], "116,000");
+  const bare = S.contextRows({ engine: "grok", context: { used: 5, window: null, compactions: 0, updated: 0 } }, {});
+  assert.deepEqual(bare.map((r) => r[0]), ["사용 토큰", "엔진", "모델", "압축 횟수"]);
+  assert.deepEqual(S.contextRows({ engine: "claude", context: null }, {}), []);
+});
+
+test("하위 에이전트 시간과 상태 글", () => {
+  assert.equal(S.agentElapsed({ started: 0, ended: 288000 }, 999999), "4분 48초");
+  assert.equal(S.agentElapsed({ started: 0, ended: null }, 30000), "30초");
+  assert.equal(S.agentElapsed({ started: 0, ended: null }, 3_900_000), "1시간 5분");
+  assert.equal(S.agentStateLabel("running"), "작업 중");
+  assert.equal(S.agentStateLabel("weird"), "완료");
+  assert.equal(S.runningAgentCount({ agents: [{ state: "running" }, { state: "done" }] }), 1);
+});
+
+test("첨부 한도와 종류와 이름", () => {
+  assert.equal(S.attachmentProblem(10, [1]), null);
+  assert.match(S.attachmentProblem(11, []), /10개/);
+  assert.match(S.attachmentProblem(1, [20 * 1024 * 1024 + 1]), /20MB/);
+  assert.equal(S.attachmentKind("a.PNG"), "image");
+  assert.equal(S.attachmentKind("회의록.pdf"), "pdf");
+  assert.equal(S.attachmentKind("run.sh"), "other");
+  assert.equal(S.attachmentExtension("C:\\x\\메모.txt"), "TXT");
+  assert.equal(S.attachmentExtension("README"), "파일");
+  assert.equal(S.formatBytes(587), "587바이트");
+  assert.equal(S.formatBytes(2 * 1024 * 1024), "2.0MB");
+});

@@ -90,10 +90,15 @@
         const c = convs.get(id);
         return !!c && (c.state === "running" || c.state === "queued");
       },
+      // 보관한 대화는 아카이브 구역에만 보인다. 진행 중인 것은 보관해도 진행 중 구역에 남긴다.
       grouped() {
         const all = [...convs.values()].sort((a, b) => b.updated - a.updated || b.id - a.id);
         const busy = (c) => c.state === "running" || c.state === "queued";
-        return { running: all.filter(busy), recent: all.filter((c) => !busy(c)) };
+        return {
+          running: all.filter(busy),
+          recent: all.filter((c) => !busy(c) && !c.archived),
+          archived: all.filter((c) => !busy(c) && c.archived),
+        };
       },
     };
   }
@@ -136,6 +141,114 @@
     ].join("\n").trimEnd();
   }
 
-  root.Airis = { createStore, isSendKey, choices, apiBlockText };
+  // 컨텍스트 사용률: 70% 이상은 주의, 90% 이상은 위험. 창 크기를 모르면 없음(null).
+  function contextPercent(context) {
+    if (!context || !context.window || context.window <= 0) return null;
+    return Math.min(100, Math.max(0, (context.used / context.window) * 100));
+  }
+
+  function contextLevel(percent) {
+    if (percent == null) return "normal";
+    if (percent >= 90) return "danger";
+    if (percent >= 70) return "warn";
+    return "normal";
+  }
+
+  // 컨텍스트 상세에 보일 줄. 서버가 준 값만 넣는다. 없는 값은 줄을 만들지 않는다.
+  function contextRows(info, meta) {
+    const c = info && info.context;
+    if (!c) return [];
+    const rows = [];
+    const add = (label, value) => { if (value !== undefined && value !== null && value !== "") rows.push([label, value]); };
+    add("사용 토큰", fmtNumber(c.used));
+    if (c.window) {
+      add("전체 창", fmtNumber(c.window));
+      add("남은 토큰", fmtNumber(Math.max(c.window - c.used, 0)));
+    }
+    add("엔진", ENGINE_LABEL[info.engine] || info.engine);
+    add("모델", (meta && meta.model) || c.model || info.model || "기본 모델");
+    add("압축 횟수", c.compactions != null ? c.compactions + "번" : null);
+    if (c.updated) add("마지막 갱신", fmtDateTime(c.updated));
+    return rows;
+  }
+
+  const ENGINE_LABEL = { claude: "Claude", codex: "Codex", grok: "Grok" };
+
+  function fmtNumber(n) {
+    return Number(n).toLocaleString("en-US");
+  }
+
+  function fmtDateTime(ms) {
+    const d = new Date(ms);
+    const p = (x) => String(x).padStart(2, "0");
+    const h = d.getHours();
+    const ampm = h < 12 ? "오전" : "오후";
+    const h12 = h % 12 === 0 ? 12 : h % 12;
+    return `${d.getFullYear()}년 ${d.getMonth() + 1}월 ${d.getDate()}일 ${ampm} ${h12}:${p(d.getMinutes())}`;
+  }
+
+  // 하위 에이전트 시간: "4분 48초", 1시간 이상이면 "1시간 2분".
+  function agentElapsed(agent, now) {
+    const end = agent.ended == null ? now : agent.ended;
+    const total = Math.max(Math.floor((end - agent.started) / 1000), 0);
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    if (h > 0) return m > 0 ? `${h}시간 ${m}분` : `${h}시간`;
+    if (m > 0) return `${m}분 ${s}초`;
+    return `${s}초`;
+  }
+
+  const AGENT_LABEL = { running: "작업 중", done: "완료", failed: "실패" };
+
+  function agentStateLabel(state) {
+    return AGENT_LABEL[state] || "완료";
+  }
+
+  // 목록의 하위 에이전트 줄: 작업 중인 수.
+  function runningAgentCount(info) {
+    return ((info && info.agents) || []).filter((a) => a.state === "running").length;
+  }
+
+  // 첨부 규칙 (서버와 같은 값): 한 메시지 10개, 파일 하나 20MB.
+  const MAX_ATTACHMENTS = 10;
+  const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+
+  function attachmentProblem(count, sizes) {
+    if (count > MAX_ATTACHMENTS) return `파일은 한 번에 ${MAX_ATTACHMENTS}개까지 붙일 수 있습니다.`;
+    if (sizes.some((b) => b > MAX_ATTACHMENT_BYTES)) return "파일 하나는 20MB까지만 보낼 수 있습니다.";
+    return null;
+  }
+
+  function attachmentKind(name) {
+    const ext = extOf(name);
+    if (["png", "jpg", "jpeg", "gif", "webp", "heic", "heif"].includes(ext)) return "image";
+    if (ext === "pdf") return "pdf";
+    return "other";
+  }
+
+  function extOf(name) {
+    const base = String(name || "").split(/[\\/]/).pop();
+    const i = base.lastIndexOf(".");
+    return i > 0 && i < base.length - 1 ? base.slice(i + 1).toLowerCase() : "";
+  }
+
+  // 카드에 찍는 확장자 글자. 없으면 "파일".
+  function attachmentExtension(name) {
+    const ext = extOf(name);
+    return ext ? ext.toUpperCase() : "파일";
+  }
+
+  function formatBytes(n) {
+    if (n < 1024) return `${n}바이트`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)}KB`;
+    return `${(n / 1024 / 1024).toFixed(1)}MB`;
+  }
+
+  root.Airis = {
+    createStore, isSendKey, choices, apiBlockText,
+    contextPercent, contextLevel, contextRows, agentElapsed, agentStateLabel, runningAgentCount,
+    attachmentProblem, attachmentKind, attachmentExtension, formatBytes, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES,
+  };
   if (typeof module !== "undefined") module.exports = root.Airis;
 })(typeof window !== "undefined" ? window : globalThis);

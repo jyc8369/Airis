@@ -18,8 +18,15 @@
     </span>
   </div>
 </aside>
-<main>
-  <header><h1 id="title">새 대화</h1></header>
+<main id="main">
+  <header>
+    <h1 id="title">새 대화</h1>
+    <div class="head-tools">
+      <button id="ring" class="ring" type="button" hidden></button>
+      <button id="chat-more" class="more" type="button" aria-label="대화 메뉴" aria-haspopup="menu" hidden>⋯</button>
+    </div>
+  </header>
+  <button id="usage-line" class="usage-line" type="button" hidden aria-label="사용량 자세히 보기"></button>
   <div id="scroll">
     <div id="chat">
       <div id="empty">무엇을 도와드릴까요?</div>
@@ -37,10 +44,25 @@
   </section>
   <div id="bottom">
     <div id="error" role="alert" hidden></div>
+    <div id="notice" role="status" hidden>
+      <span id="notice-text"></span>
+      <span class="notice-actions">
+        <button id="notice-open" type="button" hidden>열기</button>
+        <button id="notice-reveal" type="button">폴더에서 보기</button>
+        <button id="notice-close" type="button" aria-label="알림 닫기">✕</button>
+      </span>
+    </div>
+    <button id="agents-line" class="agents-line" type="button" hidden></button>
     <div id="composer">
+      <div id="files" class="files" hidden></div>
+      <div id="drop-hint" class="drop-hint" hidden>여기에 놓아서 첨부</div>
       <textarea id="input" rows="1" placeholder="Airis에게 메시지 보내기" spellcheck="false"></textarea>
+      <input id="file-input" type="file" multiple hidden>
       <div id="composer-row">
-        <button id="engine-chip" type="button"><span class="dot"></span><span id="engine-name">Claude</span> ▾</button>
+        <span class="left">
+          <button id="attach" class="round" type="button" aria-label="파일 첨부" title="파일 첨부">＋</button>
+          <button id="engine-chip" type="button"><span class="dot"></span><span id="engine-name">Claude</span> ▾</button>
+        </span>
         <button id="send" type="button" aria-label="보내기">↑</button>
       </div>
       <form id="engine-menu" hidden>
@@ -57,6 +79,9 @@
     <footer id="meta"></footer>
   </div>
 </main>
+
+<div id="menu" class="menu" role="menu" hidden></div>
+
 <dialog id="api-block" role="alertdialog" aria-labelledby="api-block-title">
   <h2 id="api-block-title">사용할 수 없습니다</h2>
   <p id="api-block-text" class="api-block-text"></p>
@@ -65,6 +90,7 @@
     <button type="button" id="api-block-retry" class="primary">다시 확인</button>
   </div>
 </dialog>
+
 <dialog id="settings">
   <form id="settings-form">
     <h2>설정</h2>
@@ -76,6 +102,66 @@
     </div>
   </form>
 </dialog>
+
+<dialog id="rename-dialog" aria-labelledby="rename-title">
+  <form id="rename-form">
+    <h2 id="rename-title">이름 바꾸기</h2>
+    <label class="field">대화 이름 <input id="rename-input" type="text" maxlength="200" autocomplete="off" spellcheck="false"></label>
+    <p id="rename-error" class="bad" hidden></p>
+    <div class="actions">
+      <button type="button" id="rename-cancel">취소</button>
+      <button type="submit" class="primary">저장</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="confirm-dialog" role="alertdialog" aria-labelledby="confirm-title">
+  <div class="confirm">
+    <h2 id="confirm-title">확인</h2>
+    <p id="confirm-text"></p>
+    <div class="actions">
+      <button type="button" id="confirm-cancel">취소</button>
+      <button type="button" id="confirm-ok" class="danger">삭제</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="context-dialog" aria-labelledby="context-title">
+  <div class="sheet">
+    <div class="sheet-head">
+      <h2 id="context-title">컨텍스트 사용량</h2>
+      <button type="button" id="context-close" aria-label="닫기">✕</button>
+    </div>
+    <div id="context-body"></div>
+    <div class="actions">
+      <button type="button" id="context-compact" class="primary" hidden>컨텍스트 압축</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="agents-dialog" aria-labelledby="agents-title">
+  <div class="sheet">
+    <div class="sheet-head">
+      <h2 id="agents-title">하위 에이전트</h2>
+      <button type="button" id="agents-close" aria-label="닫기">✕</button>
+    </div>
+    <div id="agents-body"></div>
+  </div>
+</dialog>
+
+<dialog id="quicklook" aria-labelledby="quicklook-title">
+  <div class="sheet">
+    <div class="sheet-head">
+      <h2 id="quicklook-title"></h2>
+      <button type="button" id="quicklook-close" aria-label="닫기">✕</button>
+    </div>
+    <div class="quicklook-frame"><img id="quicklook-img" alt=""></div>
+    <div class="actions">
+      <button type="button" id="quicklook-save">받아서 저장</button>
+    </div>
+  </div>
+</dialog>
+
 <script src="state.js"></script>
 <script src="app.js"></script>
 </body>

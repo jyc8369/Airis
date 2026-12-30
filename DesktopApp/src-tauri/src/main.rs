@@ -3,12 +3,16 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use std::path::{Path, PathBuf};
+
 use airis_core::api::{Api, DEFAULT_SERVER, Error, normalize_server};
+use airis_core::attachments;
 use airis_core::contract::{self, Verdict};
 use airis_core::{md, sse, usage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tauri::{AppHandle, Emitter, Manager, State, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri::ipc::{InvokeBody, Request, Response};
+use tauri::{AppHandle, DragDropEvent, Emitter, Manager, State, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -220,8 +224,13 @@ async fn get_conversation(app: AppHandle, id: u64) -> Result<Value, String> {
 }
 
 #[tauri::command]
-async fn send_message(app: AppHandle, id: u64, message: String) -> Result<Value, String> {
-    text(api(&app)?.send(id, &message).await)
+async fn send_message(
+    app: AppHandle,
+    id: u64,
+    message: String,
+    attachments: Option<Vec<String>>,
+) -> Result<Value, String> {
+    text(api(&app)?.send(id, &message, &attachments.unwrap_or_default()).await)
 }
 
 #[tauri::command]
@@ -260,6 +269,171 @@ async fn usage(app: AppHandle, refresh: bool) -> Result<usage::View, String> {
 }
 
 #[tauri::command]
+async fn rename_conversation(app: AppHandle, id: u64, title: String) -> Result<Value, String> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("이름을 입력해 주세요.".into());
+    }
+    text(api(&app)?.update(id, Some(title), None).await)
+}
+
+#[tauri::command]
+async fn set_archived(app: AppHandle, id: u64, archived: bool) -> Result<Value, String> {
+    text(api(&app)?.update(id, None, Some(archived)).await)
+}
+
+#[tauri::command]
+async fn compact_conversation(app: AppHandle, id: u64) -> Result<Value, String> {
+    text(api(&app)?.compact(id).await)
+}
+
+/// 올린 결과 한 개. 실패한 파일은 `error`만 채운다.
+#[derive(Serialize)]
+struct Uploaded {
+    name: String,
+    size: u64,
+    id: Option<String>,
+    error: Option<String>,
+}
+
+fn failed(name: String, size: u64, message: String) -> Uploaded {
+    Uploaded { name, size, id: None, error: Some(message) }
+}
+
+/// 끌어다 놓은 파일 경로를 읽어 올린다. 폴더와 한도를 넘는 파일은 올리지 않는다.
+#[tauri::command]
+async fn upload_paths(app: AppHandle, paths: Vec<String>) -> Result<Vec<Uploaded>, String> {
+    if let Some(message) = attachments::count_problem(paths.len()) {
+        return Err(message);
+    }
+    let api = api(&app)?;
+    let mut out = Vec::with_capacity(paths.len());
+    for raw in paths {
+        let path = PathBuf::from(&raw);
+        let name = path.file_name().map_or_else(|| "파일".to_string(), |n| n.to_string_lossy().into_owned());
+        let meta = match std::fs::metadata(&path) {
+            Ok(meta) if meta.is_file() => meta,
+            _ => {
+                out.push(failed(name, 0, "파일만 보낼 수 있습니다.".into()));
+                continue;
+            }
+        };
+        let size = meta.len();
+        if let Some(message) = attachments::size_problem(size) {
+            out.push(failed(name, size, message));
+            continue;
+        }
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                out.push(failed(name, size, "파일을 읽지 못했습니다.".into()));
+                continue;
+            }
+        };
+        out.push(match api.upload(&name, bytes).await {
+            Ok(value) => Uploaded {
+                name,
+                size,
+                id: value["id"].as_str().map(str::to_string),
+                error: None,
+            },
+            Err(e) => failed(name, size, e.to_string()),
+        });
+    }
+    Ok(out)
+}
+
+/// 파일 선택 창이 준 내용을 올린다. 이름은 `x-file-name` 헤더에 퍼센트 인코딩으로 온다.
+#[tauri::command]
+async fn upload_bytes(app: AppHandle, request: Request<'_>) -> Result<Uploaded, String> {
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err("파일 내용을 읽지 못했습니다.".into());
+    };
+    let raw = request
+        .headers()
+        .get("x-file-name")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let name = attachments::sanitize_name(&attachments::percent_decode(raw).unwrap_or_default());
+    let size = bytes.len() as u64;
+    if let Some(message) = attachments::size_problem(size) {
+        return Ok(failed(name, size, message));
+    }
+    let value = api(&app)?.upload(&name, bytes.clone()).await.map_err(|e| e.to_string())?;
+    Ok(Uploaded {
+        name,
+        size,
+        id: value["id"].as_str().map(str::to_string),
+        error: None,
+    })
+}
+
+/// 첨부 내용을 화면에 보일 이미지용으로 돌려준다(JSON이 아닌 원본 바이트).
+#[tauri::command]
+async fn attachment_bytes(app: AppHandle, id: String) -> Result<Response, String> {
+    let bytes = api(&app)?.download(&id).await.map_err(|e| e.to_string())?;
+    Ok(Response::new(bytes))
+}
+
+/// 받은 파일의 저장 폴더: 내 다운로드 폴더 아래 Airis.
+fn save_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    // 리눅스처럼 다운로드 폴더 설정이 없으면 홈 아래 Downloads를 쓴다.
+    let downloads = app
+        .path()
+        .download_dir()
+        .or_else(|_| app.path().home_dir().map(|h| h.join("Downloads")))
+        .map_err(|_| "다운로드 폴더를 찾을 수 없습니다.")?;
+    Ok(downloads.join("Airis"))
+}
+
+#[derive(Serialize)]
+struct Saved {
+    path: String,
+    openable: bool,
+}
+
+/// 첨부를 받아 다운로드 폴더에 새 파일로 저장한다. 이름은 다듬고, 덮어쓰지 않는다.
+#[tauri::command]
+async fn save_attachment(app: AppHandle, id: String, name: String) -> Result<Saved, String> {
+    let bytes = api(&app)?.download(&id).await.map_err(|e| e.to_string())?;
+    let dir = save_dir(&app)?;
+    std::fs::create_dir_all(&dir).map_err(|_| "저장 폴더를 만들지 못했습니다.")?;
+    let file = attachments::sanitize_name(&name);
+    let path = attachments::unique_path(&dir, &file);
+    attachments::write_new(&path, &bytes).map_err(|_| "파일을 저장하지 못했습니다.")?;
+    Ok(Saved {
+        path: path.to_string_lossy().into_owned(),
+        openable: attachments::is_openable(&file),
+    })
+}
+
+/// 저장 폴더 안의 파일만 연다(또는 폴더에서 보여 준다). 안전한 확장자가 아니면 열지 않는다.
+#[tauri::command]
+async fn open_saved(app: AppHandle, path: String, reveal: bool) -> Result<(), String> {
+    let root = save_dir(&app)?
+        .canonicalize()
+        .map_err(|_| "저장 폴더를 찾을 수 없습니다.")?;
+    let target = Path::new(&path)
+        .canonicalize()
+        .map_err(|_| "파일을 찾을 수 없습니다.")?;
+    if !target.starts_with(&root) || !target.is_file() {
+        return Err("저장 폴더의 파일만 열 수 있습니다.".into());
+    }
+    let name = target.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+    if reveal {
+        app.opener()
+            .reveal_item_in_dir(&target)
+            .map_err(|_| "폴더를 열지 못했습니다.".to_string())
+    } else if attachments::is_openable(&name) {
+        app.opener()
+            .open_path(target.to_string_lossy(), None::<&str>)
+            .map_err(|_| "파일을 열지 못했습니다.".to_string())
+    } else {
+        Err("이 종류의 파일은 앱에서 열지 않습니다. 폴더에서 확인해 주세요.".into())
+    }
+}
+
+#[tauri::command]
 async fn markdown(source: String) -> Vec<md::Node> {
     md::parse(&source)
 }
@@ -295,6 +469,24 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .manage(Relay::default())
+        // 파일을 창 위에 끌어다 놓으면 화면에 알린다. 실제 읽기는 Rust가 한다.
+        .on_window_event(|window, event| {
+            if let WindowEvent::DragDrop(drop) = event {
+                match drop {
+                    DragDropEvent::Drop { paths, .. } => {
+                        let _ = window.emit("drop-state", false);
+                        let list: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+                        let _ = window.emit("files-dropped", list);
+                    }
+                    DragDropEvent::Leave => {
+                        let _ = window.emit("drop-state", false);
+                    }
+                    _ => {
+                        let _ = window.emit("drop-state", true);
+                    }
+                }
+            }
+        })
         .setup(|app| {
             #[cfg(windows)]
             register_notification_id();
@@ -324,6 +516,14 @@ fn main() {
             usage,
             markdown,
             open_link,
+            rename_conversation,
+            set_archived,
+            compact_conversation,
+            upload_paths,
+            upload_bytes,
+            attachment_bytes,
+            save_attachment,
+            open_saved,
         ])
         .run(tauri::generate_context!())
         .expect("Airis를 시작할 수 없습니다");

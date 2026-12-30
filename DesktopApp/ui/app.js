@@ -12,21 +12,32 @@
     mismatch: "○ API 버전 불일치",
     none: "○ 설정 필요",
   };
+  const MIME = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
+  const NS = "http://www.w3.org/2000/svg";
   const mac = navigator.platform.startsWith("Mac");
 
   let epoch = 0;
   let connected = false;
   let draft = { engine: "claude", model: "", effort: "" }; // 새 대화의 설정
-  const drafts = new Map(); // 대화별 입력 중인 글
+  const drafts = new Map(); // 대화별 작성 중인 글과 첨부 { text, files }
+  let files = []; // 지금 작성 칸의 첨부 { name, size, id, error, uploading, url }
   let catalog = {}; // 엔진별 모델 목록 (/v1/models)
   // 선택 창에서 고르려는 값. 목록이 늦게 와도 잃지 않는다.
   let wanted = { engine: "claude", model: "", effort: "" };
   let sending = false;
-  let armed = null; // 삭제를 한 번 누른 대화
   let usageOpen = false; // 사용량 화면이 떠 있는지
   let usageTicket = 0; // 늦게 온 사용량 응답은 버린다
+  let usageProviders = null; // 대화 화면 위의 사용량 줄
   let blocked = null; // API 계약 버전이 맞지 않을 때 서버가 보낸 값
   let hasServer = false; // 서버 주소가 정해져 있는지
+  let archiveOpen = false; // 아카이브 구역을 펼쳤는지
+  let menuOwner = null; // 메뉴를 연 버튼
+  let renameId = null;
+  let confirmAction = null;
+  let agentsTimer = null;
+  let quick = null; // 큰 보기 { owned, url, savable, id, name }
+  let noticePath = null;
+  let noticeTimer = null;
 
   function el(tag, cls, text) {
     const node = document.createElement(tag);
@@ -38,6 +49,20 @@
   function showError(message) {
     $("error").textContent = message || "";
     $("error").hidden = !message;
+  }
+
+  function showNotice(text, path, openable) {
+    noticePath = path || null;
+    $("notice-text").textContent = text;
+    $("notice-open").hidden = !(path && openable);
+    $("notice-reveal").hidden = !path;
+    $("notice").hidden = false;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => ($("notice").hidden = true), 12000);
+  }
+
+  function dialogOpen() {
+    return !!document.querySelector("dialog[open]");
   }
 
   // ---- 마크다운: Rust가 만든 나무만 그린다 ----
@@ -86,6 +111,74 @@
   });
   document.addEventListener("auxclick", (e) => e.target.closest("a") && e.preventDefault());
 
+  // ---- 메뉴 (오른쪽 클릭, ⋯) ----
+  function openMenu(x, y, items, owner) {
+    const menu = $("menu");
+    menu.replaceChildren(
+      ...items.map((item) => {
+        if (item.separator) return el("hr");
+        const button = el("button", item.danger ? "danger" : "", item.label);
+        button.type = "button";
+        button.setAttribute("role", "menuitem");
+        button.disabled = !!item.disabled;
+        button.addEventListener("click", () => {
+          closeMenu();
+          item.run();
+        });
+        return button;
+      }),
+    );
+    menu.hidden = false;
+    const box = menu.getBoundingClientRect();
+    menu.style.left = Math.max(8, Math.min(x, innerWidth - box.width - 8)) + "px";
+    menu.style.top = Math.max(8, Math.min(y, innerHeight - box.height - 8)) + "px";
+    menuOwner = owner || null;
+    if (menuOwner) menuOwner.setAttribute("aria-expanded", "true");
+  }
+
+  function closeMenu() {
+    $("menu").hidden = true;
+    if (menuOwner) menuOwner.setAttribute("aria-expanded", "false");
+    menuOwner = null;
+  }
+
+  function toggleMenu(button, items) {
+    if (menuOwner === button && !$("menu").hidden) return closeMenu();
+    const r = button.getBoundingClientRect();
+    openMenu(r.right - 190, r.bottom + 4, items, button);
+  }
+
+  document.addEventListener("mousedown", (e) => {
+    if (!e.target.closest("#menu, .more, #engine-menu, #engine-chip")) {
+      if (!$("menu").hidden) closeMenu();
+    }
+    if (!e.target.closest("#engine-menu, #engine-chip")) $("engine-menu").hidden = true;
+  });
+  window.addEventListener("resize", closeMenu);
+  $("scroll").addEventListener("scroll", () => closeMenu());
+
+  function conversationItems(c) {
+    return [
+      { label: "이름 바꾸기", run: () => askRename(c.id) },
+      { label: c.archived ? "아카이브 해제" : "아카이브", run: () => setArchived(c.id, !c.archived) },
+      { separator: true },
+      { label: "삭제", danger: true, run: () => askDelete(c.id) },
+    ];
+  }
+
+  function chatItems(c) {
+    const items = [{ label: "이름 바꾸기", run: () => askRename(c.id) }];
+    if (c.engine === "claude") {
+      items.push({ label: "컨텍스트 압축", disabled: store.isRunning(c.id), run: () => compact(c.id) });
+    }
+    items.push(
+      { label: c.archived ? "아카이브 해제" : "아카이브", run: () => setArchived(c.id, !c.archived) },
+      { separator: true },
+      { label: "삭제", danger: true, run: () => askDelete(c.id) },
+    );
+    return items;
+  }
+
   // ---- 그리기 ----
   const scroll = $("scroll");
   const atBottom = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 40;
@@ -94,10 +187,35 @@
   const drawn = new Map(); // seq -> 요소
   let drawnId = null;
 
+  // 서버가 준 첨부 목록. 글 내용은 textContent로만 넣는다.
+  function attachmentList(list) {
+    const box = el("div", "msg-files");
+    for (const a of list) {
+      const card = el("button", "attach-card");
+      card.type = "button";
+      const meta = el("span", "meta");
+      meta.append(el("span", "fname", a.name || "파일"), el("span", "fsize", Airis.formatBytes(a.size || 0)));
+      card.append(el("span", "ext-tile", Airis.attachmentExtension(a.name)), meta);
+      if (!a.id) {
+        card.disabled = true;
+        card.title = "이 서버는 파일을 다시 받을 수 없습니다.";
+      } else if (Airis.attachmentKind(a.name) === "image") {
+        card.title = "크게 보기";
+        card.addEventListener("click", () => quicklookServer(a));
+      } else {
+        card.title = "받아서 열기";
+        card.addEventListener("click", () => saveAndOpen(a));
+      }
+      box.append(card);
+    }
+    return box;
+  }
+
   function entryNode(entry) {
     const wrap = el("div", "entry");
     if (entry.role === "user") {
-      wrap.append(el("div", "user", entry.text));
+      if (entry.text) wrap.append(el("div", "user", entry.text));
+      if (entry.attachments && entry.attachments.length) wrap.append(attachmentList(entry.attachments));
       return wrap;
     }
     const body = el("div", "md assistant");
@@ -171,35 +289,135 @@
     }, 100);
   }
 
+  function sessionRow(c, group) {
+    const classes = ["session"];
+    if (store.open && store.open.id === c.id) classes.push("active");
+    if (group === "running") classes.push("running");
+    if (c.archived) classes.push("archived");
+    const row = el("div", classes.join(" "));
+    const title = c.title || "새 대화";
+    const openButton = el("button", "open");
+    openButton.type = "button";
+    openButton.title = ENGINES[c.engine] + " · " + title + (c.state === "interrupted" ? " (중단됨)" : "");
+    openButton.append(el("span", "dot " + c.engine), el("span", "name", (c.state === "interrupted" ? "⚠ " : "") + title));
+    openButton.addEventListener("click", () => openConversation(c.id));
+    const more = el("button", "more", "⋯");
+    more.type = "button";
+    more.setAttribute("aria-label", "대화 메뉴");
+    more.setAttribute("aria-haspopup", "menu");
+    more.setAttribute("aria-expanded", "false");
+    more.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleMenu(more, conversationItems(c));
+    });
+    row.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      openMenu(e.clientX, e.clientY, conversationItems(c), null);
+    });
+    row.append(openButton, more);
+    return row;
+  }
+
   function renderSidebar() {
-    const { running, recent } = store.grouped();
+    const { running, recent, archived } = store.grouped();
     const nav = $("sessions");
     nav.replaceChildren();
-    for (const [name, list] of [["진행 중", running], ["최근", recent]]) {
-      if (!list.length) continue;
-      nav.append(el("h2", "", name));
-      for (const c of list) {
-        const row = el("div", "session");
-        if (store.open && store.open.id === c.id) row.classList.add("active");
-        if (name === "진행 중") row.classList.add("running");
-        const title = c.title || "새 대화";
-        const openButton = el("button", "open");
-        openButton.type = "button";
-        openButton.title = ENGINES[c.engine] + " · " + title + (c.state === "interrupted" ? " (중단됨)" : "");
-        openButton.append(el("span", "dot " + c.engine), el("span", "name", (c.state === "interrupted" ? "⚠ " : "") + title));
-        openButton.addEventListener("click", () => openConversation(c.id));
-        const del = el("button", armed === c.id ? "del armed" : "del", armed === c.id ? "삭제?" : "✕");
-        del.type = "button";
-        del.setAttribute("aria-label", "대화 삭제");
-        del.addEventListener("click", () => remove(c.id));
-        row.append(openButton, del);
-        nav.append(row);
-      }
+    if (running.length) {
+      nav.append(el("h2", "", "진행 중"));
+      for (const c of running) nav.append(sessionRow(c, "running"));
+    }
+    if (recent.length) {
+      nav.append(el("h2", "", "최근"));
+      for (const c of recent) nav.append(sessionRow(c, "recent"));
+    }
+    if (archived.length) {
+      const fold = el("button", "fold");
+      fold.type = "button";
+      fold.setAttribute("aria-expanded", String(archiveOpen));
+      fold.append(el("span", "", archiveOpen ? "⌄" : "›"), el("span", "", "아카이브 · "), el("b", "", String(archived.length)));
+      fold.addEventListener("click", () => {
+        archiveOpen = !archiveOpen;
+        renderSidebar();
+      });
+      nav.append(fold);
+      if (archiveOpen) for (const c of archived) nav.append(sessionRow(c, "archived"));
     }
   }
 
   function current() {
     return store.open ? store.convs.get(store.open.id) : null;
+  }
+
+  // ---- 컨텍스트 링 ----
+  function renderRing() {
+    const c = current();
+    const pct = c ? Airis.contextPercent(c.context) : null;
+    const ring = $("ring");
+    ring.replaceChildren();
+    ring.className = "ring " + Airis.contextLevel(pct);
+    ring.hidden = pct == null || usageOpen;
+    if (pct == null) return;
+    const size = 36;
+    const r = (size - 3) / 2;
+    const circumference = 2 * Math.PI * r;
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
+    svg.setAttribute("aria-hidden", "true");
+    const track = document.createElementNS(NS, "circle");
+    const fg = document.createElementNS(NS, "circle");
+    for (const circle of [track, fg]) {
+      circle.setAttribute("cx", String(size / 2));
+      circle.setAttribute("cy", String(size / 2));
+      circle.setAttribute("r", r.toFixed(2));
+    }
+    track.setAttribute("class", "track");
+    fg.setAttribute("class", "fg");
+    fg.setAttribute("stroke-dasharray", circumference.toFixed(2));
+    fg.setAttribute("stroke-dashoffset", (circumference * (1 - pct / 100)).toFixed(2));
+    svg.append(track, fg);
+    ring.append(svg, el("span", "num", String(Math.round(pct))));
+    ring.title = `컨텍스트 ${Math.round(pct)}% 사용 (자세히 보기)`;
+    ring.setAttribute("aria-label", ring.title);
+  }
+
+  function openContext() {
+    const c = current();
+    if (!c || !c.context) return;
+    const ctx = c.context;
+    const pct = Airis.contextPercent(ctx);
+    const level = Airis.contextLevel(pct);
+    const body = $("context-body");
+    body.replaceChildren();
+    const hero = el("div", "ctx-hero");
+    const big = el("div", "big");
+    if (pct == null) {
+      big.append(el("strong", "", ctx.used.toLocaleString("en-US")), el("span", "sub", "토큰 사용 중"));
+    } else {
+      big.append(el("strong", "", Math.round(pct) + "%"), el("span", "sub", `사용 ${ctx.used.toLocaleString("en-US")} / 전체 ${ctx.window.toLocaleString("en-US")}`));
+    }
+    hero.append(big);
+    if (pct != null) {
+      const track = el("div", "ctx-track");
+      const fill = el("div", "ctx-fill" + (level === "normal" ? "" : " " + level));
+      fill.style.width = pct + "%";
+      track.append(fill);
+      hero.append(track, el("div", "sub", `남은 토큰 ${Math.max(ctx.window - ctx.used, 0).toLocaleString("en-US")}`));
+    } else {
+      hero.append(el("div", "ctx-note", "이 엔진은 창 크기를 알려 주지 않아 비율은 없습니다."));
+    }
+    body.append(hero);
+    const list = el("div", "ctx-list");
+    for (const [label, value] of Airis.contextRows(c, store.meta.get(c.id) || {})) {
+      const row = el("div", "ctx-row");
+      row.append(el("span", "", label), el("span", "", value));
+      list.append(row);
+    }
+    body.append(list);
+    const compactButton = $("context-compact");
+    compactButton.hidden = c.engine !== "claude";
+    compactButton.disabled = store.isRunning(c.id);
+    compactButton.title = compactButton.disabled ? "작업이 끝난 뒤에 압축할 수 있습니다." : "";
+    if (!$("context-dialog").open) $("context-dialog").showModal();
   }
 
   function renderControls() {
@@ -217,8 +435,91 @@
     const model = known.model || (c ? c.model : draft.model) || "기본 모델";
     const effort = known.effort || (c ? c.effort : draft.effort) || "기본";
     const parts = [model, "추론 " + effort];
-    if (known.context != null) parts.push("컨텍스트 " + (known.context >= 1000 ? (known.context / 1000).toFixed(1) + "k" : known.context));
+    const context = c && c.context;
+    if (context && context.used != null) parts.push("컨텍스트 " + (context.used >= 1000 ? (context.used / 1000).toFixed(1) + "k" : context.used));
     $("meta").textContent = parts.join(" · ");
+    renderRing();
+    $("chat-more").hidden = !c || usageOpen;
+    renderAgentsLine();
+    renderUsageLine();
+  }
+
+  // ---- 하위 에이전트 줄과 패널 ----
+  function renderAgentsLine() {
+    const c = current();
+    const agents = c && !usageOpen ? c.agents || [] : [];
+    const line = $("agents-line");
+    line.hidden = !agents.length;
+    if (!agents.length) return;
+    const working = Airis.runningAgentCount(c);
+    line.classList.toggle("working", working > 0);
+    const left = el("span", "l");
+    left.append(el("span", "ac-dot"), el("span", "", working > 0 ? `하위 에이전트 ${working}개 작업 중` : `하위 에이전트 ${agents.length}개`));
+    line.replaceChildren(left, el("span", "", "›"));
+  }
+
+  function renderAgentsDialog() {
+    const c = current();
+    const body = $("agents-body");
+    body.replaceChildren();
+    const list = (c && c.agents) || [];
+    if (!list.length) {
+      body.append(el("div", "state-line", "하위 에이전트가 없습니다."));
+      return;
+    }
+    const now = Date.now();
+    for (const a of list) {
+      const card = el("div", "agent-card");
+      const top = el("div", "top");
+      top.append(el("span", "title", a.title || "하위 에이전트"), el("span", "chip " + a.state, Airis.agentStateLabel(a.state)));
+      const sub = el("div", "sub", [Airis.agentElapsed(a, now), a.status].filter(Boolean).join(" · "));
+      card.append(top, sub);
+      body.append(card);
+    }
+  }
+
+  function openAgents() {
+    renderAgentsDialog();
+    if (!$("agents-dialog").open) $("agents-dialog").showModal();
+    clearInterval(agentsTimer);
+    agentsTimer = setInterval(renderAgentsDialog, 1000);
+  }
+
+  // ---- 사용량 줄 (대화 화면 위) ----
+  const USAGE_LABEL = { claude: "Claude", codex: "Codex", grok: "Grok" };
+
+  async function loadUsageLine() {
+    try {
+      const view = await invoke("usage", { refresh: false });
+      usageProviders = view.status === "ready" && view.providers.length ? view.providers : null;
+    } catch {
+      usageProviders = null;
+    }
+    renderUsageLine();
+  }
+
+  function renderUsageLine() {
+    const line = $("usage-line");
+    const show = !usageOpen && !!usageProviders;
+    line.hidden = !show;
+    if (!show) return;
+    line.replaceChildren();
+    for (const p of usageProviders) {
+      const item = el("span", "ul-item " + p.engine);
+      item.append(el("span", "", USAGE_LABEL[p.engine] || p.name));
+      const first = p.ok && p.limits.length ? p.limits[0] : null;
+      if (first) {
+        const bar = el("span", "ul-bar");
+        const fill = el("span", "ul-fill" + (first.level === "normal" ? "" : " " + first.level));
+        fill.style.width = first.percent + "%";
+        bar.append(fill);
+        item.append(bar, el("span", "ul-val", String(Math.round(first.percent))));
+      } else {
+        item.append(el("span", "ul-val", "–"));
+      }
+      line.append(item);
+    }
+    line.append(el("span", "ul-chev", "›"));
   }
 
   function render() {
@@ -262,10 +563,14 @@
     }
   }
 
+  // 작성 칸의 글과 첨부를 대화별로 나눠 둔다.
   function switchDraft(toId) {
-    drafts.set(store.open ? store.open.id : 0, $("input").value);
-    $("input").value = drafts.get(toId) || "";
+    drafts.set(store.open ? store.open.id : 0, { text: $("input").value, files });
+    const next = drafts.get(toId) || { text: "", files: [] };
+    files = next.files;
+    $("input").value = next.text;
     grow();
+    renderFiles();
   }
 
   async function openConversation(id) {
@@ -291,10 +596,15 @@
   }
 
   async function submit() {
+    if (sending) return;
     const message = $("input").value;
-    if (!message.trim() || sending) return;
+    if (files.some((f) => f.uploading)) return showError("파일을 다 올린 뒤에 보내 주세요.");
+    if (files.some((f) => f.error)) return showError("올리지 못한 파일을 빼고 보내 주세요.");
+    if (!message.trim() && !files.length) return;
     sending = true;
     showError("");
+    const bucket = files; // 보내는 동안 대화를 바꿔도 이 첨부 목록에서 뺀다
+    const sent = files.filter((f) => f.id);
     try {
       let id = store.open && store.open.id;
       if (!id) {
@@ -304,15 +614,21 @@
         id = info.id;
         await load(id);
       }
-      await invoke("send_message", { id, message });
+      await invoke("send_message", { id, message, attachments: sent.map((f) => f.id) });
+      for (const f of sent) {
+        const i = bucket.indexOf(f);
+        if (i >= 0) bucket.splice(i, 1);
+        if (f.url) URL.revokeObjectURL(f.url);
+      }
       // 보내는 동안 더 쓴 글은 남긴다.
       if (store.open && store.open.id === id) {
         const now = $("input").value;
         $("input").value = now.startsWith(message) ? now.slice(message.length) : now;
         grow();
         toBottom();
-      } else if (drafts.get(id) === message) drafts.delete(id);
+      } else if (drafts.get(id) && drafts.get(id).text === message) drafts.delete(id);
       drafts.delete(0);
+      renderFiles();
       if (!connected) await load(id);
     } catch (e) {
       showError(e);
@@ -331,19 +647,77 @@
     }
   }
 
-  let armTimer = null;
-  async function remove(id) {
-    clearTimeout(armTimer);
-    if (armed !== id) {
-      armed = id;
-      armTimer = setTimeout(() => {
-        armed = null;
-        renderSidebar();
-      }, 3000);
-      renderSidebar();
+  // ---- 이름 바꾸기, 보관, 압축, 삭제 ----
+  function askRename(id) {
+    const c = store.convs.get(id);
+    renameId = id;
+    $("rename-input").value = c ? c.title || "" : "";
+    $("rename-error").hidden = true;
+    $("rename-dialog").showModal();
+    $("rename-input").focus();
+  }
+
+  $("rename-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const title = $("rename-input").value.trim();
+    if (!title) {
+      $("rename-error").textContent = "이름을 입력해 주세요.";
+      $("rename-error").hidden = false;
       return;
     }
-    armed = null;
+    try {
+      const info = await invoke("rename_conversation", { id: renameId, title });
+      store.putInfo(info);
+      $("rename-dialog").close();
+      render();
+    } catch (err) {
+      $("rename-error").textContent = String(err);
+      $("rename-error").hidden = false;
+    }
+  });
+  $("rename-cancel").addEventListener("click", () => $("rename-dialog").close());
+
+  async function setArchived(id, archived) {
+    showError("");
+    try {
+      const info = await invoke("set_archived", { id, archived });
+      store.putInfo(info);
+      render();
+    } catch (e) {
+      showError(e);
+    }
+  }
+
+  async function compact(id) {
+    showError("");
+    try {
+      await invoke("compact_conversation", { id });
+      showNotice("컨텍스트 압축을 요청했습니다.");
+    } catch (e) {
+      showError(e);
+    }
+  }
+
+  function confirmDialog(text, label, action) {
+    $("confirm-text").textContent = text;
+    $("confirm-ok").textContent = label;
+    confirmAction = action;
+    $("confirm-dialog").showModal();
+  }
+
+  $("confirm-ok").addEventListener("click", async () => {
+    const action = confirmAction;
+    confirmAction = null;
+    $("confirm-dialog").close();
+    if (action) await action();
+  });
+  $("confirm-cancel").addEventListener("click", () => $("confirm-dialog").close());
+
+  function askDelete(id) {
+    confirmDialog("이 대화를 삭제할까요? 되돌릴 수 없습니다.", "삭제", () => remove(id));
+  }
+
+  async function remove(id) {
     try {
       await invoke("delete_conversation", { id });
       store.apply({ n: Number.MAX_SAFE_INTEGER, id, type: "deleted" });
@@ -404,6 +778,7 @@
         if (store.open) load(store.open.id);
         refreshList();
         loadModels();
+        loadUsageLine();
       } else if (payload.state === "unauthorized") openSettings("서버가 요청을 거부했습니다. 서버 주소를 확인해 주세요.");
       return;
     }
@@ -414,11 +789,192 @@
       return;
     }
     store.apply(ev);
+    if (ev.type === "done") loadUsageLine();
     // 글 조각은 화면 일부만 다시 그린다.
     if (ev.type === "text") {
       if (store.open && store.open.id === ev.id) renderChat();
     } else render();
   }
+
+  // ---- 첨부 ----
+  function basename(path) {
+    return String(path).split(/[\\/]/).pop() || "파일";
+  }
+
+  function renderFiles() {
+    const box = $("files");
+    box.replaceChildren();
+    box.hidden = files.length === 0;
+    for (const f of files) {
+      const chip = el("div", "file-chip" + (f.error ? " bad" : ""));
+      if (f.url) {
+        const img = el("img", "thumb");
+        img.src = f.url;
+        img.alt = "";
+        chip.append(img);
+      } else {
+        chip.append(el("span", "ext-tile", Airis.attachmentExtension(f.name)));
+      }
+      const meta = el("span", "meta");
+      meta.append(el("span", "fname", f.name));
+      if (f.error) meta.append(el("span", "fstate bad", f.error));
+      else if (f.uploading) meta.append(el("span", "fstate", "올리는 중…"));
+      else meta.append(el("span", "fsize", Airis.formatBytes(f.size)));
+      const x = el("button", "x", "✕");
+      x.type = "button";
+      x.setAttribute("aria-label", `${f.name} 빼기`);
+      x.addEventListener("click", () => removeFile(f));
+      chip.append(meta, x);
+      box.append(chip);
+    }
+  }
+
+  function removeFile(f) {
+    const i = files.indexOf(f);
+    if (i >= 0) files.splice(i, 1);
+    if (f.url) URL.revokeObjectURL(f.url);
+    renderFiles();
+  }
+
+  function applyResult(item, result) {
+    item.uploading = false;
+    if (result.error) {
+      item.error = result.error;
+      return;
+    }
+    item.id = result.id || null;
+    item.name = result.name || item.name;
+    item.size = result.size || item.size;
+    if (!item.id) item.error = "올리지 못했습니다.";
+  }
+
+  // 파일 선택 창이나 끌어놓기로 들어온 파일을 올린다. 올리는 동안 칩에 상태가 보인다.
+  function reserve(count) {
+    const problem = Airis.attachmentProblem(files.length + count, []);
+    if (problem) showError(problem);
+    return !problem;
+  }
+
+  async function addFromPicker(list) {
+    const picked = [...list];
+    if (!picked.length || !reserve(picked.length)) return;
+    showError("");
+    const jobs = picked.map((file) => {
+      const item = { name: file.name, size: file.size, id: null, error: null, uploading: true, url: null };
+      if (file.size > Airis.MAX_ATTACHMENT_BYTES) {
+        item.uploading = false;
+        item.error = "파일 하나는 20MB까지만 보낼 수 있습니다.";
+      } else if (Airis.attachmentKind(file.name) === "image") {
+        item.url = URL.createObjectURL(file);
+      }
+      files.push(item);
+      return { item, file };
+    });
+    renderFiles();
+    for (const { item, file } of jobs) {
+      if (!item.uploading) continue;
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const result = await invoke("upload_bytes", bytes, { headers: { "x-file-name": encodeURIComponent(file.name) } });
+        applyResult(item, result);
+      } catch (e) {
+        item.uploading = false;
+        item.error = String(e);
+      }
+      renderFiles();
+    }
+  }
+
+  async function addPaths(paths) {
+    if (usageOpen || !paths.length || !reserve(paths.length)) return;
+    showError("");
+    const items = paths.map((p) => ({ name: basename(p), size: 0, id: null, error: null, uploading: true, url: null }));
+    files.push(...items);
+    renderFiles();
+    try {
+      const results = await invoke("upload_paths", { paths });
+      items.forEach((item, i) => applyResult(item, results[i] || { error: "올리지 못했습니다." }));
+    } catch (e) {
+      for (const item of items) {
+        item.uploading = false;
+        item.error = String(e);
+      }
+    }
+    renderFiles();
+  }
+
+  // 받은 첨부: 이미지는 큰 보기, 나머지는 저장 폴더에 받아 안전한 것만 연다.
+  async function quicklookServer(a) {
+    showError("");
+    try {
+      const bytes = await invoke("attachment_bytes", { id: a.id });
+      const ext = Airis.attachmentKind(a.name) === "image" ? (a.name.split(".").pop() || "").toLowerCase() : "";
+      const url = URL.createObjectURL(new Blob([bytes], { type: MIME[ext] || "" }));
+      showQuicklook({ name: a.name, url, owned: true, id: a.id });
+    } catch (e) {
+      showError(String(e));
+    }
+  }
+
+  function showQuicklook({ name, url, owned, id }) {
+    if (quick && quick.owned) URL.revokeObjectURL(quick.url);
+    quick = { name, url, owned, id };
+    $("quicklook-title").textContent = name;
+    $("quicklook-img").src = url;
+    $("quicklook-save").hidden = !id;
+    if (!$("quicklook").open) $("quicklook").showModal();
+  }
+
+  function closeQuicklook() {
+    if ($("quicklook").open) $("quicklook").close();
+  }
+
+  $("quicklook").addEventListener("close", () => {
+    $("quicklook-img").removeAttribute("src");
+    if (quick && quick.owned) URL.revokeObjectURL(quick.url);
+    quick = null;
+  });
+  $("quicklook-close").addEventListener("click", closeQuicklook);
+  $("quicklook-save").addEventListener("click", async () => {
+    if (!quick || !quick.id) return;
+    try {
+      const saved = await invoke("save_attachment", { id: quick.id, name: quick.name });
+      showNotice(`저장했습니다: ${basename(saved.path)}`, saved.path, saved.openable);
+    } catch (e) {
+      showError(String(e));
+    }
+  });
+
+  async function saveAndOpen(a) {
+    showError("");
+    try {
+      const saved = await invoke("save_attachment", { id: a.id, name: a.name });
+      if (saved.openable) {
+        await invoke("open_saved", { path: saved.path, reveal: false });
+        showNotice(`받아서 열었습니다: ${basename(saved.path)}`, saved.path, true);
+      } else {
+        showNotice("받았습니다. 이 종류의 파일은 앱에서 열지 않습니다.", saved.path, false);
+      }
+    } catch (e) {
+      showError(String(e));
+    }
+  }
+
+  $("notice-close").addEventListener("click", () => ($("notice").hidden = true));
+  $("notice-open").addEventListener("click", () => {
+    if (noticePath) invoke("open_saved", { path: noticePath, reveal: false }).catch((e) => showError(String(e)));
+  });
+  $("notice-reveal").addEventListener("click", () => {
+    if (noticePath) invoke("open_saved", { path: noticePath, reveal: true }).catch((e) => showError(String(e)));
+  });
+
+  $("attach").addEventListener("click", () => $("file-input").click());
+  $("file-input").addEventListener("change", (e) => addFromPicker(e.target.files).finally(() => (e.target.value = "")));
+  listen("drop-state", ({ payload }) => {
+    $("composer").classList.toggle("dropping", !!payload);
+    $("drop-hint").hidden = !payload;
+  });
+  listen("files-dropped", ({ payload }) => addPaths(payload));
 
   // ---- 입력 ----
   function grow() {
@@ -441,17 +997,40 @@
   $("new-chat").addEventListener("click", newChat);
   if (mac) $("new-kbd").textContent = "⌘ N";
 
+  $("ring").addEventListener("click", openContext);
+  $("chat-more").addEventListener("click", (e) => {
+    const c = current();
+    if (c) toggleMenu(e.currentTarget, chatItems(c));
+  });
+  $("agents-line").addEventListener("click", openAgents);
+  $("agents-close").addEventListener("click", () => $("agents-dialog").close());
+  $("agents-dialog").addEventListener("close", () => {
+    clearInterval(agentsTimer);
+    agentsTimer = null;
+  });
+  $("context-close").addEventListener("click", () => $("context-dialog").close());
+  $("context-compact").addEventListener("click", () => {
+    const c = current();
+    $("context-dialog").close();
+    if (c) compact(c.id);
+  });
+  $("usage-line").addEventListener("click", () => openUsage());
+
   document.addEventListener("keydown", (e) => {
     if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Escape" && !$("menu").hidden) {
+      closeMenu();
+      return;
+    }
     const mod = mac ? e.metaKey : e.ctrlKey;
     // 한글 자판에서도 되도록 글자가 아니라 자리(code)로 본다.
     if (mod && e.code === "KeyN") {
       e.preventDefault();
-      if (!$("settings").open) newChat();
+      if (!dialogOpen()) newChat();
     } else if (mod && e.code === "Period") {
       e.preventDefault();
-      stop();
-    } else if (e.key === "Escape" && !$("settings").open) {
+      if (!dialogOpen()) stop();
+    } else if (e.key === "Escape" && !dialogOpen()) {
       if (!$("engine-menu").hidden) $("engine-menu").hidden = true;
       else stop();
     }
@@ -499,9 +1078,6 @@
     }
     menu.hidden = !menu.hidden;
   });
-  document.addEventListener("mousedown", (e) => {
-    if (!e.target.closest("#engine-menu, #engine-chip")) $("engine-menu").hidden = true;
-  });
   $("engine-menu").addEventListener("change", (e) => {
     // 엔진을 바꾸면 모델과 추론은 기본값으로.
     if (e.target.name === "engine") wanted = { engine: e.target.value, model: "", effort: "" };
@@ -530,9 +1106,7 @@
     }
   });
 
-  // ---- 사용량 ----
-  const USAGE_LABEL = { claude: "Claude", codex: "Codex", grok: "Grok" };
-
+  // ---- 사용량 화면 ----
   function usageCard(provider) {
     const card = el("article", "usage-card " + provider.engine);
     const head = el("div", "usage-head");
@@ -604,10 +1178,12 @@
     showError("");
     usageOpen = true;
     $("engine-menu").hidden = true;
+    closeMenu();
     $("scroll").hidden = true;
     $("bottom").hidden = true;
     $("usage").hidden = false;
     $("title").textContent = "사용량";
+    renderControls();
     loadUsage(false);
   }
 
@@ -656,6 +1232,7 @@
     $("settings").close();
     store.reset();
     drafts.clear();
+    files = [];
     catalog = {};
     showError("");
     render();
