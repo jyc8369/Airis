@@ -32,6 +32,7 @@ use crate::access::{self, Refusal};
 use crate::adapter::{Done, Event};
 use crate::attachments::MAX_BYTES as MAX_UPLOAD;
 use crate::models::{Models, Sources};
+use crate::push::{self, Platform, Push};
 use crate::sessions::{Engine, Error, Manager, Notice, Update};
 use crate::usage::Usage;
 
@@ -56,6 +57,8 @@ pub struct Config {
     pub stop: watch::Receiver<bool>,
     /// `/v1/models`가 묻는 곳.
     pub models: Sources,
+    /// 푸시 기기 목록과 발송. 설정이 없으면 꺼진 채로 둔다.
+    pub push: Push,
 }
 
 struct App {
@@ -65,6 +68,7 @@ struct App {
     stop: watch::Receiver<bool>,
     models: Models,
     usage: Usage,
+    push: Push,
     streams: Arc<Mutex<Streams>>,
     status_streams: Arc<Mutex<Streams>>,
     clock: Arc<Mutex<Clock>>,
@@ -131,6 +135,7 @@ pub fn router(config: Config) -> Router {
         stop: config.stop,
         models: Models::new(config.models),
         usage: usage_state,
+        push: config.push,
         streams: Arc::default(),
         status_streams: Arc::default(),
         clock,
@@ -153,6 +158,8 @@ pub fn router(config: Config) -> Router {
         .route("/v1/usage", get(usage))
         .route("/v1/status", get(status_now))
         .route("/v1/status/events", get(status_events))
+        .route("/v1/push", get(push_status))
+        .route("/v1/push/devices", post(push_register).delete(push_unregister))
         .fallback(missing)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
@@ -552,6 +559,38 @@ async fn status_events(State(app): Shared) -> Result<Response, Failed> {
     });
     let keep_alive = KeepAlive::new().interval(STATUS_PING).text("ping");
     Ok(no_store(Sse::new(events).keep_alive(keep_alive).into_response()))
+}
+
+/// 푸시 기기 한 대. `sandbox`는 APNs에만 뜻이 있다.
+#[derive(Deserialize)]
+struct Device {
+    platform: String,
+    token: String,
+    #[serde(default)]
+    sandbox: bool,
+}
+
+/// 어느 보내는 곳이 켜졌는지만 알린다. 토큰이나 설정 값은 주지 않는다.
+async fn push_status(State(app): Shared) -> Json<Value> {
+    let (fcm, apns) = app.push.configured();
+    Json(json!({"fcm": fcm, "apns": apns}))
+}
+
+/// 같은 기기를 다시 등록하면 한 대로 친다. 기기는 최대 20대다.
+async fn push_register(State(app): Shared, raw: Result<Bytes, BytesRejection>) -> Answer {
+    let d: Device = body(raw)?;
+    let device = push::Device::parse(&d.platform, &d.token, d.sandbox).ok_or(Error::Invalid)?;
+    app.push.register(device).map_err(|_| Error::Storage)?;
+    Ok(ok())
+}
+
+/// 없는 기기를 지워도 `ok`다.
+async fn push_unregister(State(app): Shared, raw: Result<Bytes, BytesRejection>) -> Answer {
+    let d: Device = body(raw)?;
+    let device = push::Device::parse(&d.platform, &d.token, false).ok_or(Error::Invalid)?;
+    let platform: Platform = device.platform;
+    app.push.unregister(platform, &device.token).map_err(|_| Error::Storage)?;
+    Ok(ok())
 }
 
 async fn apk(State(app): Shared) -> Response {

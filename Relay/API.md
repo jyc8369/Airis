@@ -40,6 +40,9 @@ not_found 404, busy 409, invalid 400, unsupported 400, too_large 413, full 429, 
 | DELETE /v1/conversations/{id} | | `{"ok":true}` |
 | GET /v1/events?ping=<seconds> | | Server-Sent Events, all conversations |
 | GET /v1/usage?refresh=1 | | `{"time","providers":[...]}`, 사용량 (아래) |
+| GET /v1/push | | `{"fcm":bool,"apns":bool}`: 어느 보내는 곳이 설정되어 켜졌는지. 토큰이나 설정 값은 없다. 푸시 알림 (아래) |
+| POST /v1/push/devices | `{"platform":"fcm"\|"apns","token":"...","sandbox"?:bool}` (`sandbox`는 apns만 뜻이 있다) | `{"ok":true}`. 같은 기기는 다시 등록해도 한 대다 |
+| DELETE /v1/push/devices | `{"platform","token"}` | `{"ok":true}`. 없는 기기를 지워도 `ok` |
 
 ## 첨부 파일
 
@@ -164,3 +167,25 @@ curl http://100.64.0.1:8788/v1/usage
 ```
 curl http://100.64.0.1:8788/v1/status
 ```
+
+## 푸시 알림
+
+대화의 턴이 끝나면 등록된 기기에 알림을 보냅니다. 성공과 실패 모두 보내며, 소유자가 멈춘 턴은 보내지 않습니다. 보내기는 턴을 기다리게 하지 않고, 실패해도 턴은 그대로 끝납니다.
+
+- 기기는 최대 20대입니다. 넘으면 가장 오래 등록된 것부터 버립니다. 토큰 모양이 맞지 않으면 400 `invalid`입니다.
+  - `fcm`: 32~4096자, 영숫자와 `:`, `_`, `-`.
+  - `apns`: 16진수 64자리(대소문자 무관, 저장은 소문자). `sandbox: true`면 Apple 샌드박스로 보냅니다.
+- 기기 목록은 상태 폴더의 `push.devices`에 0600으로 저장합니다. 서버가 거절한 토큰(FCM `UNREGISTERED`, APNs 410과 `BadDeviceToken`)은 자동으로 지웁니다.
+- 설정 파일은 환경 변수로 정합니다(`README.md`). 설정이 없는 쪽은 꺼진 채 서버는 정상으로 돕니다. `GET /v1/push`로 켜졌는지 확인합니다.
+
+알림 내용(Google과 Apple을 거칩니다). 대화 제목이나 글은 넣지 않습니다.
+
+- 제목 `Airis`, 본문 `Claude 작업이 끝났습니다` / `Codex 작업이 실패했습니다` 같은 식(엔진 이름은 `Claude`, `Codex`, `Grok`).
+- FCM 데이터: `{"conversation":"<대화 번호, 문자열>"}`. 대화마다 한 알림으로 묶입니다(`collapse_key` `conversation-<번호>`).
+- APNs: `aps.alert`에 같은 제목과 본문, 최상위 키 `conversation`에 같은 번호. `apns-collapse-id`는 `conversation-<번호>`입니다.
+
+```
+curl -X POST http://100.64.0.1:8788/v1/push/devices -H 'Content-Type: application/json' \
+  -d '{"platform":"fcm","token":"<앱이 받은 토큰>"}'
+```
+

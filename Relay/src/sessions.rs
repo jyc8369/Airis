@@ -7,6 +7,7 @@
 //! `n <= cursor`인 알림을 버린다.
 
 use std::collections::{HashMap, VecDeque};
+use std::fmt;
 use std::fs;
 use std::future::Future;
 use std::io::{self, Write};
@@ -40,6 +41,16 @@ const EVICT_GRACE: Duration = Duration::from_millis(500);
 pub type Id = u64;
 pub type Starting = Pin<Box<dyn Future<Output = Result<Handle, Failure>> + Send>>;
 pub type Starter = Arc<dyn Fn(Engine, Config) -> Starting + Send + Sync>;
+
+/// 턴이 끝났을 때 부르는 곳(푸시 알림). 대화 번호, 엔진, 성공 여부를 준다. 부르는 쪽은 기다리지 않는다.
+#[derive(Clone)]
+pub struct Finished(pub Arc<dyn Fn(Id, Engine, bool) + Send + Sync>);
+
+impl fmt::Debug for Finished {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Finished")
+    }
+}
 
 /// 진짜 어댑터를 켜는 starter.
 pub fn adapters() -> Starter {
@@ -80,6 +91,8 @@ pub struct Options {
     pub close_grace: Duration,
     /// 첨부 파일을 두는 곳. 기본은 `dir/attachments`.
     pub attachments: PathBuf,
+    /// 턴이 끝났을 때 부른다. 멈춘 턴은 부르지 않는다.
+    pub finished: Option<Finished>,
 }
 
 impl Options {
@@ -99,6 +112,7 @@ impl Options {
             interrupt_grace: Duration::from_secs(20),
             start_timeout: Duration::from_secs(90),
             close_grace: Duration::from_secs(15),
+            finished: None,
         }
     }
 
@@ -960,7 +974,7 @@ impl Core {
         }
         // 도는 작업이 없으면 `Done`이 오지 않으므로 버린 말의 끝을 여기서 알린다.
         if dropped && matches!(c.turn, Turn::None) {
-            self.finish(id, stopped());
+            self.finish(id, stopped(), false);
         } else {
             self.persist(id);
         }
@@ -1056,7 +1070,7 @@ impl Core {
             self.persist(id);
         } else {
             c.queue.clear();
-            self.finish(id, failed(failure));
+            self.finish(id, failed(failure), true);
         }
         self.changed(id);
     }
@@ -1131,6 +1145,8 @@ impl Core {
             }
             Event::Done(done) => {
                 let no_session = done.error == Some(Failure::NoSession);
+                // 사용자가 멈춘 턴은 어댑터가 멈춘 것이라고 해도 알리지 않는다.
+                let notify = c.stopping.is_none() && !done.stopped;
                 c.turn = match c.turn {
                     Turn::Running { more: true } if !no_session && c.stopping.is_none() => {
                         Turn::Settling(Instant::now() + self.options.settle)
@@ -1144,7 +1160,7 @@ impl Core {
                         slot.close(self.options.close_grace);
                     }
                 }
-                self.finish(id, *done);
+                self.finish(id, *done, notify);
                 self.changed(id);
             }
         }
@@ -1178,16 +1194,17 @@ impl Core {
             Turn::None | Turn::Settling(_) => None,
         };
         if let Some(done) = done {
-            self.finish(id, done);
+            self.finish(id, done, !stopping);
         }
         self.changed(id);
     }
 
-    /// 작업 하나의 끝을 기록하고 알린다. `turn`은 부르기 전에 정해 둔다.
-    fn finish(&mut self, id: Id, mut done: Done) {
+    /// 작업 하나의 끝을 기록하고 알린다. `turn`은 부르기 전에 정해 둔다. `notify`가 `false`면 푸시를 보내지 않는다.
+    fn finish(&mut self, id: Id, mut done: Done, notify: bool) {
         let Some(c) = self.conversations.get_mut(&id) else {
             return;
         };
+        let engine = c.saved.engine;
         let partial = std::mem::take(&mut c.partial);
         if done.text.is_empty() && !done.ok {
             done.text = partial;
@@ -1207,6 +1224,7 @@ impl Core {
             agent.state = if done.ok { AgentState::Done } else { AgentState::Failed };
             agent.ended = Some(now);
         }
+        let (done_ok, done_stopped) = (done.ok, done.stopped);
         let error = done.error.map(|f| f.message().to_string());
         let entry = c.add_entry(Role::Assistant, done.text.clone(), (done.ok, done.stopped, error), Vec::new());
         let info = c.info();
@@ -1214,6 +1232,9 @@ impl Core {
         self.notify(id, Update::Message(entry));
         self.notify(id, Update::Event(Event::Done(Box::new(done))));
         self.notify(id, Update::Changed(info));
+        if let Some(hook) = self.options.finished.as_ref().filter(|_| notify && !done_stopped) {
+            (hook.0)(id, engine, done_ok);
+        }
     }
 
     fn persist(&mut self, id: Id) {
@@ -1401,7 +1422,7 @@ impl Core {
             if let Some(slot) = live.and_then(|e| self.slots.get_mut(&e)) {
                 slot.close(self.options.close_grace);
             }
-            self.finish(id, stopped());
+            self.finish(id, stopped(), false);
             self.changed(id);
         }
         let idle: Vec<u64> = self

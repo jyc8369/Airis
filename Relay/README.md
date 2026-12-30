@@ -1,6 +1,6 @@
 # Airis Relay
 
-AI CLI(Claude, Codex, Grok)를 켜 둔 채 대화하는 중계. 핵심 라이브러리와 HTTP 서버가 있다. 핵심은 화면, 네트워크, 알림을 다루지 않는다.
+AI CLI(Claude, Codex, Grok)를 켜 둔 채 대화하는 중계. 핵심 라이브러리와 HTTP 서버가 있다. 핵심(어댑터, 대화 관리자)은 화면, 네트워크, 알림을 다루지 않는다. 알림은 대화 관리자가 턴의 끝에서 부르는 훅으로만 이어진다.
 
 ## 모듈
 
@@ -14,6 +14,7 @@ AI CLI(Claude, Codex, Grok)를 켜 둔 채 대화하는 중계. 핵심 라이브
 | `src/attachments.rs` | 첨부 파일 저장(`POST`/`GET /v1/attachments`). 번호 폴더마다 파일 하나, 경로는 번호로만 만든다 |
 | `src/proc.rs` | CLI 프로세스의 환경 설정과 딸린 프로세스까지의 정리 |
 | `src/sessions.rs` | 대화 관리자 |
+| `src/push.rs` | 푸시 알림: 기기 목록(`push.devices`), FCM과 APNs 발송, 설정 파일 읽기. 턴이 끝나면 `sessions`의 훅이 부른다 |
 | `src/access.rs` | 접근 규칙: 묶을 주소와 상대 주소 검사(루프백, Tailscale), 브라우저 요청 거절 |
 | `src/api.rs` | HTTP API (약속은 `API.md`, 모든 경로가 `access`를 먼저 거침) |
 | `src/bin/airis-relay.rs` | 서버 |
@@ -66,10 +67,38 @@ Environment=AIRIS_RELAY_PROMPT_FILE=/etc/airis-relay/prompt.txt
 | `AIRIS_RELAY_CWD` | 서버의 현재 폴더 (CLI의 작업 폴더) |
 | `AIRIS_RELAY_APK` | `/var/lib/airis-relay/airis.apk` (`GET /apk`, 주소 검사만) |
 | `AIRIS_RELAY_PROMPT_FILE` | 없음 (아래 "추가 안내") |
+| `AIRIS_RELAY_FCM_FILE` | `/etc/airis-relay/push/fcm-service-account.json` (빈 값이면 끔) |
+| `AIRIS_RELAY_APNS_FILE` | `/etc/airis-relay/push/apns.json` (빈 값이면 끔) |
 
 ### 추가 안내
 
 `AIRIS_RELAY_PROMPT_FILE`에 글 파일을 정하면 그 내용을 AI에게 안내로 전달합니다. Codex와 Grok은 새 대화의 첫 말 앞에 붙는 기본 안내문 안에 넣고, Claude는 `--append-system-prompt`로 넘깁니다. 정하지 않으면 Codex와 Grok에는 기본 안내문만 가고 Claude에는 아무것도 덧붙이지 않습니다. 파일은 서버를 켤 때 한 번 읽으며, 정한 파일을 읽을 수 없으면 서버가 켜지지 않습니다.
+
+### 푸시 알림
+
+대화의 턴이 끝나면(성공이나 실패) 앱에 등록된 기기로 알림을 보냅니다. 소유자가 멈춘 턴은 보내지 않습니다. 설정 파일 두 개를 만들면 켜지고, 없으면 그 쪽은 꺼진 채 서버는 그대로 돕니다. 파일이 있는데 잘못됐으면 시작 로그에 경고를 내고 그 쪽만 끕니다. 켜졌는지는 `GET /v1/push`로 봅니다.
+
+설정 파일을 두는 곳은 `/etc/airis-relay/push/`입니다. 디렉터리는 `mkdir -p`로 만들고, 파일은 모두 `chmod 600`으로 둡니다. 비밀 키 값은 채팅이나 저장소에 올리지 마세요.
+
+**Android(FCM)**: Firebase 콘솔에서 앱이 쓰는 프로젝트를 엽니다. 프로젝트 설정 → 서비스 계정 → 새 비공개 키 생성으로 받은 JSON 파일을 `/etc/airis-relay/push/fcm-service-account.json`으로 둡니다. 파일 안의 `project_id`, `client_email`, `private_key`를 서버가 씁니다. 다른 값은 없어도 됩니다.
+
+**iOS(APNs)**: Apple Developer의 Certificates, Identifiers & Profiles → Keys에서 키를 만들고 "Apple Push Notifications service (APNs)"를 켭니다. 받은 `.p8` 파일은 한 번만 받을 수 있으니 `/etc/airis-relay/push/apns.p8`에 둡니다. 키 화면의 Key ID, 회원 정보의 Team ID, 앱의 번들 ID를 아래 `/etc/airis-relay/push/apns.json`에 적습니다.
+
+```json
+{
+  "key_file": "/etc/airis-relay/push/apns.p8",
+  "key_id": "<Key ID 10자리>",
+  "team_id": "<Team ID 10자리>",
+  "topic": "<앱의 번들 ID>"
+}
+```
+
+- `topic`은 필수입니다. 앱 번들 ID와 같아야 합니다.
+- 개발용 빌드(Xcode에서 직접 설치)의 기기 토큰은 샌드박스 서버에서 받으므로 등록할 때 `"sandbox": true`를 보냅니다.
+- 발송 주소는 시험에서만 바꿀 수 있고, 실서버에서는 Google과 Apple의 실제 주소를 씁니다.
+- 기기 토큰은 앱이 `POST /v1/push/devices`로 보냅니다. 기기는 최대 20대입니다.
+
+설정을 바꾼 뒤에는 서버를 다시 켜야 합니다(설정은 시작할 때 한 번 읽습니다).
 
 ## 앱에 넣을 때
 
@@ -81,3 +110,5 @@ Environment=AIRIS_RELAY_PROMPT_FILE=/etc/airis-relay/prompt.txt
 ```
 cargo test
 ```
+
+`tests/push.rs`는 시험할 때마다 `openssl`로 일회용 RSA와 P-256 키를 만들고, 가짜 FCM, APNs, 토큰 서버를 루프백에 띄웁니다. 진짜 Google, Apple과는 통신하지 않습니다.

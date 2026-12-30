@@ -8,6 +8,7 @@ use std::time::Duration;
 use airis_relay::adapter::{Command, Done, Event, Handle};
 use airis_relay::api::{Config, router};
 use airis_relay::models::Sources;
+use airis_relay::push::{Endpoints, Push};
 use airis_relay::sessions::{Manager, Options, Starter};
 use axum::Router;
 use axum::body::{Body, BodyDataStream, to_bytes};
@@ -67,6 +68,7 @@ fn rig() -> Rig {
         apk: dir.join("airis.apk"),
         stop: stopped,
         models: Sources::new(&dir),
+        push: Push::open(&dir.join("push"), None, None, Endpoints::default()).unwrap(),
     });
     Rig { router, release, _stop: stop }
 }

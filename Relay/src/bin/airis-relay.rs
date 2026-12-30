@@ -1,7 +1,7 @@
 //! 중계 서버. 설정은 환경 변수로 바꾼다(README).
 use std::env;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,7 +10,8 @@ use airis_relay::access;
 use airis_relay::api::{self, Config};
 use airis_relay::models::Sources;
 use airis_relay::serve;
-use airis_relay::sessions::{Manager, Options, adapters};
+use airis_relay::push::{Endpoints, Push};
+use airis_relay::sessions::{Finished, Manager, Options, adapters};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
@@ -28,6 +29,15 @@ fn load_prompt() -> Result<Option<Arc<str>>, String> {
         format!("AIRIS_RELAY_PROMPT_FILE에 정한 파일을 읽을 수 없습니다: {}: {e}", PathBuf::from(&path).display())
     })?;
     Ok(Some(text.trim_end()).filter(|t| !t.is_empty()).map(Arc::from))
+}
+
+/// 푸시 설정 파일의 경로. 변수가 없으면 기본 경로, 빈 값이면 끈다.
+fn push_file(name: &str, default: &str) -> Option<PathBuf> {
+    match env::var_os(name) {
+        Some(v) if v.is_empty() => None,
+        Some(v) => Some(v.into()),
+        None => Some(default.into()),
+    }
 }
 
 /// Tailscale 주소는 늦게 생길 수 있으므로 될 때까지 다시 한다.
@@ -70,8 +80,14 @@ async fn run() -> Result<(), String> {
         cwd if cwd.is_empty() => env::current_dir().map_err(|e| format!("현재 폴더를 알 수 없습니다: {e}"))?,
         cwd => cwd.into(),
     };
+    let fcm = push_file("AIRIS_RELAY_FCM_FILE", "/etc/airis-relay/push/fcm-service-account.json");
+    let apns = push_file("AIRIS_RELAY_APNS_FILE", "/etc/airis-relay/push/apns.json");
+    let push = Push::open(Path::new(&state), fcm.as_deref(), apns.as_deref(), Endpoints::default())
+        .map_err(|e| format!("푸시 기기 목록을 열 수 없습니다: {state}: {e}"))?;
     let mut options = Options::new(&state, &cwd);
     options.prompt = prompt;
+    let notifier = push.clone();
+    options.finished = Some(Finished(Arc::new(move |id, engine, ok| notifier.finished(id, engine, ok))));
     let manager = Manager::open(options, adapters()).map_err(|e| format!("상태 폴더 {state}: {e}"))?;
     let (stop, stopped) = watch::channel(false);
     let router = api::router(Config {
@@ -80,6 +96,7 @@ async fn run() -> Result<(), String> {
         apk: var("AIRIS_RELAY_APK", "/var/lib/airis-relay/airis.apk").into(),
         stop: stopped,
         models: Sources::new(cwd),
+        push,
     });
     eprintln!("airis-relay {address}에서 받습니다. 인증은 없고, 이 주소에 닿는 Tailscale 기기는 서버를 전부 조종할 수 있습니다.");
     serve::run(listener, router, manager, stop, signalled).await
