@@ -18,7 +18,7 @@ not_found 404, busy 409, invalid 400, unsupported 400, too_large 413, full 429, 
 ## Types
 - Conversation: `{"id":1,"title":"...","engine":"claude|codex|grok","model":null,"effort":null,"state":"idle|queued|running|interrupted","updated":<unix ms>,"archived":false,"context":null,"agents":[]}`
 - Context: `{"used":<tokens>,"window":<tokens|null>,"model":null,"compactions":0,"updated":<unix ms>}` (`context`, see 컨텍스트)
-- Agent: `{"id":"...","title":"...","state":"running|done|failed","started":<unix ms>,"ended":<unix ms|null>,"status":null}` (`agents`, see 하위 에이전트)
+- Agent: `{"id":"...","title":"...","state":"running|done|failed","started":<unix ms>,"ended":<unix ms|null>,"status":null,"parent":null,"model":null}` (`agents`, see 하위 에이전트)
 - Entry: `{"seq":1,"role":"user|assistant","engine":"claude","text":"...","ok":true,"stopped":false,"error":null,"time":<unix ms>,"attachments":[]}`, where each attachment is `{"id":"<32 hex>","name":"...","size":<bytes>}`
 - Done: `{"ok":true,"text":"...","stopped":false,"error":null|"<Korean>","model":null,"effort":null,"thinking":null,"context":null,"window":null}`
 
@@ -68,10 +68,16 @@ CLI에는 파일을 직접 넣지 않고, 메시지 끝에 경로 목록을 붙�
 - `compactions`는 CLI가 대화를 줄인 횟수다. 요청으로 줄였든 자동으로 줄였든 센다(Claude의 `compact_boundary`,
   Codex의 `contextCompaction` 항목). 엔진을 바꾸면 0부터 센다.
 - `context.parts`(구성 비율)는 없다. CLI가 항목별 토큰을 출력으로 알려 주지 않기 때문이다.
-- `agents`는 한 작업 안에서 도는 하위 에이전트다. Claude의 `Task`(또는 `Agent`) 도구 호출에서 만든다. 제목은 CLI가 준
-  `description`이고, 진행 설명은 그 에이전트 안의 도구 사용에서 만든다. 결과가 오면 `done`(또는 `failed`)이 된다.
-  작업이 끝나면 목록을 비운다. 목록은 최근 50개까지 기억한다.
-  Codex와 grok의 하위 에이전트는 CLI 출력에서 확인하지 못해 없다(`[]`).
+- `agents`는 마지막 작업의 하위 에이전트 목록이다. Claude의 `Task`(또는 `Agent`) 도구 호출에서 만든다. 제목은 CLI가 준
+  `description`이고, 진행 설명은 그 에이전트 안의 도구 사용에서 만든다.
+  - `parent`: 이 에이전트를 부른 하위 에이전트의 `id`다. 대화가 직접 불렀으면 `null`이다. 하위 에이전트 안의 `Task`/`Agent`
+    호출은 CLI 출력에서 그 에이전트의 `parent_tool_use_id`를 달고 오므로, 그 번호를 `parent`로 쓴다. 깊이는 제한하지 않는다.
+  - `model`: 도구 입력의 `model`(예: `"haiku"`)이다. 입력에 없으면 `null`이다.
+  - 결과가 오면 `done`(또는 `failed`)이 된다. 결과가 `is_error`이면 `failed`다. 작업이 끝나면 아직 도는 에이전트도
+    모두 끝낸다(작업이 성공했으면 `done`, 아니면 `failed`, `ended`는 그 시각).
+  - 작업이 끝나도 목록은 남긴다. 다음 작업이 시작될 때 비운다. 저장된 대화를 다시 열면 끝나지 않은 것은 `failed`가 된다.
+  - 목록은 최근 50개까지 기억한다.
+  - Codex와 grok의 하위 에이전트는 CLI 출력에서 확인하지 못해 없다(`[]`).
 
 ## 압축
 

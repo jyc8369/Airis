@@ -620,24 +620,47 @@ async fn compaction_is_refused_while_busy_and_for_other_engines() {
 }
 
 #[tokio::test]
-async fn subagents_follow_the_turn_and_end_with_it() {
+async fn subagents_are_kept_after_the_turn_and_reset_by_the_next() {
     let mut r = rig();
-    let id = r.new_conversation().await;
-    r.manager.send(id, "x").await.unwrap();
-    let mut f = r.fake().await;
-    f.sent().await;
-    f.emit(Event::TurnStarted);
-    f.emit(Event::Agent(AgentUpdate::Started { id: "t1".into(), title: "조사".into() }));
-    f.emit(Event::Agent(AgentUpdate::Status { id: "t1".into(), text: "읽는 중".into() }));
-    let info = r.info_until(id, |i| i.agents.first().is_some_and(|a| a.status.is_some())).await;
-    let agent = &info.agents[0];
-    assert_eq!((agent.title.as_str(), agent.state, agent.status.as_deref()), ("조사", AgentState::Running, Some("읽는 중")));
-    f.emit(Event::Agent(AgentUpdate::Ended { id: "t1".into(), ok: false }));
-    let info = r.info_until(id, |i| i.agents.first().is_some_and(|a| a.state == AgentState::Failed)).await;
-    assert!(info.agents[0].ended.is_some());
+    let (id, mut f) = r.running().await;
+    f.emit(Event::Agent(AgentUpdate::Started { id: "t1".into(), title: "조사".into(), parent: None, model: Some("haiku".into()) }));
+    f.emit(Event::Agent(AgentUpdate::Started { id: "t2".into(), title: "안쪽".into(), parent: Some("t1".into()), model: None }));
+    f.emit(Event::Agent(AgentUpdate::Status { id: "t2".into(), text: "읽는 중".into() }));
+    let info = r.info_until(id, |i| i.agents.get(1).is_some_and(|a| a.status.is_some())).await;
+    let (outer, inner) = (&info.agents[0], &info.agents[1]);
+    assert_eq!((outer.title.as_str(), outer.state, outer.parent.as_deref(), outer.model.as_deref()), ("조사", AgentState::Running, None, Some("haiku")));
+    assert_eq!((inner.state, inner.parent.as_deref(), inner.status.as_deref()), (AgentState::Running, Some("t1"), Some("읽는 중")));
+    f.emit(Event::Agent(AgentUpdate::Ended { id: "t2".into(), ok: false }));
+    r.info_until(id, |i| i.agents.get(1).is_some_and(|a| a.state == AgentState::Failed)).await;
+    // 작업이 끝나도 목록은 남고, 남은 에이전트는 모두 끝난다(성공한 작업이면 done).
     f.done("끝");
     r.done(id).await;
+    let info = r.manager.history(id, 0).await.unwrap().info;
+    let states: Vec<_> = info.agents.iter().map(|a| (a.id.as_str(), a.state)).collect();
+    assert_eq!(states, [("t1", AgentState::Done), ("t2", AgentState::Failed)]);
+    assert!(info.agents.iter().all(|a| a.ended.is_some()), "{info:?}");
+    assert_eq!(info.agents[1].parent.as_deref(), Some("t1"));
+
+    // 다음 작업이 시작되면 지난 목록은 비운다.
+    r.manager.send(id, "다음").await.unwrap();
+    assert_eq!(f.sent().await, "다음");
+    f.emit(Event::TurnStarted);
+    r.info_until(id, |i| i.agents.is_empty()).await;
+    f.done("끝2");
+    r.done(id).await;
     assert!(r.manager.history(id, 0).await.unwrap().info.agents.is_empty());
+}
+
+#[tokio::test]
+async fn running_subagents_end_with_a_failed_turn() {
+    let mut r = rig();
+    let (id, f) = r.running().await;
+    f.emit(Event::Agent(AgentUpdate::Started { id: "t1".into(), title: "조사".into(), parent: None, model: None }));
+    r.info_until(id, |i| i.agents.len() == 1).await;
+    f.emit(Event::Done(Box::new(Done { ok: false, error: Some(Failure::Failed), ..Done::default() })));
+    r.done(id).await;
+    let info = r.manager.history(id, 0).await.unwrap().info;
+    assert_eq!((info.agents[0].state, info.agents[0].ended.is_some()), (AgentState::Failed, true));
 }
 
 #[tokio::test]

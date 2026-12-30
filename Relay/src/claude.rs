@@ -97,6 +97,7 @@ pub async fn start(config: Config) -> Result<Handle, Failure> {
         turn: None,
         pending: HashSet::new(),
         agents: HashSet::new(),
+        known: HashSet::new(),
         lifecycle: false,
         stopping: None,
         held: Vec::new(),
@@ -150,6 +151,8 @@ struct Adapter {
     pending: HashSet<String>,
     /// 아직 끝나지 않은 하위 에이전트의 도구 호출 번호.
     agents: HashSet<String>,
+    /// 이번 작업에서 시작한 하위 에이전트 전부. 중첩된 부름이 올바른 부모인지 가린다.
+    known: HashSet<String>,
     /// CLI가 `command_lifecycle`을 낸다.
     lifecycle: bool,
     stopping: Option<Stopping>,
@@ -433,15 +436,23 @@ impl Adapter {
     }
 
     fn assistant(&mut self, line: &Value) {
-        // 하위 작업의 말은 답이 아니다. 그 도구 사용만 하위 작업의 진행 설명으로 보낸다.
+        // 하위 작업의 말은 답이 아니다. 그 도구 사용은 그 작업의 진행 설명이고, 그 안의 Task/Agent 호출은
+        // 그 작업이 부른 하위 작업(중첩)이다. 말은 바로 부른 쪽의 도구 번호(parent_tool_use_id)로 온다.
         if !line["parent_tool_use_id"].is_null() {
-            if let Some(parent) = line["parent_tool_use_id"].as_str().filter(|p| self.agents.contains(*p)) {
-                for block in line["message"]["content"].as_array().into_iter().flatten() {
-                    if block["type"] == "tool_use" {
-                        let text = tool_status(block["name"].as_str().unwrap_or("")).to_string();
-                        self.emit(Event::Agent(AgentUpdate::Status { id: parent.into(), text }));
-                    }
+            let Some(parent) = line["parent_tool_use_id"].as_str().filter(|p| self.known.contains(*p)) else {
+                return;
+            };
+            let parent = parent.to_string();
+            for block in line["message"]["content"].as_array().into_iter().flatten() {
+                if block["type"] != "tool_use" {
+                    continue;
                 }
+                let name = block["name"].as_str().unwrap_or("");
+                if is_agent_tool(name) {
+                    self.start_agent(block, Some(parent.clone()));
+                }
+                let text = tool_status(name).to_string();
+                self.emit(Event::Agent(AgentUpdate::Status { id: parent.clone(), text }));
             }
             return;
         }
@@ -469,15 +480,8 @@ impl Adapter {
             match block["type"].as_str() {
                 Some("tool_use") => {
                     let name = block["name"].as_str().unwrap_or("");
-                    if matches!(name, "Task" | "Agent") {
-                        // 하위 에이전트는 도구 호출 번호로 가린다. 제목은 CLI가 준 설명을 쓴다.
-                        let input = &block["input"];
-                        let title = word(&input["description"]).or_else(|| word(&input["subagent_type"]));
-                        if let Some(id) = block["id"].as_str().filter(|id| !id.is_empty()) {
-                            self.agents.insert(id.into());
-                            let title = title.unwrap_or_else(|| "하위 작업".into());
-                            self.emit(Event::Agent(AgentUpdate::Started { id: id.into(), title }));
-                        }
+                    if is_agent_tool(name) {
+                        self.start_agent(block, None);
                     }
                     self.status(tool_status(name));
                 }
@@ -491,7 +495,27 @@ impl Adapter {
         }
     }
 
-    /// 도구 결과. 하위 에이전트의 도구 호출이 끝났을 때만 알린다.
+    /// 하위 에이전트 하나의 시작을 알린다. 번호는 도구 호출 번호, 제목은 CLI가 준 설명이다.
+    fn start_agent(&mut self, block: &Value, parent: Option<String>) {
+        let Some(id) = block["id"].as_str().filter(|id| !id.is_empty()) else {
+            return;
+        };
+        let input = &block["input"];
+        let title = word(&input["description"])
+            .or_else(|| word(&input["subagent_type"]))
+            .unwrap_or_else(|| "하위 작업".into());
+        let model = word(&input["model"]);
+        self.agents.insert(id.into());
+        self.known.insert(id.into());
+        self.emit(Event::Agent(AgentUpdate::Started {
+            id: id.into(),
+            title,
+            parent,
+            model,
+        }));
+    }
+
+    /// 도구 결과. 하위 에이전트의 도구 호출이 끝났을 때만 알린다(중첩된 것도 번호로 같다).
     fn user(&mut self, line: &Value) {
         if self.agents.is_empty() {
             return;
@@ -560,6 +584,7 @@ impl Adapter {
         };
         let ok = line["is_error"] == Value::Bool(false) && line["subtype"] == "success";
         self.succeeded |= ok;
+        self.known.clear();
         let stopped = !ok && self.stopping.is_some();
         let answer: String = line["result"]
             .as_str()
@@ -865,6 +890,11 @@ fn has_word(said: &str, word: &str) -> bool {
         let before = word.starts_with('/') || !said[..at].chars().next_back().is_some_and(part);
         before && !said[at + word.len()..].chars().next().is_some_and(part)
     })
+}
+
+/// 하위 에이전트를 부르는 도구.
+fn is_agent_tool(name: &str) -> bool {
+    matches!(name, "Task" | "Agent")
 }
 
 fn tool_status(name: &str) -> &'static str {

@@ -168,7 +168,7 @@ pub enum AgentState {
 }
 
 /// 하위 에이전트 하나. 시간은 유닉스 밀리초다.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentInfo {
     pub id: String,
     pub title: String,
@@ -177,6 +177,10 @@ pub struct AgentInfo {
     pub ended: Option<u64>,
     /// 지금 하는 일의 짧은 설명.
     pub status: Option<String>,
+    /// 이 에이전트를 부른 하위 에이전트의 번호. 대화가 직접 불렀으면 None.
+    pub parent: Option<String>,
+    /// 도구 입력에 준 모델 이름. 없으면 None.
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -470,6 +474,9 @@ struct Saved {
     usage: Option<Usage>,
     #[serde(default)]
     compactions: u64,
+    /// 마지막 작업의 하위 에이전트. 다음 작업이 시작될 때 비운다.
+    #[serde(default)]
+    agents: Vec<AgentInfo>,
 }
 
 /// 어댑터에 넘길 일. 말이거나 대화 줄이기다.
@@ -500,8 +507,6 @@ struct Conversation {
     turn: Turn,
     /// 지금 작업이 대화 줄이기(압축)인가.
     compacting: bool,
-    /// 지금 하는 하위 에이전트. 작업이 끝나면 비운다.
-    agents: Vec<AgentInfo>,
     /// 멈춤을 보냈고 `Done`을 기다리는 기한.
     stopping: Option<Instant>,
     live: Option<u64>,
@@ -513,14 +518,19 @@ struct Conversation {
 }
 
 impl Conversation {
-    fn new(saved: Saved) -> Self {
+    fn new(mut saved: Saved) -> Self {
+        // 저장된 뒤에 끝난 하위 에이전트는 끝나지 않은 채로 남을 수 없다(프로세스가 바뀌었다).
+        let updated = saved.updated;
+        for agent in saved.agents.iter_mut().filter(|a| a.state == AgentState::Running) {
+            agent.state = AgentState::Failed;
+            agent.ended.get_or_insert(updated);
+        }
         let mut c = Conversation {
             saved,
             queue: VecDeque::new(),
             ticket: 0,
             turn: Turn::None,
             compacting: false,
-            agents: Vec::new(),
             stopping: None,
             live: None,
             retried: false,
@@ -559,30 +569,40 @@ impl Conversation {
                 compactions: s.compactions,
                 updated: u.updated,
             }),
-            agents: self.agents.clone(),
+            agents: self.saved.agents.clone(),
         }
     }
 
     /// 하위 에이전트 하나의 변화를 적는다. 목록이 너무 길면 가장 오래된 것부터 버린다.
     fn apply_agent(&mut self, update: AgentUpdate) {
+        let agents = &mut self.saved.agents;
         match update {
-            AgentUpdate::Started { id, title } => {
-                if self.agents.iter().any(|a| a.id == id) {
+            AgentUpdate::Started { id, title, parent, model } => {
+                if agents.iter().any(|a| a.id == id) {
                     return;
                 }
-                if self.agents.len() >= MAX_AGENTS {
-                    self.agents.remove(0);
+                if agents.len() >= MAX_AGENTS {
+                    agents.remove(0);
                 }
                 let started = now_ms();
-                self.agents.push(AgentInfo { id, title, state: AgentState::Running, started, ended: None, status: None });
+                agents.push(AgentInfo {
+                    id,
+                    title,
+                    state: AgentState::Running,
+                    started,
+                    ended: None,
+                    status: None,
+                    parent,
+                    model,
+                });
             }
             AgentUpdate::Status { id, text } => {
-                if let Some(a) = self.agents.iter_mut().find(|a| a.id == id && a.state == AgentState::Running) {
+                if let Some(a) = agents.iter_mut().find(|a| a.id == id && a.state == AgentState::Running) {
                     a.status = Some(text);
                 }
             }
             AgentUpdate::Ended { id, ok } => {
-                if let Some(a) = self.agents.iter_mut().find(|a| a.id == id && a.state == AgentState::Running) {
+                if let Some(a) = agents.iter_mut().find(|a| a.id == id && a.state == AgentState::Running) {
                     a.state = if ok { AgentState::Done } else { AgentState::Failed };
                     a.ended = Some(now_ms());
                 }
@@ -809,6 +829,7 @@ impl Core {
             archived: false,
             usage: None,
             compactions: 0,
+            agents: Vec::new(),
         });
         save(&self.options.dir, &c.saved).map_err(|_| Error::Storage)?;
         self.last_id = id;
@@ -1070,8 +1091,16 @@ impl Core {
                 c.retried = false;
                 c.partial.clear();
                 c.status = None;
+                // 지난 작업의 하위 에이전트 목록은 새 작업이 시작될 때 비운다.
+                let cleared = (!c.saved.agents.is_empty()).then(|| {
+                    c.saved.agents.clear();
+                    c.info()
+                });
                 self.persist(id);
                 self.notify(id, Update::Event(Event::TurnStarted));
+                if let Some(info) = cleared {
+                    self.notify(id, Update::Changed(info));
+                }
                 self.changed(id);
             }
             Event::Text(text) => {
@@ -1091,8 +1120,13 @@ impl Core {
                 self.notify(id, Update::Changed(info));
             }
             Event::Agent(update) => {
+                // 진행 설명은 자주 오므로 저장은 시작과 끝에서만 한다. 끝난 작업은 `Done`에서 저장한다.
+                let saved = !matches!(update, AgentUpdate::Status { .. });
                 c.apply_agent(update);
                 let info = c.info();
+                if saved {
+                    self.persist(id);
+                }
                 self.notify(id, Update::Changed(info));
             }
             Event::Done(done) => {
@@ -1167,8 +1201,12 @@ impl Core {
         }
         c.status = None;
         c.retried = false;
-        // 하위 에이전트는 CLI의 한 작업 안에서만 산다. 작업이 끝나면 모두 끝난 것이다.
-        c.agents.clear();
+        // 작업이 끝나면 남은 하위 에이전트도 끝난 것이다. 목록은 다음 작업이 시작될 때까지 남긴다.
+        let now = now_ms();
+        for agent in c.saved.agents.iter_mut().filter(|a| a.state == AgentState::Running) {
+            agent.state = if done.ok { AgentState::Done } else { AgentState::Failed };
+            agent.ended = Some(now);
+        }
         let error = done.error.map(|f| f.message().to_string());
         let entry = c.add_entry(Role::Assistant, done.text.clone(), (done.ok, done.stopped, error), Vec::new());
         let info = c.info();

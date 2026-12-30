@@ -70,8 +70,14 @@ pub enum Event {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum AgentUpdate {
-    /// `id`는 CLI가 준 도구 호출 번호다.
-    Started { id: String, title: String },
+    /// `id`는 CLI가 준 도구 호출 번호다. `parent`는 이 에이전트를 부른 하위 에이전트의 번호이고,
+    /// 대화가 직접 불렀으면 `None`이다. `model`은 도구 입력의 `model`이 있을 때만 준다.
+    Started {
+        id: String,
+        title: String,
+        parent: Option<String>,
+        model: Option<String>,
+    },
     Status { id: String, text: String },
     Ended { id: String, ok: bool },
 }

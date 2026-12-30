@@ -86,6 +86,15 @@ for raw in sys.stdin:
             out({'type': 'user', 'session_id': sid, 'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'toolu_a', 'content': 'done'}]}})
             text('ok')
             out({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': 'ok', 'session_id': sid, 'usage': {}, 'modelUsage': {'fake-model': {'contextWindow': 200000}}})
+        elif t == 'nested':
+            say({'type': 'tool_use', 'id': 'toolu_p', 'name': 'Task', 'input': {'description': '바깥 작업', 'model': 'haiku'}})
+            say({'type': 'tool_use', 'id': 'toolu_c', 'name': 'Agent', 'input': {'description': '안쪽 작업', 'model': 'sonnet'}}, parent_tool_use_id='toolu_p')
+            say({'type': 'tool_use', 'id': 'toolu_r', 'name': 'Read', 'input': {}}, parent_tool_use_id='toolu_c')
+            out({'type': 'user', 'session_id': sid, 'parent_tool_use_id': 'toolu_c', 'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'toolu_r', 'content': 'x'}]}})
+            out({'type': 'user', 'session_id': sid, 'parent_tool_use_id': 'toolu_p', 'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'toolu_c', 'is_error': True, 'content': 'boom'}]}})
+            out({'type': 'user', 'session_id': sid, 'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'toolu_p', 'content': 'done'}]}})
+            text('ok')
+            result('ok')
         elif t == '/compact':
             out({'type': 'system', 'subtype': 'compact_boundary', 'session_id': sid, 'compact_metadata': {'trigger': 'manual', 'pre_tokens': 900}})
             result('')
@@ -525,7 +534,7 @@ async fn subagents_window_and_compaction_are_reported() {
     let mut h = fake(&cwd, None).await;
     send(&h, "agents");
     let (seen, done) = turn(&mut h).await;
-    let started = Event::Agent(AgentUpdate::Started { id: "toolu_a".into(), title: "자료 조사".into() });
+    let started = Event::Agent(AgentUpdate::Started { id: "toolu_a".into(), title: "자료 조사".into(), parent: None, model: None });
     assert!(seen.contains(&started), "{seen:?}");
     // 하위 에이전트 안의 도구 사용은 그 에이전트의 진행 설명이다. 그 말은 답이 되지 않는다.
     let status = Event::Agent(AgentUpdate::Status { id: "toolu_a".into(), text: "파일 읽는 중".into() });
@@ -536,6 +545,31 @@ async fn subagents_window_and_compaction_are_reported() {
     assert_eq!(done.window, Some(200000));
     // 같은 도구 번호의 결과를 두 번 알리지 않는다.
     assert_eq!(seen.iter().filter(|e| matches!(e, Event::Agent(AgentUpdate::Ended { .. }))).count(), 1);
+
+    send(&h, "nested");
+    let (seen, done) = turn(&mut h).await;
+    let agent = |id: &str, title: &str, parent: Option<&str>, model: Option<&str>| {
+        Event::Agent(AgentUpdate::Started {
+            id: id.into(),
+            title: title.into(),
+            parent: parent.map(Into::into),
+            model: model.map(Into::into),
+        })
+    };
+    let outer = agent("toolu_p", "바깥 작업", None, Some("haiku"));
+    let inner = agent("toolu_c", "안쪽 작업", Some("toolu_p"), Some("sonnet"));
+    let at = |i: &Event| seen.iter().position(|e| e == i).unwrap_or_else(|| panic!("missing {i:?} in {seen:?}"));
+    // 안쪽 작업은 바깥 작업이 시작한 뒤에 시작하고, 그 부름은 바깥 작업의 진행 설명이 된다.
+    assert!(at(&outer) < at(&inner));
+    let read = Event::Agent(AgentUpdate::Status { id: "toolu_c".into(), text: "파일 읽는 중".into() });
+    assert!(at(&inner) < at(&read));
+    // 안쪽 작업은 실패로 끝나고, 바깥 작업은 그대로 성공한다.
+    let inner_failed = Event::Agent(AgentUpdate::Ended { id: "toolu_c".into(), ok: false });
+    let outer_done = Event::Agent(AgentUpdate::Ended { id: "toolu_p".into(), ok: true });
+    assert!(at(&read) < at(&inner_failed) && at(&inner_failed) < at(&outer_done), "{seen:?}");
+    assert_eq!(done.text, "ok");
+    // 중첩된 부름은 CLI가 준 번호로 가려, 같은 번호의 끝은 한 번만 알린다.
+    assert_eq!(seen.iter().filter(|e| matches!(e, Event::Agent(AgentUpdate::Ended { .. }))).count(), 2);
 
     send(&h, "plain");
     let (_, plain) = turn(&mut h).await;
