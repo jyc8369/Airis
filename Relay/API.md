@@ -9,29 +9,75 @@ No token. Access is decided by network address and by the request's headers, on 
 - A request with a body must be `Content-Type: application/json`; otherwise 415 `unsupported_media`. An empty POST needs no body or type.
 - An `Authorization` header is ignored.
 
-Anyone who can reach the server's address on the tailnet has full control of the server. Bodies are JSON (max 256 KiB).
+- The one exception is `POST /v1/attachments`, whose body is the file itself and must be `Content-Type: application/octet-stream`. Every other route takes JSON.
+
+Anyone who can reach the server's address on the tailnet has full control of the server. JSON bodies are at most 256 KiB. A file upload is at most 20 MiB (the only larger body).
 Errors: `{"error":"<code>","message":"<Korean, from sessions::Error Display>"}` with
-not_found 404, busy 409, invalid 400, full 429, storage 500, closed 503; plus forbidden 403 and unsupported_media 415 from the checks above.
+not_found 404, busy 409, invalid 400, unsupported 400, too_large 413, full 429, storage 500, closed 503; plus forbidden 403 and unsupported_media 415 from the checks above.
 
 ## Types
-- Conversation: `{"id":1,"title":"...","engine":"claude|codex|grok","model":null,"effort":null,"state":"idle|queued|running|interrupted","updated":<unix ms>}`
-- Entry: `{"seq":1,"role":"user|assistant","engine":"claude","text":"...","ok":true,"stopped":false,"error":null,"time":<unix ms>}`
-- Done: `{"ok":true,"text":"...","stopped":false,"error":null|"<Korean>","model":null,"effort":null,"thinking":null,"context":null}`
+- Conversation: `{"id":1,"title":"...","engine":"claude|codex|grok","model":null,"effort":null,"state":"idle|queued|running|interrupted","updated":<unix ms>,"archived":false,"context":null,"agents":[]}`
+- Context: `{"used":<tokens>,"window":<tokens|null>,"model":null,"compactions":0,"updated":<unix ms>}` (`context`, see 컨텍스트)
+- Agent: `{"id":"...","title":"...","state":"running|done|failed","started":<unix ms>,"ended":<unix ms|null>,"status":null}` (`agents`, see 하위 에이전트)
+- Entry: `{"seq":1,"role":"user|assistant","engine":"claude","text":"...","ok":true,"stopped":false,"error":null,"time":<unix ms>,"attachments":[]}`, where each attachment is `{"id":"<32 hex>","name":"...","size":<bytes>}`
+- Done: `{"ok":true,"text":"...","stopped":false,"error":null|"<Korean>","model":null,"effort":null,"thinking":null,"context":null,"window":null}`
 
 ## Routes
 | Method, path | Body | Response |
 |---|---|---|
-| GET /v1/health | | `{"ok":true,"version":"..."}` |
+| GET /v1/health | | `{"ok":true,"version":"<crate version>","api":"0.1"}`. `api` is the API contract version (a constant) |
 | GET /v1/models | | `Models` (below) |
 | GET /v1/conversations | | `[Conversation]` (newest first) |
 | POST /v1/conversations | `{"engine":"claude","title"?,"model"?,"effort"?}` | Conversation |
 | GET /v1/conversations/{id}?after=<seq> | | `{"info":Conversation,"entries":[Entry],"partial":"","status":null,"cursor":<n>}` |
-| POST /v1/conversations/{id}/messages | `{"text":"..."}` | `{"ok":true}` (sending while running adds to the running turn) |
+| PATCH /v1/conversations/{id} | `{"title"?,"archived"?}` (at least one; a blank title is 400) | Conversation (as the server now sees it) |
+| POST /v1/conversations/{id}/messages | `{"text"?:"...","attachments"?:["<id>",...]}` (text or attachments required) | `{"ok":true}` (sending while running adds to the running turn) |
+| POST /v1/conversations/{id}/compact | | `{"ok":true}`. 409 while working; 400 `unsupported` for codex and grok |
+| POST /v1/attachments?name=<percent-encoded> | raw file bytes, `Content-Type: application/octet-stream` | `{"id":"<32 hex>","name":"...","size":<bytes>}` |
+| GET /v1/attachments/{id} | | the file, `application/octet-stream`, `Content-Disposition: attachment; filename*=UTF-8''<name>`, 404 if unknown |
 | POST /v1/conversations/{id}/interrupt | | `{"ok":true}` |
 | POST /v1/conversations/{id}/engine | `{"engine":"codex","model"?,"effort"?}` | Conversation |
 | DELETE /v1/conversations/{id} | | `{"ok":true}` |
 | GET /v1/events?ping=<seconds> | | Server-Sent Events, all conversations |
 | GET /v1/usage?refresh=1 | | `{"time","providers":[...]}`, 사용량 (아래) |
+
+## 첨부 파일
+
+1. `POST /v1/attachments?name=<이름>`에 파일 내용을 그대로 보낸다. 응답의 `id`를 받는다.
+2. 메시지를 보낼 때 `attachments`에 그 `id`들을 넣는다. 한 메시지에 10개까지, 파일 하나는 20MB까지다.
+   번호가 없으면 400 `invalid`. 11개 이상이면 400 `invalid`.
+3. 기록(`Entry.attachments`)에는 이름과 크기가 남는다. 내려받기는 `GET /v1/attachments/{id}`다.
+
+서버는 파일을 `<상태 폴더>/attachments/<번호>/`에 둔다. 번호는 무작위 16바이트의 16진수이고, 이름은 `name`이라는
+파일에 글자 그대로 적는다. 저장 파일은 `data`, 또는 이름 끝의 짧은 영숫자 확장자를 붙인 `data.pdf`처럼 된다. 사용자가 준
+이름은 경로에 쓰지 않으므로 `../`가 있어도 폴더 밖으로 나가지 않는다. 권한은 0600이다.
+
+CLI에는 파일을 직접 넣지 않고, 메시지 끝에 경로 목록을 붙여 보낸다. 세 CLI 모두 같은 사용자로 파일 읽기 도구를
+쓸 수 있어 이미지와 PDF도 그 도구로 열린다.
+
+```
+[첨부 파일] 아래 경로의 파일을 읽을 수 있습니다.
+- 메모.txt (5 bytes): /var/lib/airis-relay/attachments/<번호>/data.txt
+```
+
+## 컨텍스트와 하위 에이전트
+
+- `context`는 CLI가 알려 준 값만 담는다. `used`는 마지막 모델 호출의 입력 토큰(캐시 포함)이다. `window`는
+  Claude가 `result`의 `modelUsage`로, Codex가 `modelContextWindow`로 알려 주면 채운다. grok은 창 크기를 알려 주지 않아
+  늘 `null`이다. 한 번도 값을 받지 못한 대화는 `context`가 `null`이다.
+- `compactions`는 CLI가 대화를 줄인 횟수다. 요청으로 줄였든 자동으로 줄였든 센다(Claude의 `compact_boundary`,
+  Codex의 `contextCompaction` 항목). 엔진을 바꾸면 0부터 센다.
+- `context.parts`(구성 비율)는 없다. CLI가 항목별 토큰을 출력으로 알려 주지 않기 때문이다.
+- `agents`는 한 작업 안에서 도는 하위 에이전트다. Claude의 `Task`(또는 `Agent`) 도구 호출에서 만든다. 제목은 CLI가 준
+  `description`이고, 진행 설명은 그 에이전트 안의 도구 사용에서 만든다. 결과가 오면 `done`(또는 `failed`)이 된다.
+  작업이 끝나면 목록을 비운다. 목록은 최근 50개까지 기억한다.
+  Codex와 grok의 하위 에이전트는 CLI 출력에서 확인하지 못해 없다(`[]`).
+
+## 압축
+
+`POST /v1/conversations/{id}/compact`는 Claude에서만 동작한다. 쉬고 있을 때 `/compact`를 CLI에 보내고, 그 작업의 답을 기록한다.
+답이 비어 있으면 `대화를 압축했습니다.`로 기록한다. 작업 중이거나 밀린 말이 있으면 409 `busy`다. Codex와 grok은 400 `unsupported`다.
+Codex는 자동 압축만 `compactions`에 센다.
 
 ## Models
 `{"claude":[{"id":"opus","label":"Opus","efforts":["low","medium","high","xhigh","max"]}],"codex":[...],"grok":[...]}`
@@ -49,7 +95,7 @@ Each SSE message is one `data:` line of JSON: `{"n":<global seq>,"id":<conversat
 | text | `text` (append) |
 | status | `text` (short Korean activity) |
 | done | `done`: Done |
-| changed | `info`: Conversation |
+| changed | `info`: Conversation (압축, 하위 에이전트, 이름과 보관 상태가 바뀌면 이 알림이 온다) |
 | message | `entry`: Entry |
 | deleted | |
 | reset | the client lagged behind; reload lists and the open conversation (`n` and `id` are 0) |

@@ -85,9 +85,11 @@ for line in sys.stdin:
         else:
             note("item/agentMessage/delta", threadId="other", turnId="o", itemId="x", delta="NOISE")
             note("item/started", turnId=turn, item={"type": "reasoning", "id": "r"})
-            usage = {"total": {"totalTokens": 50}, "last": {"inputTokens": 40, "reasoningOutputTokens": 7}}
+            usage = {"total": {"totalTokens": 50}, "last": {"inputTokens": 40, "reasoningOutputTokens": 7},
+                     "modelContextWindow": 200000}
             note("thread/tokenUsage/updated", turnId=turn, tokenUsage=usage)
             note("thread/tokenUsage/updated", turnId=turn, tokenUsage=usage)
+            note("item/completed", turnId=turn, item={"type": "contextCompaction", "id": "cc"})
             say("answer %d" % count)
             finish("completed")
     elif method == "turn/steer":
@@ -221,6 +223,8 @@ async fn new_thread_turns() {
     assert_eq!(events[0], Event::TurnStarted);
     assert!(events.contains(&Event::Text("answer 1".into())));
     assert!(events.contains(&Event::Status("생각 중".into())));
+    // 자동 압축은 `contextCompaction` 항목으로 온다.
+    assert!(events.contains(&Event::Compacted), "{events:?}");
     assert_eq!(
         done,
         Done {
@@ -230,6 +234,7 @@ async fn new_thread_turns() {
             effort: Some("high".into()),
             thinking: Some(7),
             context: Some(40),
+            window: Some(200000),
             ..Done::default()
         }
     );

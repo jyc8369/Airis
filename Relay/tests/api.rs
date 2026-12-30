@@ -18,7 +18,7 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, sleep, timeout};
 use tower::ServiceExt;
 
 /// 기본 Host 헤더에 덧붙인 헤더 목록.
@@ -48,11 +48,21 @@ fn echo() -> Starter {
             let (commands, mut command_rx) = mpsc::unbounded_channel();
             let (tx, events) = mpsc::unbounded_channel();
             tokio::spawn(async move {
-                while let Some(Command::Send(text)) = command_rx.recv().await {
-                    let _ = tx.send(Event::Session("secret-session".into()));
-                    let _ = tx.send(Event::TurnStarted);
-                    let _ = tx.send(Event::Text(text.clone()));
-                    let _ = tx.send(Event::Done(Box::new(Done { ok: true, text, ..Done::default() })));
+                while let Some(command) = command_rx.recv().await {
+                    match command {
+                        Command::Send(text) => {
+                            let _ = tx.send(Event::Session("secret-session".into()));
+                            let _ = tx.send(Event::TurnStarted);
+                            let _ = tx.send(Event::Text(text.clone()));
+                            let _ = tx.send(Event::Done(Box::new(Done { ok: true, text, ..Done::default() })));
+                        }
+                        Command::Compact => {
+                            let _ = tx.send(Event::TurnStarted);
+                            let _ = tx.send(Event::Compacted);
+                            let _ = tx.send(Event::Done(Box::new(Done { ok: true, ..Done::default() })));
+                        }
+                        _ => break,
+                    }
                 }
             });
             Ok(Handle { commands, events })
@@ -144,6 +154,33 @@ impl Rig {
             assert_eq!(chunk(&mut stream).await, ": connected\n\n");
         }
         (status, stream)
+    }
+
+    /// 본문이 그대로인 요청(파일 올리기). 길이와 종류를 헤더로 단다.
+    async fn bytes(
+        &self,
+        method: &str,
+        path: &str,
+        content_type: Option<&str>,
+        headers: &[(&str, &str)],
+        body: Vec<u8>,
+    ) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let mut request = Request::builder().method(method).uri(path).header("host", BIND);
+        if !body.is_empty() {
+            request = request.header("content-length", body.len().to_string());
+        }
+        if let Some(content_type) = content_type {
+            request = request.header("content-type", content_type);
+        }
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let mut request = request.body(Body::from(body)).unwrap();
+        request.extensions_mut().insert(ConnectInfo(SocketAddr::new([127, 0, 0, 1].into(), 1000)));
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let (status, headers) = (response.status(), response.headers().clone());
+        let bytes = to_bytes(response.into_body(), 64 << 20).await.unwrap().to_vec();
+        (status, headers, bytes)
     }
 
     async fn create(&self) -> u64 {
@@ -509,4 +546,128 @@ async fn models_unknown() {
     std::fs::write(rig.dir.join("models_cache.json"), "{").unwrap();
     let (status, got) = rig.call("GET", "/v1/models", "").await;
     assert_eq!((status, got), (StatusCode::OK, json!({"claude": [], "codex": [], "grok": []})));
+}
+
+#[tokio::test]
+async fn health_reports_the_api_contract_version() {
+    let rig = rig();
+    let (status, value) = rig.call("GET", "/v1/health", "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!((value["ok"].as_bool(), value["api"].as_str()), (Some(true), Some("0.1")));
+    assert_eq!(value["version"], env!("CARGO_PKG_VERSION"));
+}
+
+#[tokio::test]
+async fn rename_archive_and_compact() {
+    let rig = rig();
+    let id = rig.create().await;
+    let path = format!("/v1/conversations/{id}");
+    let (status, value) = rig.call("PATCH", &path, r#"{"title":"  새 제목 "}"#).await;
+    assert_eq!((status, value["title"].as_str(), value["archived"].as_bool()), (StatusCode::OK, Some("새 제목"), Some(false)));
+    let (status, value) = rig.call("PATCH", &path, r#"{"archived":true}"#).await;
+    assert_eq!((status, value["title"].as_str(), value["archived"].as_bool()), (StatusCode::OK, Some("새 제목"), Some(true)));
+    assert_eq!(rig.call("PATCH", &path, "{}").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(rig.call("PATCH", &path, r#"{"title":" "}"#).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(rig.call("PATCH", "/v1/conversations/9", r#"{"archived":false}"#).await.0, StatusCode::NOT_FOUND);
+    let (_, list) = rig.call("GET", "/v1/conversations", "").await;
+    assert_eq!(list[0]["archived"], true);
+    assert_eq!(list[0]["context"], Value::Null);
+    assert_eq!(list[0]["agents"], json!([]));
+
+    let (status, _) = rig.call("POST", &format!("{path}/compact"), "").await;
+    assert_eq!(status, StatusCode::OK);
+    let mut compacted = false;
+    for _ in 0..300 {
+        let (_, history) = rig.call("GET", &path, "").await;
+        if history["entries"].as_array().unwrap().iter().any(|e| e["text"] == "대화를 압축했습니다.") {
+            compacted = true;
+            break;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    assert!(compacted, "압축 뒤의 답이 오지 않았습니다");
+
+    let (_, codex) = rig.call("POST", "/v1/conversations", r#"{"engine":"codex"}"#).await;
+    let (status, error) = rig.call("POST", &format!("/v1/conversations/{}/compact", codex["id"]), "").await;
+    assert_eq!((status, error["error"].as_str()), (StatusCode::BAD_REQUEST, Some("unsupported")));
+    assert_eq!(rig.call("POST", "/v1/conversations/9/compact", "").await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn attachments_upload_download_and_send() {
+    let rig = rig();
+    let octet = Some("application/octet-stream");
+    let upload = "/v1/attachments?name=%EB%A9%94%EB%AA%A8.txt";
+    let (status, _, body) = rig.bytes("POST", upload, octet, &[], b"hello".to_vec()).await;
+    assert_eq!(status, StatusCode::OK);
+    let saved: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!((saved["name"].as_str(), saved["size"].as_u64()), (Some("메모.txt"), Some(5)));
+    let id = saved["id"].as_str().unwrap().to_string();
+
+    let (status, headers, body) = rig.bytes("GET", &format!("/v1/attachments/{id}"), None, &[], Vec::new()).await;
+    assert_eq!((status, body.as_slice()), (StatusCode::OK, &b"hello"[..]));
+    assert_eq!(headers["content-type"], "application/octet-stream");
+    assert_eq!(headers["content-disposition"], "attachment; filename*=UTF-8''%EB%A9%94%EB%AA%A8.txt");
+    assert_eq!(headers["cache-control"], "no-store");
+    // 경로를 흉내 낸 번호와 없는 번호는 찾지 못한다.
+    for path in ["/v1/attachments/%2E%2E%2Fx".to_string(), format!("/v1/attachments/{}", "0".repeat(32))] {
+        let (status, _, body) = rig.bytes("GET", &path, None, &[], Vec::new()).await;
+        let error: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!((status, error["error"].as_str()), (StatusCode::NOT_FOUND, Some("not_found")), "{path}");
+    }
+
+    // 이름에 경로가 있어도 저장 위치는 번호 폴더 안이다.
+    let (_, _, body) = rig.bytes("POST", "/v1/attachments?name=..%2F..%2Fetc%2Fpasswd", octet, &[], b"x".to_vec()).await;
+    let tricky: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(tricky["name"], "../../etc/passwd");
+    let folder = rig.dir.join("state/attachments").join(tricky["id"].as_str().unwrap());
+    assert_eq!(std::fs::read_to_string(folder.join("name")).unwrap(), "../../etc/passwd");
+    let stored: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(stored.len(), 2, "{stored:?}");
+
+    // 본문 종류, 빈 파일, 크기 한도.
+    let (status, _, _) = rig.bytes("POST", upload, Some("application/json"), &[], b"{}".to_vec()).await;
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let (status, _, _) = rig.bytes("POST", upload, None, &[], b"x".to_vec()).await;
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let (status, _, body) = rig.bytes("POST", upload, octet, &[], Vec::new()).await;
+    assert_eq!((status, serde_json::from_slice::<Value>(&body).unwrap()["error"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid")));
+    let limit = 20 * 1024 * 1024;
+    let (status, _, _) = rig.bytes("POST", upload, octet, &[], vec![7; limit]).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, body) = rig.bytes("POST", upload, octet, &[], vec![7; limit + 1]).await;
+    assert_eq!((status, serde_json::from_slice::<Value>(&body).unwrap()["error"].as_str()), (StatusCode::PAYLOAD_TOO_LARGE, Some("too_large")));
+
+    // 브라우저에서 온 요청과 다른 주소에서 온 요청은 막는다.
+    let (status, _, _) = rig.bytes("POST", upload, octet, &[("origin", "https://evil.example")], b"x".to_vec()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, _) = rig.bytes("GET", &format!("/v1/attachments/{id}"), None, &[("sec-fetch-site", "cross-site")], Vec::new()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, _) = rig.send("POST", upload, &[("host", BIND), ("content-type", "application/octet-stream"), ("content-length", "1")], [8, 8, 8, 8], "x").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // 보낼 때 번호로 붙인다. 기록에는 이름과 크기가 남고, CLI에는 경로가 간다.
+    let conversation = rig.create().await;
+    let path = format!("/v1/conversations/{conversation}");
+    let messages = format!("{path}/messages");
+    let (status, _) = rig.call("POST", &messages, &json!({"text": "", "attachments": [id]}).to_string()).await;
+    assert_eq!(status, StatusCode::OK);
+    let missing = json!({"text": "x", "attachments": ["0".repeat(32)]}).to_string();
+    assert_eq!(rig.call("POST", &messages, &missing).await.0, StatusCode::BAD_REQUEST);
+    let many = json!({"text": "x", "attachments": vec![id.clone(); 11]}).to_string();
+    assert_eq!(rig.call("POST", &messages, &many).await.0, StatusCode::BAD_REQUEST);
+    let mut answered = None;
+    for _ in 0..300 {
+        let (_, history) = rig.call("GET", &path, "").await;
+        let entries = history["entries"].as_array().unwrap();
+        if entries.len() >= 2 {
+            answered = Some(history);
+            break;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    let history = answered.expect("no answer");
+    let user = &history["entries"][0];
+    assert_eq!(user["attachments"], json!([{"id": id, "name": "메모.txt", "size": 5}]));
+    assert!(history["entries"][1]["text"].as_str().unwrap().contains("(5 bytes): "), "{history}");
 }

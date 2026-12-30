@@ -1,5 +1,5 @@
 //! 가짜 CLI로 claude 어댑터를 시험한다. 진짜 CLI 시험은 `cargo test --test claude -- --ignored`.
-use airis_relay::adapter::{Command, Config, Done, Event, Failure, Handle};
+use airis_relay::adapter::{AgentUpdate, Command, Config, Done, Event, Failure, Handle};
 use airis_relay::claude;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -79,6 +79,16 @@ for raw in sys.stdin:
         if t == 'login':
             say({'type': 'text', 'text': 'Not logged in · Please run /login'}, error='authentication_failed')
             result('Not logged in · Please run /login', err=True)
+        elif t == 'agents':
+            say({'type': 'tool_use', 'id': 'toolu_a', 'name': 'Task', 'input': {'description': '자료 조사', 'subagent_type': 'general'}})
+            say({'type': 'tool_use', 'id': 'toolu_r', 'name': 'Read', 'input': {}}, parent_tool_use_id='toolu_a')
+            out({'type': 'user', 'session_id': sid, 'parent_tool_use_id': 'toolu_a', 'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'toolu_r', 'content': 'x'}]}})
+            out({'type': 'user', 'session_id': sid, 'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'toolu_a', 'content': 'done'}]}})
+            text('ok')
+            out({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': 'ok', 'session_id': sid, 'usage': {}, 'modelUsage': {'fake-model': {'contextWindow': 200000}}})
+        elif t == '/compact':
+            out({'type': 'system', 'subtype': 'compact_boundary', 'session_id': sid, 'compact_metadata': {'trigger': 'manual', 'pre_tokens': 900}})
+            result('')
         elif t == 'effort':
             path = open('session_path').read()
             open(path, 'a').write(json.dumps({'type': 'assistant', 'effort': 'xhigh'}) + '\n')
@@ -507,4 +517,42 @@ async fn extra_prompt_is_appended_to_the_system_prompt() {
     assert_eq!(done.text, "echo a");
     let args = std::fs::read_to_string(cwd.join("args")).unwrap();
     assert!(args.ends_with("--append-system-prompt extra-guide"), "{args}");
+}
+
+#[tokio::test]
+async fn subagents_window_and_compaction_are_reported() {
+    let cwd = dir("agents");
+    let mut h = fake(&cwd, None).await;
+    send(&h, "agents");
+    let (seen, done) = turn(&mut h).await;
+    let started = Event::Agent(AgentUpdate::Started { id: "toolu_a".into(), title: "자료 조사".into() });
+    assert!(seen.contains(&started), "{seen:?}");
+    // 하위 에이전트 안의 도구 사용은 그 에이전트의 진행 설명이다. 그 말은 답이 되지 않는다.
+    let status = Event::Agent(AgentUpdate::Status { id: "toolu_a".into(), text: "파일 읽는 중".into() });
+    assert!(seen.contains(&status), "{seen:?}");
+    let ended = Event::Agent(AgentUpdate::Ended { id: "toolu_a".into(), ok: true });
+    assert!(seen.contains(&ended), "{seen:?}");
+    assert_eq!(done.text, "ok");
+    assert_eq!(done.window, Some(200000));
+    // 같은 도구 번호의 결과를 두 번 알리지 않는다.
+    assert_eq!(seen.iter().filter(|e| matches!(e, Event::Agent(AgentUpdate::Ended { .. }))).count(), 1);
+
+    send(&h, "plain");
+    let (_, plain) = turn(&mut h).await;
+    assert_eq!(plain.window, None, "modelUsage가 없으면 창 크기를 모른다");
+
+    h.commands.send(Command::Compact).unwrap();
+    let (seen, done) = turn(&mut h).await;
+    assert!(seen.contains(&Event::Compacted), "{seen:?}");
+    assert!(done.ok && done.error.is_none() && done.text.is_empty(), "{done:?}");
+    close(h).await;
+}
+
+#[tokio::test]
+async fn failed_start_answers_a_queued_compaction() {
+    let cwd = dir("compact-fail");
+    let mut h = fake(&cwd, Some("gone")).await;
+    h.commands.send(Command::Compact).unwrap();
+    let (_, done) = turn(&mut h).await;
+    assert_eq!(done.error, Some(Failure::NoSession));
 }

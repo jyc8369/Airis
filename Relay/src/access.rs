@@ -64,6 +64,8 @@ pub enum Refusal {
     Host,
     /// 본문이 있는데 `application/json`이 아니다.
     Media,
+    /// 파일 올리기 주소의 본문이 `application/octet-stream`이 아니다.
+    Octet,
 }
 
 /// 본문이 있는 요청인가. 빈 본문(Content-Length 0)의 POST는 본문이 없는 것으로 본다.
@@ -72,21 +74,23 @@ fn has_body(headers: &HeaderMap) -> bool {
         || headers.get_all(header::CONTENT_LENGTH).iter().any(|v| v.as_bytes() != b"0")
 }
 
-fn is_json(headers: &HeaderMap) -> bool {
+/// Content-Type이 하나뿐이고 그 종류(매개변수 앞부분)가 `media`인가.
+fn is_media(headers: &HeaderMap, media: &str) -> bool {
     let mut values = headers.get_all(header::CONTENT_TYPE).iter();
     match (values.next(), values.next()) {
         (Some(value), None) => value
             .to_str()
             .ok()
             .and_then(|v| v.split(';').next())
-            .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json")),
+            .is_some_and(|found| found.trim().eq_ignore_ascii_case(media)),
         _ => false,
     }
 }
 
 /// 브라우저에서 왔거나 주소가 맞지 않는 요청이면 이유를 준다. 아니면 `None`.
 /// 사용자가 휴대폰 브라우저에 주소를 직접 쓴 요청은 Origin도 없고 Sec-Fetch-Site가 `none`이라 통과한다.
-pub fn browser_refusal(headers: &HeaderMap, bind: SocketAddr) -> Option<Refusal> {
+/// `binary`는 파일 올리기 주소다. 그 주소의 본문은 JSON이 아니라 `application/octet-stream`이다.
+pub fn browser_refusal(headers: &HeaderMap, bind: SocketAddr, binary: bool) -> Option<Refusal> {
     if headers.contains_key(header::ORIGIN) {
         return Some(Refusal::Origin);
     }
@@ -101,8 +105,13 @@ pub fn browser_refusal(headers: &HeaderMap, bind: SocketAddr) -> Option<Refusal>
     if !host_ok {
         return Some(Refusal::Host);
     }
-    if has_body(headers) && !is_json(headers) {
-        return Some(Refusal::Media);
+    if has_body(headers) {
+        if binary && !is_media(headers, "application/octet-stream") {
+            return Some(Refusal::Octet);
+        }
+        if !binary && !is_media(headers, "application/json") {
+            return Some(Refusal::Media);
+        }
     }
     None
 }

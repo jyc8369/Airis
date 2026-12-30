@@ -3,7 +3,7 @@
 //! 보내는 말마다 uuid를 붙인다. CLI가 `command_lifecycle`로 그 말을 언제 가져갔는지 알려 주므로
 //! 지금 작업에 끼워졌는지 다음 작업이 되는지 가릴 수 있다. 멈출 때는 `cancel_queued`로
 //! 아직 가져가지 않은 말까지 버린다.
-use crate::adapter::{Command, Config, Done, Event, Failure, Handle, MAX_LINE, MAX_TEXT};
+use crate::adapter::{AgentUpdate, Command, Config, Done, Event, Failure, Handle, MAX_LINE, MAX_TEXT};
 use crate::proc;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -96,6 +96,7 @@ pub async fn start(config: Config) -> Result<Handle, Failure> {
         input: Some(input),
         turn: None,
         pending: HashSet::new(),
+        agents: HashSet::new(),
         lifecycle: false,
         stopping: None,
         held: Vec::new(),
@@ -147,6 +148,8 @@ struct Adapter {
     turn: Option<Turn>,
     /// 보냈지만 CLI가 아직 가져가지 않은 말의 uuid.
     pending: HashSet<String>,
+    /// 아직 끝나지 않은 하위 에이전트의 도구 호출 번호.
+    agents: HashSet<String>,
     /// CLI가 `command_lifecycle`을 낸다.
     lifecycle: bool,
     stopping: Option<Stopping>,
@@ -181,6 +184,7 @@ impl Adapter {
                 command = commands.recv() => match command {
                     Some(Command::Send(text)) => self.send(text),
                     Some(Command::Interrupt) => self.interrupt(),
+                    Some(Command::Compact) => self.compact(),
                     Some(Command::Close) | None => {
                         closing = true;
                         Next::Kill
@@ -236,7 +240,8 @@ impl Adapter {
             if let Some(failure) = failure {
                 while let Some(command) = commands.recv().await {
                     match command {
-                        Command::Send(_) => {
+                        // 압축도 한 작업이라 `Done`으로 끝나야 한다. 그래서 말과 같이 다룬다.
+                        Command::Send(_) | Command::Compact => {
                             self.open_turn();
                             self.failed_start = Some(failure);
                             break;
@@ -363,6 +368,8 @@ impl Adapter {
             }
             "command_lifecycle" => self.lifecycle(&line),
             "assistant" => self.assistant(&line),
+            "user" => self.user(&line),
+            "system" if line["subtype"] == "compact_boundary" => self.emit(Event::Compacted),
             "control_response" => return self.control_response(&line["response"]),
             "result" => return self.result(&line),
             _ => {}
@@ -407,6 +414,15 @@ impl Adapter {
         }
     }
 
+    /// 대화를 줄인다. CLI에 `/compact`를 말로 보내고, 끝은 보통 작업처럼 `Done`으로 알린다.
+    fn compact(&mut self) -> Next {
+        let next = self.send("/compact".into());
+        if matches!(next, Next::Go) {
+            self.status("컨텍스트 압축 중");
+        }
+        next
+    }
+
     fn status(&mut self, status: &'static str) {
         if let Some(turn) = &mut self.turn
             && turn.status != status
@@ -417,8 +433,16 @@ impl Adapter {
     }
 
     fn assistant(&mut self, line: &Value) {
-        // 하위 작업의 말은 답이 아니다.
+        // 하위 작업의 말은 답이 아니다. 그 도구 사용만 하위 작업의 진행 설명으로 보낸다.
         if !line["parent_tool_use_id"].is_null() {
+            if let Some(parent) = line["parent_tool_use_id"].as_str().filter(|p| self.agents.contains(*p)) {
+                for block in line["message"]["content"].as_array().into_iter().flatten() {
+                    if block["type"] == "tool_use" {
+                        let text = tool_status(block["name"].as_str().unwrap_or("")).to_string();
+                        self.emit(Event::Agent(AgentUpdate::Status { id: parent.into(), text }));
+                    }
+                }
+            }
             return;
         }
         let message = &line["message"];
@@ -443,13 +467,44 @@ impl Adapter {
         }
         for block in message["content"].as_array().into_iter().flatten() {
             match block["type"].as_str() {
-                Some("tool_use") => self.status(tool_status(block["name"].as_str().unwrap_or(""))),
+                Some("tool_use") => {
+                    let name = block["name"].as_str().unwrap_or("");
+                    if matches!(name, "Task" | "Agent") {
+                        // 하위 에이전트는 도구 호출 번호로 가린다. 제목은 CLI가 준 설명을 쓴다.
+                        let input = &block["input"];
+                        let title = word(&input["description"]).or_else(|| word(&input["subagent_type"]));
+                        if let Some(id) = block["id"].as_str().filter(|id| !id.is_empty()) {
+                            self.agents.insert(id.into());
+                            let title = title.unwrap_or_else(|| "하위 작업".into());
+                            self.emit(Event::Agent(AgentUpdate::Started { id: id.into(), title }));
+                        }
+                    }
+                    self.status(tool_status(name));
+                }
                 Some("thinking") => self.status("생각 중"),
                 Some("text") => {
                     self.status("답변 쓰는 중");
                     self.text(block["text"].as_str().unwrap_or(""));
                 }
                 _ => {}
+            }
+        }
+    }
+
+    /// 도구 결과. 하위 에이전트의 도구 호출이 끝났을 때만 알린다.
+    fn user(&mut self, line: &Value) {
+        if self.agents.is_empty() {
+            return;
+        }
+        for block in line["message"]["content"].as_array().into_iter().flatten() {
+            if block["type"] != "tool_result" {
+                continue;
+            }
+            if let Some(id) = block["tool_use_id"].as_str()
+                && self.agents.remove(id)
+            {
+                let ok = block["is_error"] != Value::Bool(true);
+                self.emit(Event::Agent(AgentUpdate::Ended { id: id.into(), ok }));
             }
         }
     }
@@ -522,6 +577,8 @@ impl Adapter {
             turn.text
         };
         let effort = self.effort();
+        let window = context_window(&line["modelUsage"], self.model.as_deref());
+        self.agents.clear();
         self.emit(Event::Done(Box::new(Done {
             ok,
             text,
@@ -531,6 +588,7 @@ impl Adapter {
             effort,
             thinking: line["usage"]["output_tokens_details"]["thinking_tokens"].as_u64(),
             context: turn.context,
+            window,
         })));
         if !self.lifecycle {
             self.pending.clear();
@@ -693,6 +751,17 @@ fn word(value: &Value) -> Option<String> {
 }
 
 /// 캐시에서 읽거나 새로 만든 것까지 합친 입력 토큰.
+/// `result`의 modelUsage에서 이 모델의 컨텍스트 창 크기. 모델을 못 찾으면 항목이 하나일 때만 쓴다.
+fn context_window(usage: &Value, model: Option<&str>) -> Option<u64> {
+    let models = usage.as_object()?;
+    let entry = match model.and_then(|m| models.get(m)) {
+        Some(entry) => entry,
+        None if models.len() == 1 => models.values().next()?,
+        None => return None,
+    };
+    entry["contextWindow"].as_u64().filter(|w| *w > 0)
+}
+
 fn input_tokens(usage: &Value) -> Option<u64> {
     let input = usage["input_tokens"].as_u64()?;
     let cached: u64 = ["cache_creation_input_tokens", "cache_read_input_tokens"]

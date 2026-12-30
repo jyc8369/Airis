@@ -1,0 +1,207 @@
+//! 첨부 파일 저장소. 업로드 하나는 `<상태 폴더>/attachments/<번호>/` 폴더 하나다.
+//!
+//! - `<번호>`는 무작위 16바이트의 16진수 32자다. 경로에 들어가는 것은 이 번호뿐이므로 사용자가 준 이름은
+//!   경로가 되지 않는다.
+//! - `name`에 원래 이름(UTF-8)을 둔다. `data`에 내용을 둔다. 확장자는 이름 끝의 짧은 영숫자만 `data.<확장자>`로
+//!   붙인다. CLI는 확장자로 이미지와 PDF를 가리므로, 그것만 살린다.
+//! - 폴더와 파일 권한은 0700과 0600이다.
+
+use std::fs;
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// 메시지 하나에 붙일 수 있는 파일 수.
+pub const MAX_FILES: usize = 10;
+/// 파일 하나의 최대 크기(20MB).
+pub const MAX_BYTES: usize = 20 * 1024 * 1024;
+/// 이름의 최대 글자 수.
+const MAX_NAME: usize = 200;
+/// 확장자의 최대 글자 수.
+const MAX_EXT: usize = 8;
+
+/// 대화 기록과 응답에 실리는 첨부 파일 정보. `id`로 내려받는다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Attached {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+}
+
+/// 저장된 파일 하나와 그 경로.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stored {
+    pub file: Attached,
+    pub path: PathBuf,
+}
+
+#[derive(Debug, Clone)]
+pub struct Store {
+    dir: PathBuf,
+}
+
+impl Store {
+    /// 상대 경로는 절대 경로로 고쳐, CLI가 어느 폴더에서 읽어도 맞게 한다. 폴더는 첫 저장 때 만든다.
+    pub fn open(dir: PathBuf) -> io::Result<Store> {
+        Ok(Store { dir: std::path::absolute(&dir)? })
+    }
+
+    /// 새 파일을 저장한다. 크기 검사는 부르는 쪽이 한다.
+    pub fn put(&self, name: &str, data: &[u8]) -> io::Result<Attached> {
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.dir)?;
+        let id = random_id()?;
+        let folder = self.dir.join(&id);
+        fs::DirBuilder::new().mode(0o700).create(&folder)?;
+        let name = clean_name(name);
+        let result = write(&folder, &name, data);
+        if result.is_err() {
+            let _ = fs::remove_dir_all(&folder);
+        }
+        result?;
+        Ok(Attached { id, name, size: data.len() as u64 })
+    }
+
+    /// 번호로 파일을 찾는다. 번호 모양이 아니거나 없으면 `None`.
+    pub fn get(&self, id: &str) -> Option<Stored> {
+        if !valid_id(id) {
+            return None;
+        }
+        let folder = self.dir.join(id);
+        let name = fs::read_to_string(folder.join("name")).ok()?;
+        let path = fs::read_dir(&folder)
+            .ok()?
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n == "data" || n.starts_with("data.")))?;
+        let size = fs::metadata(&path).ok()?.len();
+        Some(Stored { file: Attached { id: id.into(), name, size }, path })
+    }
+
+    /// 번호로 파일의 내용을 읽는다. 아니면 `None`.
+    pub fn read(&self, id: &str) -> io::Result<Option<(Attached, Vec<u8>)>> {
+        let Some(stored) = self.get(id) else {
+            return Ok(None);
+        };
+        let mut bytes = Vec::with_capacity(stored.file.size as usize);
+        fs::File::open(&stored.path)?.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        Ok(Some((stored.file, bytes)))
+    }
+}
+
+fn write(folder: &Path, name: &str, data: &[u8]) -> io::Result<()> {
+    let mut label = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(folder.join("name"))?;
+    label.write_all(name.as_bytes())?;
+    let file = match extension(name) {
+        Some(ext) => format!("data.{ext}"),
+        None => "data".into(),
+    };
+    let mut out = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(folder.join(file))?;
+    out.write_all(data)?;
+    out.sync_all()
+}
+
+/// 제어 문자를 빼고 길이를 자른다. 빈 이름은 `file`이다.
+pub fn clean_name(name: &str) -> String {
+    let cleaned: String = name.chars().filter(|c| !c.is_control()).take(MAX_NAME).collect();
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() { "file".into() } else { cleaned.into() }
+}
+
+/// 이름 끝의 확장자 가운데 짧은 영숫자만 쓴다(소문자).
+fn extension(name: &str) -> Option<String> {
+    let (stem, ext) = name.rsplit_once('.')?;
+    let ext = ext.to_ascii_lowercase();
+    let ok = !stem.is_empty() && !ext.is_empty() && ext.len() <= MAX_EXT && ext.bytes().all(|b| b.is_ascii_alphanumeric());
+    ok.then_some(ext)
+}
+
+/// 번호 모양인가: 소문자 16진수 32자.
+pub fn valid_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn random_id() -> io::Result<String> {
+    let mut bytes = [0u8; 16];
+    fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// CLI에 넘기는 첨부 목록. 파일의 경로를 적어, CLI의 읽기 도구로 열게 한다.
+pub fn note(files: &[Stored]) -> String {
+    let mut out = String::from("[첨부 파일] 아래 경로의 파일을 읽을 수 있습니다.");
+    for file in files {
+        out.push_str(&format!("\n- {} ({} bytes): {}", file.file.name, file.file.size, file.path.display()));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("airis-att-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn names_and_extensions_never_become_paths() {
+        assert_eq!(extension("../../etc/passwd"), None);
+        assert_eq!(extension("a.PDF"), Some("pdf".into()));
+        assert_eq!(extension("회의록.pdf"), Some("pdf".into()));
+        assert_eq!(extension(".hidden"), None);
+        assert_eq!(extension("x.tar/gz"), None);
+        assert_eq!(extension("x.abcdefghijk"), None);
+        assert_eq!(clean_name("  \u{7}../a\nb  "), "../ab");
+        assert_eq!(clean_name("   "), "file");
+        assert_eq!(clean_name(&"가".repeat(500)).chars().count(), MAX_NAME);
+    }
+
+    #[test]
+    fn ids_are_checked_before_touching_disk() {
+        assert!(valid_id(&"0".repeat(32)));
+        assert!(!valid_id(&"0".repeat(31)));
+        assert!(!valid_id(&"A".repeat(32)));
+        assert!(!valid_id("../../../../etc/passwd/////////////"));
+        assert!(!valid_id(&format!("{}/", "0".repeat(31))));
+    }
+
+    #[test]
+    fn put_then_get_keeps_name_size_and_extension() {
+        let store = Store::open(scratch("put")).unwrap();
+        let saved = store.put("../../보고서.PDF", b"%PDF-1.4 test").unwrap();
+        assert_eq!(saved.name, "../../보고서.PDF");
+        assert_eq!(saved.size, 13);
+        assert_eq!(saved.id.len(), 32);
+        let stored = store.get(&saved.id).unwrap();
+        assert_eq!(stored.file, saved);
+        assert!(stored.path.starts_with(store.dir.join(&saved.id)));
+        assert_eq!(stored.path.file_name().unwrap(), "data.pdf");
+        let (file, bytes) = store.read(&saved.id).unwrap().unwrap();
+        assert_eq!((file, bytes.as_slice()), (saved, &b"%PDF-1.4 test"[..]));
+        assert!(store.get(&"f".repeat(32)).is_none());
+        assert!(store.get("../x").is_none());
+    }
+
+    #[test]
+    fn files_without_extension_are_plain_data() {
+        let store = Store::open(scratch("plain")).unwrap();
+        let saved = store.put("memo", b"x").unwrap();
+        assert_eq!(store.get(&saved.id).unwrap().path.file_name().unwrap(), "data");
+    }
+
+    #[test]
+    fn note_lists_paths_for_the_cli() {
+        let stored = Stored {
+            file: Attached { id: "a".repeat(32), name: "x.txt".into(), size: 3 },
+            path: PathBuf::from("/s/attachments/a/data.txt"),
+        };
+        assert_eq!(
+            note(&[stored]),
+            "[첨부 파일] 아래 경로의 파일을 읽을 수 있습니다.\n- x.txt (3 bytes): /s/attachments/a/data.txt"
+        );
+    }
+}

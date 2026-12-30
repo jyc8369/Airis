@@ -170,6 +170,8 @@ struct Turn {
     model: Option<String>,
     thinking: Option<u64>,
     context: Option<u64>,
+    /// `thread/tokenUsage/updated`가 알려 준 컨텍스트 창 크기.
+    window: Option<u64>,
     /// 작업을 시작할 때의 세션 파일 크기.
     offset: u64,
     /// 멈춘 뒤 처음 시작한 작업. 남은 말의 작업이 섞여 올 수 있다.
@@ -338,6 +340,8 @@ impl Session {
                 command = commands.recv() => match command {
                     Some(Command::Send(text)) => self.send(text),
                     Some(Command::Interrupt) => self.interrupt(),
+                    // 관리자는 codex에 압축을 보내지 않는다. 자동 압축은 `contextCompaction` 항목으로 알린다.
+                    Some(Command::Compact) => {}
                     Some(Command::Close) | None => break true,
                 },
                 message = lines.recv() => match message {
@@ -674,6 +678,10 @@ impl Session {
             }
             "item/completed" => {
                 let item = &params["item"];
+                if item["type"] == "contextCompaction" {
+                    // `turn`이 self.turn을 빌리고 있어 `emit` 대신 채널에 직접 보낸다.
+                    let _ = self.events.send(Event::Compacted);
+                }
                 if item["type"] == "agentMessage"
                     && let Some(text) = item["text"].as_str()
                 {
@@ -697,6 +705,7 @@ impl Session {
                 }
                 self.total = total;
                 turn.context = usage["last"]["inputTokens"].as_u64().or(turn.context);
+                turn.window = usage["modelContextWindow"].as_u64().or(turn.window);
                 if let Some(n) = usage["last"]["reasoningOutputTokens"].as_u64() {
                     turn.thinking = Some(turn.thinking.unwrap_or(0).saturating_add(n));
                 }
@@ -757,6 +766,7 @@ impl Session {
             effort,
             thinking: turn.thinking,
             context: turn.context,
+            window: turn.window,
         }
     }
 

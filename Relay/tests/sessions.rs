@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use airis_relay::adapter::{Command, Config, Done, Event, Failure, Handle};
+use airis_relay::adapter::{AgentUpdate, Command, Config, Done, Event, Failure, Handle};
+use airis_relay::attachments::MAX_BYTES;
 use airis_relay::sessions::*;
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::{sleep, timeout};
@@ -558,4 +559,137 @@ async fn turn_right_after_done_is_not_evicted() {
     f.closed().await;
     drop(f);
     assert_eq!(r.fake().await.sent().await, "wait");
+}
+
+impl Rig {
+    /// 이력의 `info`가 조건을 채울 때까지 기다린다.
+    async fn info_until(&self, id: Id, ok: impl Fn(&Info) -> bool) -> Info {
+        timeout(WAIT, async {
+            loop {
+                let info = self.manager.history(id, 0).await.unwrap().info;
+                if ok(&info) {
+                    return info;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("condition not reached")
+    }
+}
+
+#[tokio::test]
+async fn compaction_is_a_turn_that_counts_and_reports_the_window() {
+    let mut r = rig();
+    let id = r.new_conversation().await;
+    r.manager.compact(id).await.unwrap();
+    let mut f = r.fake().await;
+    assert!(matches!(f.command().await, Command::Compact));
+    f.emit(Event::TurnStarted);
+    f.emit(Event::Compacted);
+    f.emit(Event::Done(Box::new(Done {
+        ok: true,
+        context: Some(4000),
+        window: Some(200000),
+        model: Some("m".into()),
+        ..Done::default()
+    })));
+    let done = r.done(id).await;
+    assert_eq!(done.text, "대화를 압축했습니다.");
+    let snap = r.manager.history(id, 0).await.unwrap();
+    assert_eq!(snap.entries.last().unwrap().text, "대화를 압축했습니다.");
+    let c = snap.info.context.unwrap();
+    assert_eq!((c.used, c.window, c.compactions, c.model.as_deref()), (4000, Some(200000), 1, Some("m")));
+}
+
+#[tokio::test]
+async fn compaction_is_refused_while_busy_and_for_other_engines() {
+    let mut r = rig();
+    let codex = r.manager.create(Engine::Codex, None, None, None).await.unwrap().id;
+    assert_eq!(r.manager.compact(codex).await, Err(Error::Unsupported));
+    assert_eq!(r.manager.compact(1).await, Err(Error::NotFound));
+    let id = r.new_conversation().await;
+    r.manager.send(id, "x").await.unwrap();
+    let mut f = r.fake().await;
+    assert_eq!(f.sent().await, "x");
+    assert_eq!(r.manager.compact(id).await, Err(Error::Busy));
+    f.turn("ok");
+    r.done(id).await;
+    r.manager.compact(id).await.unwrap();
+    assert!(matches!(f.command().await, Command::Compact));
+}
+
+#[tokio::test]
+async fn subagents_follow_the_turn_and_end_with_it() {
+    let mut r = rig();
+    let id = r.new_conversation().await;
+    r.manager.send(id, "x").await.unwrap();
+    let mut f = r.fake().await;
+    f.sent().await;
+    f.emit(Event::TurnStarted);
+    f.emit(Event::Agent(AgentUpdate::Started { id: "t1".into(), title: "조사".into() }));
+    f.emit(Event::Agent(AgentUpdate::Status { id: "t1".into(), text: "읽는 중".into() }));
+    let info = r.info_until(id, |i| i.agents.first().is_some_and(|a| a.status.is_some())).await;
+    let agent = &info.agents[0];
+    assert_eq!((agent.title.as_str(), agent.state, agent.status.as_deref()), ("조사", AgentState::Running, Some("읽는 중")));
+    f.emit(Event::Agent(AgentUpdate::Ended { id: "t1".into(), ok: false }));
+    let info = r.info_until(id, |i| i.agents.first().is_some_and(|a| a.state == AgentState::Failed)).await;
+    assert!(info.agents[0].ended.is_some());
+    f.done("끝");
+    r.done(id).await;
+    assert!(r.manager.history(id, 0).await.unwrap().info.agents.is_empty());
+}
+
+#[tokio::test]
+async fn names_archive_and_usage_survive_a_restart() {
+    let mut r = rig();
+    let id = r.new_conversation().await;
+    let renamed = r.manager.update(id, Some("  새 이름  ".into()), None).await.unwrap();
+    assert_eq!((renamed.title.as_str(), renamed.archived), ("새 이름", false));
+    assert_eq!(r.manager.update(id, Some("   ".into()), None).await, Err(Error::Invalid));
+    assert_eq!(r.manager.update(9, None, Some(true)).await, Err(Error::NotFound));
+    assert!(r.manager.update(id, None, Some(true)).await.unwrap().archived);
+    r.manager.send(id, "x").await.unwrap();
+    let mut f = r.fake().await;
+    f.sent().await;
+    f.emit(Event::TurnStarted);
+    f.emit(Event::Done(Box::new(Done { ok: true, text: "ok".into(), context: Some(77), ..Done::default() })));
+    r.done(id).await;
+    let manager = r.manager.clone();
+    let stop = tokio::spawn(async move { manager.shutdown().await });
+    f.closed().await;
+    drop(f);
+    timeout(WAIT, stop).await.unwrap().unwrap();
+
+    let r = rig_at(r.dir.clone(), |_| {});
+    let info = r.manager.history(id, 0).await.unwrap().info;
+    assert_eq!((info.title.as_str(), info.archived), ("새 이름", true));
+    let c = info.context.unwrap();
+    assert_eq!((c.used, c.window, c.compactions), (77, None, 0));
+}
+
+#[tokio::test]
+async fn attachments_are_stored_and_given_to_the_cli_by_path() {
+    let mut r = rig();
+    let file = r.manager.upload("메모.txt", b"hello".to_vec()).await.unwrap();
+    assert_eq!((file.name.as_str(), file.size), ("메모.txt", 5));
+    assert_eq!(r.manager.attachment(file.id.clone()).await.unwrap(), (file.clone(), b"hello".to_vec()));
+    assert_eq!(r.manager.attachment("../etc".into()).await, Err(Error::MissingFile));
+    assert_eq!(r.manager.upload("x", Vec::new()).await, Err(Error::Invalid));
+    assert_eq!(r.manager.upload("x", vec![0; MAX_BYTES + 1]).await, Err(Error::TooLarge));
+
+    let id = r.new_conversation().await;
+    assert_eq!(r.manager.send_with_files(id, "x", vec!["f".repeat(32)]).await, Err(Error::MissingFile));
+    assert_eq!(r.manager.send_with_files(id, "x", vec![file.id.clone(); 11]).await, Err(Error::TooMany));
+    assert_eq!(r.manager.send_with_files(id, " ", Vec::new()).await, Err(Error::Invalid));
+
+    r.manager.send_with_files(id, "", vec![file.id.clone()]).await.unwrap();
+    let mut f = r.fake().await;
+    let sent = f.sent().await;
+    assert!(sent.starts_with("[첨부 파일]"), "{sent}");
+    let path = sent.split("): ").nth(1).unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), b"hello");
+    let snap = r.manager.history(id, 0).await.unwrap();
+    assert_eq!((snap.entries[0].text.as_str(), &snap.entries[0].attachments), ("", &vec![file.clone()]));
+    assert_eq!(snap.info.title, "메모.txt");
 }

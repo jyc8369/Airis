@@ -48,6 +48,8 @@ pub enum Command {
     Send(String),
     Interrupt,
     Close,
+    /// 대화 내용을 줄인다(claude의 `/compact`). 엔진이 지원할 때만 보낸다.
+    Compact,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -60,6 +62,18 @@ pub enum Event {
     /// 지금 하는 일의 짧은 한국어 설명. 명령, 파일 내용, 도구 출력은 넣지 않는다.
     Status(String),
     Done(Box<Done>),
+    /// CLI가 대화 내용을 줄였다(요청으로든 자동으로든).
+    Compacted,
+    /// 하위 에이전트의 시작, 진행 설명, 끝.
+    Agent(AgentUpdate),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AgentUpdate {
+    /// `id`는 CLI가 준 도구 호출 번호다.
+    Started { id: String, title: String },
+    Status { id: String, text: String },
+    Ended { id: String, ok: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -76,6 +90,8 @@ pub struct Done {
     pub thinking: Option<u64>,
     /// 마지막 모델 호출에 들어간 입력 토큰(캐시 포함).
     pub context: Option<u64>,
+    /// 모델의 컨텍스트 창 크기(토큰). CLI가 알려 준 경우만.
+    pub window: Option<u64>,
 }
 
 /// CLI의 원문은 싣지 않는다.

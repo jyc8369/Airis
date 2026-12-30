@@ -303,6 +303,8 @@ impl Relay {
                                     return;
                                 }
                             }
+                            // 관리자는 grok에 압축을 보내지 않는다(지원하지 않는다).
+                            Some(Command::Compact) => {}
                             Some(Command::Close) | None => {
                                 agent.kill().await;
                                 self.deferred = None;
@@ -621,6 +623,8 @@ impl Relay {
             thinking: usage["reasoningTokens"].as_u64(),
             // 토큰은 모든 호출의 합이라 한 번만 부른 작업에서만 마지막 호출의 입력을 알 수 있다.
             context: usage["inputTokens"].as_u64().filter(|_| usage["modelCalls"] == 1),
+            // grok ACP는 컨텍스트 창 크기를 알려 주지 않는다.
+            window: None,
         })));
         if let Some(next) = self.deferred.take() {
             self.begin(next);

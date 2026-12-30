@@ -11,10 +11,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use axum::body::{Body, Bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as UrlPath, RawQuery, Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -30,10 +30,13 @@ use tokio::sync::{Semaphore, oneshot, watch};
 
 use crate::access::{self, Refusal};
 use crate::adapter::{Done, Event};
+use crate::attachments::MAX_BYTES as MAX_UPLOAD;
 use crate::models::{Models, Sources};
 use crate::sessions::{Engine, Error, Manager, Notice, Update};
 use crate::usage::Usage;
 
+/// 앱과 서버가 맞춰 보는 API 계약 버전(A.B). 패키지 버전과 따로 바뀐다. `API.md`에 적힌 것과 같아야 한다.
+pub const API_VERSION: &str = "0.1";
 pub const MAX_BODY: usize = 256 * 1024;
 pub const MAX_STREAMS: usize = 8;
 pub const MAX_DOWNLOADS: usize = 4;
@@ -138,10 +141,13 @@ pub fn router(config: Config) -> Router {
         .route("/v1/health", get(health))
         .route("/apk", get(apk))
         .route("/v1/conversations", get(list).post(create))
-        .route("/v1/conversations/{id}", get(history).delete(remove))
+        .route("/v1/conversations/{id}", get(history).patch(rename).delete(remove))
         .route("/v1/conversations/{id}/messages", post(send))
         .route("/v1/conversations/{id}/interrupt", post(interrupt))
         .route("/v1/conversations/{id}/engine", post(switch))
+        .route("/v1/conversations/{id}/compact", post(compact))
+        .route("/v1/attachments", post(upload))
+        .route("/v1/attachments/{id}", get(download))
         .route("/v1/events", get(events))
         .route("/v1/models", get(models))
         .route("/v1/usage", get(usage))
@@ -160,11 +166,17 @@ async fn guard(State(app): Shared, request: Request, next: Next) -> Response {
     if !peer.is_some_and(access::allowed_address) {
         return problem(StatusCode::FORBIDDEN, "forbidden", "이 주소에서 온 요청은 받지 않습니다.");
     }
-    match access::browser_refusal(request.headers(), app.bind) {
+    let binary = request.method() == Method::POST && request.uri().path() == "/v1/attachments";
+    match access::browser_refusal(request.headers(), app.bind, binary) {
         None => next.run(request).await,
         Some(Refusal::Media) => {
             problem(StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media", "본문은 application/json이어야 합니다.")
         }
+        Some(Refusal::Octet) => problem(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_media",
+            "파일 본문은 application/octet-stream이어야 합니다.",
+        ),
         Some(Refusal::Origin | Refusal::FetchSite) => {
             problem(StatusCode::FORBIDDEN, "forbidden", "브라우저에서 온 요청은 받지 않습니다.")
         }
@@ -199,6 +211,9 @@ impl From<Error> for Failed {
             Error::Full => (StatusCode::TOO_MANY_REQUESTS, "full"),
             Error::Storage => (StatusCode::INTERNAL_SERVER_ERROR, "storage"),
             Error::Closed => (StatusCode::SERVICE_UNAVAILABLE, "closed"),
+            Error::Unsupported => (StatusCode::BAD_REQUEST, "unsupported"),
+            Error::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
+            Error::TooMany | Error::MissingFile => (StatusCode::BAD_REQUEST, "invalid"),
         };
         Failed(problem(status, code, &e.to_string()))
     }
@@ -237,11 +252,22 @@ struct Settings {
 
 #[derive(Deserialize)]
 struct Message {
+    #[serde(default)]
     text: String,
+    /// `POST /v1/attachments`가 준 번호들.
+    #[serde(default)]
+    attachments: Vec<String>,
+}
+
+/// 제목과 보관 여부. 없는 것은 그대로 둔다.
+#[derive(Deserialize)]
+struct Patch {
+    title: Option<String>,
+    archived: Option<bool>,
 }
 
 async fn health() -> Json<Value> {
-    Json(json!({"ok": true, "version": env!("CARGO_PKG_VERSION")}))
+    Json(json!({"ok": true, "version": env!("CARGO_PKG_VERSION"), "api": API_VERSION}))
 }
 
 async fn models(State(app): Shared) -> Json<Value> {
@@ -273,8 +299,80 @@ async fn history(State(app): Shared, UrlPath(raw): UrlPath<String>, RawQuery(que
 
 async fn send(State(app): Shared, UrlPath(raw): UrlPath<String>, message: Result<Bytes, BytesRejection>) -> Answer {
     let m: Message = body(message)?;
-    app.manager.send(id(&raw)?, m.text).await?;
+    app.manager.send_with_files(id(&raw)?, m.text, m.attachments).await?;
     Ok(ok())
+}
+
+async fn rename(State(app): Shared, UrlPath(raw): UrlPath<String>, patch: Result<Bytes, BytesRejection>) -> Answer {
+    let p: Patch = body(patch)?;
+    if p.title.is_none() && p.archived.is_none() {
+        return Err(Error::Invalid.into());
+    }
+    Ok(Json(json!(app.manager.update(id(&raw)?, p.title, p.archived).await?)))
+}
+
+async fn compact(State(app): Shared, UrlPath(raw): UrlPath<String>) -> Answer {
+    app.manager.compact(id(&raw)?).await?;
+    Ok(ok())
+}
+
+/// 본문이 파일 그대로다(`application/octet-stream`). 이름은 쿼리 `name`으로 받는다.
+async fn upload(State(app): Shared, RawQuery(query): RawQuery, request: Request) -> Answer {
+    let name = query_value(query.as_deref(), "name").unwrap_or_else(|| "file".into());
+    // 파일 크기 한도는 여기서 건다. 밖의 본문 한도(256KiB)는 이 주소에 적용하지 않는다.
+    let data = to_bytes(request.into_body(), MAX_UPLOAD).await.map_err(|_| Failed::from(Error::TooLarge))?;
+    Ok(Json(json!(app.manager.upload(&name, Vec::from(data)).await?)))
+}
+
+/// 올린 파일을 내려받는다. 이름은 헤더에 UTF-8로 적는다.
+async fn download(State(app): Shared, UrlPath(raw): UrlPath<String>) -> Response {
+    match app.manager.attachment(raw).await {
+        Ok((file, bytes)) => {
+            let disposition = format!("attachment; filename*=UTF-8''{}", percent_encode(&file.name));
+            let mut response = bytes.into_response();
+            let headers = response.headers_mut();
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
+            if let Ok(value) = HeaderValue::from_str(&disposition) {
+                headers.insert(header::CONTENT_DISPOSITION, value);
+            }
+            no_store(response)
+        }
+        Err(Error::MissingFile) => problem(StatusCode::NOT_FOUND, "not_found", "파일이 없습니다."),
+        Err(e) => Failed::from(e).into_response(),
+    }
+}
+
+/// 쿼리의 값 하나. `%XX`만 풀고 `+`는 그대로 둔다. 잘못된 `%`는 그대로 둔다.
+fn query_value(query: Option<&str>, name: &str) -> Option<String> {
+    let value = query?.split('&').find_map(|p| p.strip_prefix(name)?.strip_prefix('='))?;
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok());
+        match (bytes[i], hex.and_then(|h| u8::from_str_radix(h, 16).ok())) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                i += 3;
+            }
+            _ => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    let decoded = String::from_utf8_lossy(&out).into_owned();
+    (!decoded.is_empty()).then_some(decoded)
+}
+
+/// `filename*=UTF-8''` 값. 영숫자와 `-._~`만 그대로 둔다.
+fn percent_encode(name: &str) -> String {
+    name.bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 async fn interrupt(State(app): Shared, UrlPath(raw): UrlPath<String>) -> Answer {
@@ -295,14 +393,14 @@ async fn remove(State(app): Shared, UrlPath(raw): UrlPath<String>) -> Answer {
 fn done_json(d: &Done) -> Value {
     json!({
         "ok": d.ok, "text": d.text, "stopped": d.stopped, "error": d.error.map(|f| f.message()),
-        "model": d.model, "effort": d.effort, "thinking": d.thinking, "context": d.context,
+        "model": d.model, "effort": d.effort, "thinking": d.thinking, "context": d.context, "window": d.window,
     })
 }
 
 /// 밖에 내지 않는 알림(CLI의 대화 번호)은 None.
 fn notice_json(notice: &Notice) -> Option<Value> {
     let (kind, extra) = match &notice.update {
-        Update::Event(Event::Session(_)) => return None,
+        Update::Event(Event::Session(_) | Event::Compacted | Event::Agent(_)) => return None,
         Update::Event(Event::TurnStarted) => ("turn_started", None),
         Update::Event(Event::Text(t)) => ("text", Some(("text", json!(t)))),
         Update::Event(Event::Status(t)) => ("status", Some(("text", json!(t)))),

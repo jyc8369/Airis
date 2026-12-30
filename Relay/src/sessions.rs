@@ -21,13 +21,18 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::adapter::{Command, Config, Done, Event, Failure, Handle, MAX_TEXT};
+use crate::adapter::{AgentUpdate, Command, Config, Done, Event, Failure, Handle, MAX_TEXT};
+use crate::attachments::{self, Attached, MAX_BYTES, MAX_FILES, Store, Stored};
 
 /// 대화 하나에 남기는 기록의 수와 본문 바이트 한도. 가장 새 것 하나는 늘 남긴다.
 pub const MAX_ENTRIES: usize = 200;
 pub const MAX_HISTORY_BYTES: usize = 1024 * 1024;
 /// 대화 하나에서 아직 작업이 시작되지 않은 말의 한도.
 pub const MAX_QUEUE: usize = 20;
+/// 대화 하나가 기억하는 하위 에이전트의 수. 넘으면 가장 오래된 것부터 버린다.
+const MAX_AGENTS: usize = 50;
+/// 압축이 끝났을 때 답이 없으면 남기는 글.
+const COMPACTED: &str = "대화를 압축했습니다.";
 /// 방금 말이 오간 어댑터는 이만큼 지나야 자리를 내준다. `Done` 바로 뒤에 스스로 다음 작업을
 /// 시작하는 것을 닫지 않기 위해서다.
 const EVICT_GRACE: Duration = Duration::from_millis(500);
@@ -73,12 +78,16 @@ pub struct Options {
     pub start_timeout: Duration,
     /// 닫으라고 한 어댑터를 포기하기까지의 시간.
     pub close_grace: Duration,
+    /// 첨부 파일을 두는 곳. 기본은 `dir/attachments`.
+    pub attachments: PathBuf,
 }
 
 impl Options {
     pub fn new(dir: impl Into<PathBuf>, cwd: impl Into<PathBuf>) -> Self {
+        let dir = dir.into();
         Options {
-            dir: dir.into(),
+            attachments: dir.join("attachments"),
+            dir,
             cwd: cwd.into(),
             claude_bin: "claude".into(),
             codex_bin: "codex".into(),
@@ -123,6 +132,51 @@ pub struct Info {
     pub state: State,
     /// 마지막으로 바뀐 때 (유닉스 밀리초).
     pub updated: u64,
+    pub archived: bool,
+    /// 컨텍스트 창 사용. CLI가 한 번도 알려 주지 않았으면 None.
+    pub context: Option<Context>,
+    /// 이 대화의 하위 에이전트. 작업이 끝나면 비운다.
+    pub agents: Vec<AgentInfo>,
+}
+
+/// 컨텍스트 창 사용. `used`는 마지막 모델 호출의 입력 토큰이다. `window`는 CLI가 알려 준 창 크기다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Context {
+    pub used: u64,
+    pub window: Option<u64>,
+    pub model: Option<String>,
+    pub compactions: u64,
+    /// 마지막으로 갱신한 때 (유닉스 밀리초).
+    pub updated: u64,
+}
+
+/// 저장되는 컨텍스트 값. 압축 횟수는 대화가 따로 센다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Usage {
+    pub used: u64,
+    pub window: Option<u64>,
+    pub model: Option<String>,
+    pub updated: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentState {
+    Running,
+    Done,
+    Failed,
+}
+
+/// 하위 에이전트 하나. 시간은 유닉스 밀리초다.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AgentInfo {
+    pub id: String,
+    pub title: String,
+    pub state: AgentState,
+    pub started: u64,
+    pub ended: Option<u64>,
+    /// 지금 하는 일의 짧은 설명.
+    pub status: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,6 +197,9 @@ pub struct Entry {
     pub stopped: bool,
     pub error: Option<String>,
     pub time: u64,
+    /// 이 기록과 함께 보낸 첨부 파일.
+    #[serde(default)]
+    pub attachments: Vec<Attached>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -186,6 +243,14 @@ pub enum Error {
     Full,
     Storage,
     Closed,
+    /// 이 엔진은 그 일을 지원하지 않는다(압축).
+    Unsupported,
+    /// 파일 하나가 너무 크다.
+    TooLarge,
+    /// 파일이 너무 많다.
+    TooMany,
+    /// 보낸 첨부 번호의 파일이 없다.
+    MissingFile,
 }
 
 impl std::fmt::Display for Error {
@@ -197,6 +262,10 @@ impl std::fmt::Display for Error {
             Error::Full => "밀린 말이 너무 많습니다.",
             Error::Storage => "저장하지 못했습니다.",
             Error::Closed => "대화 관리자가 꺼졌습니다.",
+            Error::Unsupported => "이 엔진은 압축을 지원하지 않습니다.",
+            Error::TooLarge => "파일 하나는 20MB까지만 보낼 수 있습니다.",
+            Error::TooMany => "파일은 한 번에 10개까지 붙일 수 있습니다.",
+            Error::MissingFile => "첨부 파일을 찾을 수 없습니다. 다시 올려 주세요.",
         })
     }
 }
@@ -208,7 +277,9 @@ type Reply<T> = oneshot::Sender<T>;
 enum Request {
     Create(Engine, Option<String>, Option<String>, Option<String>, Reply<Result<Info, Error>>),
     List(Reply<Vec<Info>>),
-    Send(Id, String, Reply<Result<(), Error>>),
+    Send(Id, String, Vec<Stored>, Reply<Result<(), Error>>),
+    Update(Id, Option<String>, Option<bool>, Reply<Result<Info, Error>>),
+    Compact(Id, Reply<Result<(), Error>>),
     Interrupt(Id, Reply<Result<(), Error>>),
     Delete(Id, Reply<Result<(), Error>>),
     Switch(Id, Engine, Option<String>, Option<String>, Reply<Result<Info, Error>>),
@@ -222,6 +293,7 @@ enum Request {
 pub struct Manager {
     requests: mpsc::UnboundedSender<Request>,
     notices: broadcast::WeakSender<Notice>,
+    store: Store,
 }
 
 impl Manager {
@@ -229,6 +301,7 @@ impl Manager {
     pub fn open(options: Options, starter: Starter) -> io::Result<Manager> {
         fs::DirBuilder::new().recursive(true).mode(0o700).create(&options.dir)?;
         let conversations = load(&options.dir)?;
+        let store = Store::open(options.attachments.clone())?;
         let (requests, request_rx) = mpsc::unbounded_channel();
         let (internal, internal_rx) = mpsc::unbounded_channel();
         let (notices, _) = broadcast::channel(1024);
@@ -246,7 +319,7 @@ impl Manager {
             ticket: 0,
         };
         tokio::spawn(core.run(request_rx, internal_rx));
-        Ok(Manager { requests, notices: weak })
+        Ok(Manager { requests, notices: weak, store })
     }
 
     async fn ask<T>(&self, make: impl FnOnce(Reply<T>) -> Request) -> Result<T, Error> {
@@ -272,8 +345,64 @@ impl Manager {
 
     /// 받아 두면 돌아온다. 결과는 알림으로 온다.
     pub async fn send(&self, id: Id, text: impl Into<String>) -> Result<(), Error> {
+        self.send_with_files(id, text, Vec::new()).await
+    }
+
+    /// `send`와 같다. `attachments`는 `upload`가 준 번호다.
+    pub async fn send_with_files(&self, id: Id, text: impl Into<String>, attachments: Vec<String>) -> Result<(), Error> {
         let text = text.into();
-        self.ask(|r| Request::Send(id, text, r)).await?
+        if attachments.len() > MAX_FILES {
+            return Err(Error::TooMany);
+        }
+        let files = self.resolve(attachments).await?;
+        self.ask(|r| Request::Send(id, text, files, r)).await?
+    }
+
+    /// 파일을 저장하고 번호를 준다. 빈 파일과 너무 큰 파일은 받지 않는다.
+    pub async fn upload(&self, name: &str, data: Vec<u8>) -> Result<Attached, Error> {
+        if data.is_empty() {
+            return Err(Error::Invalid);
+        }
+        if data.len() > MAX_BYTES {
+            return Err(Error::TooLarge);
+        }
+        let (store, name) = (self.store.clone(), name.to_string());
+        tokio::task::spawn_blocking(move || store.put(&name, &data))
+            .await
+            .map_err(|_| Error::Storage)?
+            .map_err(|_| Error::Storage)
+    }
+
+    /// 올린 파일의 이름과 내용. 없으면 `NotFound`가 아니라 `MissingFile`이다.
+    pub async fn attachment(&self, id: String) -> Result<(Attached, Vec<u8>), Error> {
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || store.read(&id))
+            .await
+            .map_err(|_| Error::Storage)?
+            .map_err(|_| Error::Storage)?
+            .ok_or(Error::MissingFile)
+    }
+
+    async fn resolve(&self, ids: Vec<String>) -> Result<Vec<Stored>, Error> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            ids.iter().map(|id| store.get(id).ok_or(Error::MissingFile)).collect()
+        })
+        .await
+        .map_err(|_| Error::Storage)?
+    }
+
+    /// 제목과 보관 여부를 바꾼다. 없는 것은 그대로 둔다.
+    pub async fn update(&self, id: Id, title: Option<String>, archived: Option<bool>) -> Result<Info, Error> {
+        self.ask(|r| Request::Update(id, title, archived, r)).await?
+    }
+
+    /// 대화를 줄이라고 한다. 작업 중이면 `Busy`, 엔진이 지원하지 않으면 `Unsupported`.
+    pub async fn compact(&self, id: Id) -> Result<(), Error> {
+        self.ask(|r| Request::Compact(id, r)).await?
     }
 
     /// 지금 작업을 멈추고 밀린 말을 버린다.
@@ -335,6 +464,20 @@ struct Saved {
     busy: bool,
     interrupted: bool,
     history: VecDeque<Entry>,
+    #[serde(default)]
+    archived: bool,
+    #[serde(default)]
+    usage: Option<Usage>,
+    #[serde(default)]
+    compactions: u64,
+}
+
+/// 어댑터에 넘길 일. 말이거나 대화 줄이기다.
+#[derive(Debug, Clone, PartialEq)]
+enum Job {
+    /// 사용자의 말. 첨부 경로가 붙은 CLI용 글이다.
+    Say(String),
+    Compact,
 }
 
 /// 어댑터에 넘긴 말이 어디까지 갔는가.
@@ -342,7 +485,7 @@ enum Turn {
     None,
     /// 보냈고 `TurnStarted`를 기다린다. 어댑터가 죽으면 `pending`을 다시 보낸다.
     /// `more`: 앞 작업에 끼워 넣은 말이 남아 있을 수 있다.
-    Sent { pending: Vec<String>, more: bool },
+    Sent { pending: Vec<Job>, more: bool },
     /// `more`: 끼워 넣은 말이 다음 작업이 될 수 있다.
     Running { more: bool },
     Settling(Instant),
@@ -350,11 +493,15 @@ enum Turn {
 
 struct Conversation {
     saved: Saved,
-    /// 아직 어댑터에 넘기지 않은 말.
-    queue: VecDeque<String>,
+    /// 아직 어댑터에 넘기지 않은 일.
+    queue: VecDeque<Job>,
     /// 자리를 기다린 순서.
     ticket: u64,
     turn: Turn,
+    /// 지금 작업이 대화 줄이기(압축)인가.
+    compacting: bool,
+    /// 지금 하는 하위 에이전트. 작업이 끝나면 비운다.
+    agents: Vec<AgentInfo>,
     /// 멈춤을 보냈고 `Done`을 기다리는 기한.
     stopping: Option<Instant>,
     live: Option<u64>,
@@ -372,6 +519,8 @@ impl Conversation {
             queue: VecDeque::new(),
             ticket: 0,
             turn: Turn::None,
+            compacting: false,
+            agents: Vec::new(),
             stopping: None,
             live: None,
             retried: false,
@@ -402,6 +551,42 @@ impl Conversation {
             effort: s.effort.clone(),
             state: self.state(),
             updated: s.updated,
+            archived: s.archived,
+            context: s.usage.as_ref().map(|u| Context {
+                used: u.used,
+                window: u.window,
+                model: u.model.clone(),
+                compactions: s.compactions,
+                updated: u.updated,
+            }),
+            agents: self.agents.clone(),
+        }
+    }
+
+    /// 하위 에이전트 하나의 변화를 적는다. 목록이 너무 길면 가장 오래된 것부터 버린다.
+    fn apply_agent(&mut self, update: AgentUpdate) {
+        match update {
+            AgentUpdate::Started { id, title } => {
+                if self.agents.iter().any(|a| a.id == id) {
+                    return;
+                }
+                if self.agents.len() >= MAX_AGENTS {
+                    self.agents.remove(0);
+                }
+                let started = now_ms();
+                self.agents.push(AgentInfo { id, title, state: AgentState::Running, started, ended: None, status: None });
+            }
+            AgentUpdate::Status { id, text } => {
+                if let Some(a) = self.agents.iter_mut().find(|a| a.id == id && a.state == AgentState::Running) {
+                    a.status = Some(text);
+                }
+            }
+            AgentUpdate::Ended { id, ok } => {
+                if let Some(a) = self.agents.iter_mut().find(|a| a.id == id && a.state == AgentState::Running) {
+                    a.state = if ok { AgentState::Done } else { AgentState::Failed };
+                    a.ended = Some(now_ms());
+                }
+            }
         }
     }
 
@@ -413,7 +598,13 @@ impl Conversation {
             }
     }
 
-    fn add_entry(&mut self, role: Role, text: String, ok: bool, stopped: bool, error: Option<String>) -> Entry {
+    fn add_entry(
+        &mut self,
+        role: Role,
+        text: String,
+        (ok, stopped, error): (bool, bool, Option<String>),
+        attachments: Vec<Attached>,
+    ) -> Entry {
         let s = &mut self.saved;
         let entry = Entry {
             seq: s.next_seq,
@@ -424,6 +615,7 @@ impl Conversation {
             stopped,
             error,
             time: now_ms(),
+            attachments,
         };
         s.next_seq += 1;
         s.updated = entry.time;
@@ -559,8 +751,14 @@ impl Core {
                 all.sort_by_key(|i| std::cmp::Reverse((i.updated, i.id)));
                 let _ = reply.send(all);
             }
-            Request::Send(id, text, reply) => {
-                let _ = reply.send(self.send(id, text));
+            Request::Send(id, text, files, reply) => {
+                let _ = reply.send(self.send(id, text, files));
+            }
+            Request::Update(id, title, archived, reply) => {
+                let _ = reply.send(self.update(id, title, archived));
+            }
+            Request::Compact(id, reply) => {
+                let _ = reply.send(self.compact(id));
             }
             Request::Interrupt(id, reply) => {
                 let _ = reply.send(self.interrupt(id));
@@ -608,6 +806,9 @@ impl Core {
             busy: false,
             interrupted: false,
             history: VecDeque::new(),
+            archived: false,
+            usage: None,
+            compactions: 0,
         });
         save(&self.options.dir, &c.saved).map_err(|_| Error::Storage)?;
         self.last_id = id;
@@ -617,8 +818,9 @@ impl Core {
         Ok(info)
     }
 
-    fn send(&mut self, id: Id, text: String) -> Result<(), Error> {
-        if text.trim().is_empty() || text.chars().count() > MAX_TEXT {
+    fn send(&mut self, id: Id, text: String, files: Vec<Stored>) -> Result<(), Error> {
+        let blank = text.trim().is_empty();
+        if (blank && files.is_empty()) || text.chars().count() > MAX_TEXT {
             return Err(Error::Invalid);
         }
         let c = self.conversations.get_mut(&id).ok_or(Error::NotFound)?;
@@ -629,10 +831,12 @@ impl Core {
         let before = (s.history.clone(), s.next_seq, s.busy, s.interrupted, s.title.clone(), s.updated);
         let untitled = s.title.is_empty();
         if untitled {
-            s.title = text.trim().lines().next().unwrap_or_default().chars().take(40).collect();
+            let first = if blank { files[0].file.name.as_str() } else { text.trim() };
+            s.title = first.lines().next().unwrap_or_default().chars().take(40).collect();
         }
         (s.busy, s.interrupted) = (true, false);
-        let entry = c.add_entry(Role::User, text.clone(), true, false, None);
+        let attached: Vec<Attached> = files.iter().map(|f| f.file.clone()).collect();
+        let entry = c.add_entry(Role::User, text.clone(), (true, false, None), attached);
         let s = &mut c.saved;
         if save(&self.options.dir, s).is_err() {
             (s.history, s.next_seq, s.busy, s.interrupted, s.title, s.updated) = before;
@@ -642,12 +846,69 @@ impl Core {
             self.ticket += 1;
             c.ticket = self.ticket;
         }
-        c.queue.push_back(text);
+        // CLI에는 첨부 파일의 경로를 붙여 보낸다. 기록에는 사용자가 쓴 글만 남긴다.
+        let mut cli = text;
+        if !files.is_empty() {
+            if !cli.trim().is_empty() {
+                cli.push_str("\n\n");
+            }
+            cli.push_str(&attachments::note(&files));
+        }
+        c.queue.push_back(Job::Say(cli));
         let info = c.info();
         self.notify(id, Update::Message(entry));
         if untitled {
             self.notify(id, Update::Changed(info));
         }
+        Ok(())
+    }
+
+    /// 제목이나 보관 여부를 바꾼다. 바뀐 것이 있을 때만 저장하고 알린다.
+    fn update(&mut self, id: Id, title: Option<String>, archived: Option<bool>) -> Result<Info, Error> {
+        let title = match title {
+            Some(title) => {
+                let trimmed: String = title.trim().chars().take(200).collect();
+                if trimmed.is_empty() {
+                    return Err(Error::Invalid);
+                }
+                Some(trimmed)
+            }
+            None => None,
+        };
+        let c = self.conversations.get_mut(&id).ok_or(Error::NotFound)?;
+        let before = (c.saved.title.clone(), c.saved.archived);
+        if let Some(title) = title {
+            c.saved.title = title;
+        }
+        if let Some(archived) = archived {
+            c.saved.archived = archived;
+        }
+        let changed = (&c.saved.title, c.saved.archived) != (&before.0, before.1);
+        if changed {
+            c.saved.updated = now_ms();
+        }
+        let info = c.info();
+        if changed {
+            self.persist(id);
+            self.notify(id, Update::Changed(info.clone()));
+        }
+        Ok(info)
+    }
+
+    /// 대화를 줄이라고 한다. 쉬고 있을 때만 받고, 자리가 나면 어댑터가 `/compact`를 보낸다.
+    fn compact(&mut self, id: Id) -> Result<(), Error> {
+        let c = self.conversations.get_mut(&id).ok_or(Error::NotFound)?;
+        if c.saved.engine != Engine::Claude {
+            return Err(Error::Unsupported);
+        }
+        if !matches!(c.turn, Turn::None) || !c.queue.is_empty() {
+            return Err(Error::Busy);
+        }
+        self.ticket += 1;
+        c.ticket = self.ticket;
+        c.queue.push_back(Job::Compact);
+        self.persist(id);
+        self.changed(id);
         Ok(())
     }
 
@@ -717,10 +978,11 @@ impl Core {
         if (s.engine, &s.model, &s.effort) == (engine, &model, &effort) {
             return Ok(c.info());
         }
-        let before = (s.engine, s.model.clone(), s.effort.clone(), s.updated);
-        (s.engine, s.model, s.effort, s.updated) = (engine, model, effort, now_ms());
+        let before = (s.engine, s.model.clone(), s.effort.clone(), s.updated, s.usage.take(), s.compactions);
+        // 컨텍스트와 압축 횟수는 엔진의 대화에 딸리므로 엔진을 바꾸면 처음부터 센다.
+        (s.engine, s.model, s.effort, s.updated, s.compactions) = (engine, model, effort, now_ms(), 0);
         if save(&self.options.dir, s).is_err() {
-            (s.engine, s.model, s.effort, s.updated) = before;
+            (s.engine, s.model, s.effort, s.updated, s.usage, s.compactions) = before;
             return Err(Error::Storage);
         }
         if let Some(slot) = c.live.and_then(|e| self.slots.get_mut(&e)) {
@@ -822,6 +1084,17 @@ impl Core {
                 c.status = Some(status.clone());
                 self.notify(id, Update::Event(Event::Status(status)));
             }
+            Event::Compacted => {
+                c.saved.compactions += 1;
+                let info = c.info();
+                self.persist(id);
+                self.notify(id, Update::Changed(info));
+            }
+            Event::Agent(update) => {
+                c.apply_agent(update);
+                let info = c.info();
+                self.notify(id, Update::Changed(info));
+            }
             Event::Done(done) => {
                 let no_session = done.error == Some(Failure::NoSession);
                 c.turn = match c.turn {
@@ -885,18 +1158,24 @@ impl Core {
         if done.text.is_empty() && !done.ok {
             done.text = partial;
         }
+        if std::mem::take(&mut c.compacting) && done.ok && done.text.is_empty() {
+            done.text = COMPACTED.into();
+        }
+        if let Some(used) = done.context {
+            let model = done.model.clone().or_else(|| c.saved.model.clone());
+            c.saved.usage = Some(Usage { used, window: done.window, model, updated: now_ms() });
+        }
         c.status = None;
         c.retried = false;
-        let entry = c.add_entry(
-            Role::Assistant,
-            done.text.clone(),
-            done.ok,
-            done.stopped,
-            done.error.map(|f| f.message().to_string()),
-        );
+        // 하위 에이전트는 CLI의 한 작업 안에서만 산다. 작업이 끝나면 모두 끝난 것이다.
+        c.agents.clear();
+        let error = done.error.map(|f| f.message().to_string());
+        let entry = c.add_entry(Role::Assistant, done.text.clone(), (done.ok, done.stopped, error), Vec::new());
+        let info = c.info();
         self.persist(id);
         self.notify(id, Update::Message(entry));
         self.notify(id, Update::Event(Event::Done(Box::new(done))));
+        self.notify(id, Update::Changed(info));
     }
 
     fn persist(&mut self, id: Id) {
@@ -996,21 +1275,30 @@ impl Core {
         let (Some(c), Some(slot)) = (self.conversations.get_mut(&id), self.slots.get_mut(&epoch)) else {
             return;
         };
-        while let Some(text) = c.queue.front() {
+        while let Some(job) = c.queue.front() {
             let Some(commands) = &slot.commands else {
                 return;
             };
-            if commands.send(Command::Send(text.clone())).is_err() {
-                // 죽는 중이다. 말은 남겨 두고 `Gone`을 기다린다.
+            let command = match job {
+                Job::Say(text) => Command::Send(text.clone()),
+                Job::Compact => Command::Compact,
+            };
+            if commands.send(command).is_err() {
+                // 죽는 중이다. 일은 남겨 두고 `Gone`을 기다린다.
                 slot.close(self.options.close_grace);
                 return;
             }
-            let text = c.queue.pop_front().unwrap_or_default();
+            let Some(job) = c.queue.pop_front() else {
+                break;
+            };
             slot.used = Instant::now();
+            if job == Job::Compact {
+                c.compacting = true;
+            }
             match &mut c.turn {
-                Turn::None => c.turn = Turn::Sent { pending: vec![text], more: false },
-                Turn::Settling(_) => c.turn = Turn::Sent { pending: vec![text], more: true },
-                Turn::Sent { pending, .. } => pending.push(text),
+                Turn::None => c.turn = Turn::Sent { pending: vec![job], more: false },
+                Turn::Settling(_) => c.turn = Turn::Sent { pending: vec![job], more: true },
+                Turn::Sent { pending, .. } => pending.push(job),
                 Turn::Running { more } => *more = true,
             }
         }
