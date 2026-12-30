@@ -1,6 +1,19 @@
 package kr.airis.app.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.text.font.FontWeight
+import kr.airis.core.AgentRow
+import kr.airis.core.AgentTree
+import kr.airis.core.agentColumn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -9,6 +22,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -226,40 +240,219 @@ fun AgentsLine(agents: List<Agent>, onClick: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** Colors of the agent tree: orange while running, green when done. Failed uses ErrorRed. */
+private val RunOrange = Color(0xFFEB8A5E)
+private val DoneGreen = Color(0xFF4CAF7D)
+
+/** Horizontal step between two indent columns, in dp. */
+private const val TREE_STEP_DP = 28f
+
+private fun agentColor(state: AgentState): Color = when (state) {
+    AgentState.RUNNING -> RunOrange
+    AgentState.DONE -> DoneGreen
+    AgentState.FAILED -> ErrorRed
+}
+
+private fun agentStateLabel(state: AgentState): String = when (state) {
+    AgentState.RUNNING -> "작업 중"
+    AgentState.DONE -> "완료"
+    AgentState.FAILED -> "실패"
+}
+
+/**
+ * The sub-agents of the open conversation as a tree under the main conversation.
+ * Full screen (not a sheet) so that screenshot tests can capture it. Tapping a card opens its detail at the bottom.
+ */
 @Composable
-fun AgentsSheet(agents: List<Agent>, onDismiss: () -> Unit) {
+fun AgentsScreen(agents: List<Agent>, rootName: String, rootSubtitle: String, onClose: () -> Unit) {
+    val tree = remember(agents) { AgentTree.build(agents) }
     val now = rememberNow()
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Surface1,
+    var picked by remember { mutableStateOf<String?>(null) }
+    val pickedRow = picked?.let { id -> tree.rows.firstOrNull { it.id == id } }
+
+    Column(
+        Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
-        LazyColumn(
-            Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            item { Text("하위 에이전트", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(bottom = 6.dp)) }
-            items(agents, key = { it.id }) { agent ->
-                Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Surface2).padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(agent.title.ifBlank { "이름 없는 작업" }, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        val (label, tint) = when (agent.state) {
-                            AgentState.RUNNING -> "작업 중" to Warn
-                            AgentState.DONE -> "완료" to Dim
-                            AgentState.FAILED -> "실패" to ErrorRed
-                        }
-                        Text(label, color = tint, style = MaterialTheme.typography.labelMedium)
-                    }
-                    val detail = listOfNotNull(
-                        durationText(agentElapsedSeconds(agent, now)),
-                        agent.status?.takeIf { it.isNotBlank() },
-                    ).joinToString("  ")
-                    Text(detail, color = Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
-                }
+        Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClickLabel = "뒤로 가기", onClick = onClose), contentAlignment = Alignment.Center) {
+                Icon(Icons.Back, "뒤로 가기", tint = Ink, modifier = Modifier.size(22.dp))
+            }
+            Text("하위 에이전트", Modifier.weight(1f).padding(start = 4.dp), color = Ink, style = MaterialTheme.typography.titleLarge)
+            Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClickLabel = "닫기", onClick = onClose), contentAlignment = Alignment.Center) {
+                Icon(Icons.Close, "닫기", tint = Ink, modifier = Modifier.size(22.dp))
             }
         }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
+
+        Row(
+            Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SummaryChip("모두 ${tree.total}개", null)
+            SummaryChip("작업 중 ${tree.running}", RunOrange)
+            SummaryChip("완료 ${tree.done}", DoneGreen)
+            if (tree.failed > 0) SummaryChip("실패 ${tree.failed}", ErrorRed)
+        }
+
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            Column(
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
+            ) {
+                RootCard(rootName, rootSubtitle, running = tree.running > 0)
+                if (tree.rows.isEmpty()) {
+                    Text("하위 에이전트가 없습니다.", Modifier.padding(top = 12.dp), color = Dim, style = MaterialTheme.typography.bodyMedium)
+                }
+                tree.rows.forEach { row ->
+                    TreeRow(row, now) { picked = row.id }
+                }
+            }
+            if (pickedRow != null) {
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)).clickable(onClick = { picked = null }))
+                AgentDetailPanel(pickedRow, tree, rootName, now, Modifier.align(Alignment.BottomCenter))
+            }
+        }
+    }
+}
+
+@Composable
+private fun SummaryChip(text: String, dot: Color?) {
+    Row(
+        Modifier.clip(CircleShape).background(Surface1).padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (dot != null) {
+            Box(Modifier.size(7.dp).clip(CircleShape).background(dot))
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(text, color = Dim, style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+/** The main conversation at the top of the tree. */
+@Composable
+private fun RootCard(name: String, subtitle: String, running: Boolean) {
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        Modifier.fillMaxWidth().clip(shape).background(Surface1)
+            .border(1.dp, if (running) RunOrange.copy(alpha = 0.8f) else Line, shape)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(9.dp).clip(CircleShape).background(Ink))
+            Spacer(Modifier.width(10.dp))
+            Text(name, Modifier.weight(1f), color = Ink, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (subtitle.isNotBlank()) {
+            Text(subtitle, Modifier.padding(top = 6.dp), color = Dim, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** One card with the elbow that joins it to its parent, and the lines of ancestors that still have siblings below. */
+@Composable
+private fun TreeRow(row: AgentRow, now: Long, onClick: () -> Unit) {
+    val running = row.agent.state == AgentState.RUNNING
+    Box(
+        Modifier.fillMaxWidth().drawBehind {
+            val step = TREE_STEP_DP.dp.toPx()
+            val midY = size.height / 2
+            val line = 1.5.dp.toPx()
+            for (guide in row.guides) {
+                val x = agentTrunk(guide.owner, step)
+                drawLine(if (guide.running) RunOrange else Line, Offset(x, 0f), Offset(x, size.height), strokeWidth = line)
+            }
+            val x = agentTrunk(row.level - 1, step)
+            val left = row.column * step
+            val path = Path().apply {
+                moveTo(x, 0f)
+                lineTo(x, midY)
+                lineTo(left, midY)
+                if (!row.isLast) {
+                    moveTo(x, midY)
+                    lineTo(x, size.height)
+                }
+            }
+            drawPath(path, if (running) RunOrange else Line, style = Stroke(line))
+        }.padding(start = (row.column * TREE_STEP_DP).dp, top = 6.dp, bottom = 6.dp),
+    ) {
+        AgentCard(row.agent, now, onClick)
+    }
+}
+
+/**
+ * The x position (px) of the trunk that a node at [level] draws for its children.
+ * The main conversation (level 0) and each level sit in the gap left of their cards, so lines never run under a card.
+ */
+private fun agentTrunk(level: Int, step: Float): Float =
+    if (level <= 0) step / 2 else agentColumn(level) * step - step / 2
+
+@Composable
+private fun AgentCard(agent: Agent, now: Long, onClick: () -> Unit) {
+    val running = agent.state == AgentState.RUNNING
+    val shape = RoundedCornerShape(14.dp)
+    val status = agent.status?.takeIf { it.isNotBlank() } ?: agentStateLabel(agent.state)
+    Column(
+        Modifier.fillMaxWidth().clip(shape).background(Surface1)
+            .border(1.dp, if (running) RunOrange.copy(alpha = 0.8f) else Line, shape)
+            .clickable(onClickLabel = "세부 보기", onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(9.dp).clip(CircleShape).background(agentColor(agent.state)))
+            Spacer(Modifier.width(10.dp))
+            Text(
+                agent.title.ifBlank { "이름 없음" }, Modifier.weight(1f),
+                color = Ink, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            "$status · ${durationText(agentElapsedSeconds(agent, now))}",
+            Modifier.padding(top = 6.dp), color = Dim, style = MaterialTheme.typography.bodySmall,
+            maxLines = 2, overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** The bottom detail of one agent. Only the fields the agent actually has are shown. */
+@Composable
+private fun AgentDetailPanel(row: AgentRow, tree: AgentTree, rootName: String, now: Long, modifier: Modifier) {
+    val agent = row.agent
+    val children = tree.children(agent.id)
+    Column(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)).background(Surface2)
+            .clickable(onClick = {}) // Taps on the panel do not reach the scrim behind it.
+            .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 28.dp),
+    ) {
+        Box(Modifier.align(Alignment.CenterHorizontally).size(width = 36.dp, height = 4.dp).clip(CircleShape).background(Dim.copy(alpha = 0.5f)))
+        Row(Modifier.padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(9.dp).clip(CircleShape).background(agentColor(agent.state)))
+            Spacer(Modifier.width(10.dp))
+            Text(
+                agent.title.ifBlank { "이름 없음" }, Modifier.weight(1f),
+                color = Ink, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        DetailField("맡긴 쪽", tree.parentOf(row)?.title?.ifBlank { "이름 없음" } ?: rootName)
+        agent.model?.takeIf { it.isNotBlank() }?.let { DetailField("모델", it) }
+        agent.status?.takeIf { it.isNotBlank() }?.let { DetailField("지금 하는 일", it) }
+        DetailField("걸린 시간", durationText(agentElapsedSeconds(agent, now)))
+        if (children.isNotEmpty()) {
+            DetailField("아래에 맡긴 것", "${children.size}개 (${children.joinToString { it.title.ifBlank { "이름 없음" } }})")
+        }
+    }
+}
+
+@Composable
+private fun DetailField(label: String, value: String) {
+    Column {
+        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.Top) {
+            Text(label, color = Dim, style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.width(12.dp))
+            Text(value, Modifier.weight(1f), color = Ink, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.End)
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
     }
 }
 

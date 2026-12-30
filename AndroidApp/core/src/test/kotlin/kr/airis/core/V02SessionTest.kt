@@ -15,6 +15,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -101,5 +102,30 @@ class V02SessionTest {
         val bytes = withTimeout(8000) { session.attachmentBytes(id) }
         assertEquals(listOf<Byte>(7, 8), bytes.toList())
         assertNotNull(bytes)
+    }
+
+    @Test fun agentListSurvivesTheTurnAndBuildsATree() = runBlocking {
+        relay.list = "[$idle]"
+        relay.snapshotWithAgents(
+            1,
+            """[{"id":"a","title":"서버 기능","state":"failed","started":1,"ended":5,"status":"컴파일 오류","parent":null,"model":"opus"},
+               {"id":"b","title":"시험","state":"done","started":2,"ended":4,"parent":"a","model":null},
+               {"id":"c","title":"문서","state":"done","started":2,"ended":3,"parent":"ghost"}]""",
+        )
+        main {
+            session.configure(ServerConfig(relay.url))
+            session.setWanted(true, 60)
+        }
+        await { it.listLoaded && it.link == Link.ONLINE }
+        main { session.open(1) }
+        await { it.chat?.loaded == true }
+        val agents = session.state.value.chat!!.info!!.agents
+        assertEquals(listOf("a", "b", "c"), agents.map { it.id })
+        val tree = AgentTree.build(agents)
+        assertEquals(listOf("a", "b", "c"), tree.rows.map { it.id })
+        assertEquals(listOf(1, 2, 1), tree.rows.map { it.level })
+        assertEquals(1, tree.failed)
+        assertEquals("opus", agents[0].model)
+        assertNull(agents[1].model)
     }
 }

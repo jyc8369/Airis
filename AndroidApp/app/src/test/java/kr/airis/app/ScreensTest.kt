@@ -24,7 +24,7 @@ import java.io.File
 import kr.airis.app.ui.AirisTheme
 import kr.airis.app.ui.ChatScreen
 import kr.airis.app.ui.ContextReportSheet
-import kr.airis.app.ui.AgentsSheet
+import kr.airis.app.ui.AgentsScreen
 import kr.airis.app.ui.ConversationMenu
 import kr.airis.app.ui.EnginePicker
 import kr.airis.app.ui.SessionListScreen
@@ -284,12 +284,64 @@ class ScreensTest {
         shot("context-report")
     }
 
-    @Test fun agentsSheetListsEachAgent() {
-        show { AgentsSheet(withContext.agents) {} }
+    /** The nested example of the design: a failed child under a running branch, and a waiting-free finish. */
+    private val nestedAgents = listOf(
+        Agent("a", "서버 기능 만들기", AgentState.RUNNING, started = now - 160_000, status = "파일 고치는 중"),
+        Agent("b", "시험 실행", AgentState.RUNNING, started = now - 51_000, status = "cargo test", parent = "a", model = "haiku"),
+        Agent("c", "문서 조사", AgentState.DONE, started = now - 38_000, ended = now - 1_000),
+        Agent("d", "앱 화면 만들기", AgentState.RUNNING, started = now - 115_000, status = "빌드 중"),
+        Agent("e", "API 읽기", AgentState.DONE, started = now - 14_000, ended = now - 2_000, parent = "d"),
+        Agent("f", "빌드 확인", AgentState.FAILED, started = now - 30_000, ended = now - 1_000, status = "컴파일 오류 2건", parent = "d"),
+    )
+
+    @Test fun agentsTreeShowsNestedAgentsWithAFailedChild() {
+        show { AgentsScreen(nestedAgents, "Claude (주 대화)", "디자인 리뷰") {} }
+        rule.mainClock.autoAdvance = false
         rule.mainClock.advanceTimeBy(500)
-        rule.onNodeWithText("자료 조사").assertIsDisplayed()
-        rule.onNodeWithText("실패").assertIsDisplayed()
-        shot("agents-sheet")
+        rule.onNodeWithText("하위 에이전트").assertIsDisplayed()
+        rule.onNodeWithText("모두 6개").assertIsDisplayed()
+        rule.onNodeWithText("작업 중 3").assertIsDisplayed()
+        rule.onNodeWithText("완료 2").assertIsDisplayed()
+        rule.onNodeWithText("실패 1").assertIsDisplayed()
+        rule.onNodeWithText("Claude (주 대화)").assertIsDisplayed()
+        rule.onNodeWithText("컴파일 오류 2건", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("API 읽기", substring = true).assertIsDisplayed()
+        shot("agents-tree")
+    }
+
+    @Test fun agentDetailShowsOnlyWhatTheAgentHas() {
+        show { AgentsScreen(nestedAgents, "Claude (주 대화)", "디자인 리뷰") {} }
+        rule.mainClock.autoAdvance = false
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("시험 실행", substring = true).performClick()
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("맡긴 쪽").assertIsDisplayed()
+        rule.onNodeWithText("모델").assertIsDisplayed()
+        rule.onNodeWithText("haiku").assertIsDisplayed()
+        rule.onNodeWithText("걸린 시간").assertIsDisplayed()
+        rule.onNodeWithText("아래에 맡긴 것").assertDoesNotExist()
+        shot("agents-detail")
+    }
+
+    @Test fun agentDetailListsWhatItHandedOn() {
+        show { AgentsScreen(nestedAgents, "Claude (주 대화)", "디자인 리뷰") {} }
+        rule.mainClock.autoAdvance = false
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("앱 화면 만들기", substring = true).performClick()
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("아래에 맡긴 것").assertIsDisplayed()
+        rule.onNodeWithText("2개 (API 읽기, 빌드 확인)").assertIsDisplayed()
+        rule.onNodeWithText("모델").assertDoesNotExist()
+        rule.onNodeWithText("지금 하는 일").assertIsDisplayed()
+        rule.onNodeWithText("빌드 중").assertIsDisplayed()
+    }
+
+    @Test fun emptyAgentListSaysSo() {
+        show { AgentsScreen(emptyList(), "Claude (주 대화)", "") {} }
+        rule.mainClock.autoAdvance = false
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("하위 에이전트가 없습니다.").assertIsDisplayed()
+        rule.onNodeWithText("실패", substring = true).assertDoesNotExist()
     }
 
     @Test fun listMenuAndArchiveSection() {

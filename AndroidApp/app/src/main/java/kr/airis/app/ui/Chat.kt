@@ -40,6 +40,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import java.util.Locale
@@ -159,7 +161,15 @@ fun ChatScreen(
     if (reporting && info != null && context != null) {
         ContextReportSheet(info, context, chat.running, onCompact = { reporting = false; onCompact() }, onDismiss = { reporting = false })
     }
-    if (agentsOpen) AgentsSheet(info?.agents.orEmpty()) { agentsOpen = false }
+    if (agentsOpen) {
+        Dialog(onDismissRequest = { agentsOpen = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            AgentsScreen(
+                info?.agents.orEmpty(),
+                rootName = "${info?.engine?.label ?: "Claude"} (주 대화)",
+                rootSubtitle = info?.displayTitle.orEmpty(),
+            ) { agentsOpen = false }
+        }
+    }
     if (renaming && info != null) {
         RenameDialog(info.title, onConfirm = { renaming = false; onRename(it) }, onDismiss = { renaming = false })
     }

@@ -27,6 +27,15 @@ class FakeRelay(private val pingUnitMs: Long = 1000) : AutoCloseable {
     /** Null answers 404, like a server without the route. */
     @Volatile var models: String? = null
     val snapshots = java.util.concurrent.ConcurrentHashMap<Long, String>()
+    /**
+     * A conversation snapshot whose info carries [agents] (the server's JSON array), for opening a chat
+     * whose sub-agent list is known. [parts] are added to the conversation object, e.g. `,"model":"opus"`.
+     */
+    fun snapshotWithAgents(id: Long, agents: String, parts: String = "") {
+        val info = """{"id":$id,"title":"작업","engine":"claude","state":"idle","updated":1,"agents":$agents$parts}"""
+        snapshots[id] = """{"info":$info,"entries":[],"partial":"","status":null,"cursor":1}"""
+    }
+
     /** The /v1/usage body; null answers 404, like a server without the route. */
     @Volatile var usage: String? = SAMPLE_USAGE
     @Volatile var sendStatus = 200

@@ -65,6 +65,10 @@ data class Agent(
     val started: Long = 0,
     val ended: Long? = null,
     val status: String? = null,
+    /** The sub-agent that handed this one work; null when the conversation did. */
+    val parent: String? = null,
+    /** The model the agent was asked to use, as the tool input gave it; null when not given. */
+    val model: String? = null,
 )
 
 /** A file sent with a message. [id] is null on servers that do not keep the file. */
