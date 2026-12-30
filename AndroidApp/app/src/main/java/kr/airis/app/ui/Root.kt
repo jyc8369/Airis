@@ -67,6 +67,10 @@ fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications:
     LaunchedEffect(usageOpen, foreground) {
         if (usageOpen && foreground) app.session.loadUsage(false)
     }
+    // The chat header shows the three bars; they are read when a conversation opens, like the usage screen.
+    LaunchedEffect(state.chat?.id, foreground) {
+        if (state.chat != null && foreground) app.session.loadUsage(false)
+    }
     LaunchedEffect(state.notice) {
         state.notice?.let {
             snackbar.currentSnackbarData?.dismiss()
@@ -115,17 +119,25 @@ fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications:
                         draft = drafts[chat.id].orEmpty(),
                         onDraft = { drafts[chat.id] = it },
                         onBack = app.session::close,
-                        onSend = { text ->
+                        onSend = { text, files, result ->
                             askNotifications()
                             drafts[chat.id] = ""
-                            app.session.send(chat.id, text) { ok ->
+                            app.session.send(chat.id, text, files) { ok ->
                                 if (!ok && drafts[chat.id].isNullOrEmpty()) drafts[chat.id] = text
+                                result(ok)
                             }
                         },
                         onStop = { app.session.interrupt(chat.id) },
                         onSwitch = { engine, model, effort -> app.session.switchEngine(chat.id, engine, model, effort) },
                         models = state.models,
                         onPick = app.session::loadModels,
+                        usage = state.usage,
+                        onUsage = { usageOpen = true },
+                        onRename = { app.session.rename(chat.id, it) },
+                        onArchive = { app.session.setArchived(chat.id, it) },
+                        onCompact = { app.session.compact(chat.id) },
+                        onDelete = { app.session.delete(chat.id) },
+                        load = { app.session.attachmentBytes(it) },
                     )
                 }
                 else -> SessionListScreen(
@@ -137,6 +149,8 @@ fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications:
                     onRetry = app.session::reconnect,
                     onPick = app.session::loadModels,
                     onUsage = { usageOpen = true },
+                    onRename = { id, title -> app.session.rename(id, title) },
+                    onArchive = { id, archived -> app.session.setArchived(id, archived) },
                 )
             }
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp)) {

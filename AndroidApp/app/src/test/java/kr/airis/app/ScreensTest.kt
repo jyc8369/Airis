@@ -18,13 +18,24 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.longClick
 import java.io.File
 import kr.airis.app.ui.AirisTheme
 import kr.airis.app.ui.ChatScreen
+import kr.airis.app.ui.ContextReportSheet
+import kr.airis.app.ui.AgentsSheet
+import kr.airis.app.ui.ConversationMenu
 import kr.airis.app.ui.EnginePicker
 import kr.airis.app.ui.SessionListScreen
 import kr.airis.app.ui.SettingsScreen
 import kr.airis.app.ui.UsageScreen
+import kr.airis.core.Agent
+import kr.airis.core.AgentState
+import kr.airis.core.Attachment
+import kr.airis.core.ContextUsage
+import kr.airis.core.OutgoingFile
+import kr.airis.core.UsageBar
 import kr.airis.core.AppState
 import kr.airis.core.ChatState
 import kr.airis.core.Conversation
@@ -138,7 +149,7 @@ class ScreensTest {
         )
         // The "working" timer never lets the clock go idle, so it is advanced by hand.
         rule.mainClock.autoAdvance = false
-        show { ChatScreen(chat, Link.ONLINE, draft, { draft = it }, {}, { sent += it }, { stopped++ }, { _, _, _ -> }) }
+        show { ChatScreen(chat, Link.ONLINE, draft, { draft = it }, {}, { text, _, _ -> sent += text }, { stopped++ }, { _, _, _ -> }) }
         rule.mainClock.advanceTimeBy(500)
         rule.onNodeWithText("claude-opus · high · 컨텍스트 23.5k").assertIsDisplayed()
         shot("chat")
@@ -221,5 +232,88 @@ class ScreensTest {
         assertEquals(false, serviceNeeded(Link.ONLINE, always = false, anyRunning = false))
         assertEquals(true, serviceNeeded(Link.OFFLINE, always = false, anyRunning = true))
         assertEquals(false, serviceNeeded(Link.AUTH_FAILED, always = true, anyRunning = true))
+    }
+
+    private val withContext = Conversation(
+        1, "디자인 리뷰", Engine.CLAUDE, model = "opus", effort = "high", state = RunState.RUNNING, updated = now,
+        context = ContextUsage(used = 84_000, window = 200_000, model = "opus", compactions = 1, updated = now),
+        agents = listOf(
+            Agent("a", "자료 조사", AgentState.RUNNING, started = now - 288_000, status = "문서 3개 읽는 중"),
+            Agent("b", "테스트 작성", AgentState.RUNNING, started = now - 233_000, status = "관련 문서 찾는 중"),
+            Agent("c", "용어 정리", AgentState.DONE, started = now - 100_000, ended = now - 2_000),
+            Agent("d", "빌드 확인", AgentState.FAILED, started = now - 30_000, ended = now, status = "컴파일 오류 2건"),
+        ),
+    )
+
+    @Test fun chatWithRingAgentsAndAttachments() {
+        val chat = ChatState(
+            1,
+            info = withContext,
+            entries = listOf(
+                Entry(
+                    1, Role.USER, Engine.CLAUDE, "이 캡처와 회의록도 같이 봐 줘",
+                    attachments = listOf(Attachment("0a", "회의록.pdf", 587), Attachment("0b", "notes.txt", 2048)),
+                ),
+                Entry(2, Role.ASSISTANT, Engine.CLAUDE, "## 정리\n- 화면 구성은 그대로 둡니다."),
+            ),
+            loaded = true,
+            runningSince = now - 12_000,
+            model = "opus",
+            effort = "high",
+        )
+        rule.mainClock.autoAdvance = false
+        show {
+            ChatScreen(
+                chat, Link.ONLINE, "", {}, {}, { _, _, _ -> }, {}, { _, _, _ -> },
+                usage = UsageState.Ready(emptyList()),
+            )
+        }
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("42").assertIsDisplayed()
+        rule.onNodeWithText("하위 에이전트 2개 작업 중").assertIsDisplayed()
+        rule.onNodeWithText("회의록.pdf").assertIsDisplayed()
+        shot("chat-02")
+    }
+
+    @Test fun contextReportShowsOnlyWhatTheServerSent() {
+        show { ContextReportSheet(withContext, withContext.context!!, running = false, onCompact = {}, onDismiss = {}) }
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("남은 토큰 116,000").assertIsDisplayed()
+        rule.onNodeWithText("컨텍스트 압축").assertIsDisplayed()
+        rule.onNodeWithText("항목별 토큰").assertDoesNotExist()
+        shot("context-report")
+    }
+
+    @Test fun agentsSheetListsEachAgent() {
+        show { AgentsSheet(withContext.agents) {} }
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("자료 조사").assertIsDisplayed()
+        rule.onNodeWithText("실패").assertIsDisplayed()
+        shot("agents-sheet")
+    }
+
+    @Test fun listMenuAndArchiveSection() {
+        val archived = Conversation(4, "지난 주 정리", Engine.GROK, updated = now - 7_200_000, archived = true)
+        show {
+            SessionListScreen(
+                AppState(conversations = listOf(withContext, conversation(2, "안드로이드 빌드 오류", Engine.CODEX, RunState.IDLE), archived), listLoaded = true, link = Link.ONLINE),
+                {}, { _, _, _ -> }, {}, {}, {},
+            )
+        }
+        rule.onNodeWithText("아카이브 · 1").performClick()
+        rule.onNodeWithText("지난 주 정리").assertIsDisplayed()
+        shot("list-archive")
+        rule.onNodeWithText("디자인 리뷰").performTouchInput { longClick() }
+        rule.onNodeWithText("이름 바꾸기").assertIsDisplayed()
+        rule.onNodeWithText("아카이브").assertIsDisplayed()
+        rule.onNodeWithText("삭제").assertIsDisplayed()
+        shot("list-menu")
+    }
+
+    @Test fun chatMenuOffersCompactOnlyWhereSupported() {
+        show { ConversationMenu(true, {}, archived = false, onRename = {}, onArchive = {}, onDelete = {}, onCompact = {}) }
+        rule.onNodeWithText("컨텍스트 압축").assertIsDisplayed()
+        rule.onNodeWithText("아카이브").assertIsDisplayed()
+        shot("chat-menu")
     }
 }

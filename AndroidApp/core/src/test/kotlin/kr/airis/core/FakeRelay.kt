@@ -30,6 +30,12 @@ class FakeRelay(private val pingUnitMs: Long = 1000) : AutoCloseable {
     /** The /v1/usage body; null answers 404, like a server without the route. */
     @Volatile var usage: String? = SAMPLE_USAGE
     @Volatile var sendStatus = 200
+    /** Answer of POST /compact; 409 for a busy conversation, 400 for engines without it. */
+    @Volatile var compactStatus = 200
+    /** Bytes uploaded to POST /v1/attachments, by the id that was answered. */
+    val uploads = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+    val uploadNames = CopyOnWriteArrayList<String>()
+    private var uploadCount = 0
     @Volatile var historyFailures = 0
     /** Runs while a history request is in flight, before its response is written. */
     @Volatile var onHistory: () -> Unit = {}
@@ -60,6 +66,26 @@ class FakeRelay(private val pingUnitMs: Long = 1000) : AutoCloseable {
                 if (sendStatus == 200) reply(x, 200, """{"ok":true}""")
                 else reply(x, sendStatus, """{"error":"full","message":"밀린 말이 너무 많습니다."}""")
             path.endsWith("/interrupt") -> reply(x, 200, """{"ok":true}""")
+            path == "/v1/attachments" && x.requestMethod == "POST" -> {
+                val name = java.net.URLDecoder.decode(x.requestURI.rawQuery.orEmpty().removePrefix("name="), "UTF-8")
+                val id = "%032x".format(++uploadCount)
+                uploads[id] = body.toByteArray()
+                uploadNames += name
+                reply(x, 200, """{"id":"$id","name":"${name.replace("\"", "")}","size":${body.toByteArray().size}}""")
+            }
+            path.startsWith("/v1/attachments/") -> {
+                val file = uploads[path.removePrefix("/v1/attachments/")]
+                if (file == null) reply(x, 404, """{"error":"not_found","message":"파일을 찾을 수 없습니다."}""")
+                else { x.responseHeaders.add("Content-Type", "application/octet-stream"); x.sendResponseHeaders(200, file.size.toLong()); x.responseBody.write(file) }
+            }
+            path.endsWith("/compact") ->
+                if (compactStatus == 200) reply(x, 200, """{"ok":true}""")
+                else reply(x, compactStatus, """{"error":"busy","message":"작업 중에는 압축할 수 없습니다."}""")
+            x.requestMethod == "PATCH" && id != null -> {
+                val title = Regex("\"title\":\"([^\"]*)\"").find(body)?.groupValues?.get(1) ?: ""
+                val archived = body.contains("\"archived\":true")
+                reply(x, 200, """{"id":$id,"title":"$title","engine":"claude","state":"idle","updated":5,"archived":$archived}""")
+            }
             path.endsWith("/engine") -> reply(x, 409, """{"error":"busy","message":"작업 중입니다. 멈춘 뒤에 바꾸세요."}""")
             x.requestMethod == "DELETE" -> reply(x, 200, """{"ok":true}""")
             id != null -> {

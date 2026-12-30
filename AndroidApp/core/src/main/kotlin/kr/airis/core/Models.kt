@@ -29,9 +29,47 @@ data class Conversation(
     val effort: String? = null,
     val state: RunState = RunState.IDLE,
     val updated: Long = 0,
+    val archived: Boolean = false,
+    /** Context window use; null when the server has not reported it. */
+    val context: ContextUsage? = null,
+    /** Sub-agents of this conversation; empty when none or when the server does not report them. */
+    val agents: List<Agent> = emptyList(),
 ) {
     val displayTitle get() = title.ifBlank { "새 대화" }
+    val runningAgents get() = agents.count { it.state == AgentState.RUNNING }
 }
+
+/** Context window use. [window] is null when the server does not know the size. */
+@Serializable
+data class ContextUsage(
+    val used: Long = 0,
+    val window: Long? = null,
+    val model: String? = null,
+    val compactions: Int = 0,
+    val updated: Long = 0,
+)
+
+@Serializable
+enum class AgentState {
+    @SerialName("running") RUNNING,
+    @SerialName("done") DONE,
+    @SerialName("failed") FAILED,
+}
+
+/** A sub-agent. Times are Unix milliseconds. Unknown states count as finished. */
+@Serializable
+data class Agent(
+    val id: String = "",
+    val title: String = "",
+    val state: AgentState = AgentState.DONE,
+    val started: Long = 0,
+    val ended: Long? = null,
+    val status: String? = null,
+)
+
+/** A file sent with a message. [id] is null on servers that do not keep the file. */
+@Serializable
+data class Attachment(val id: String? = null, val name: String = "", val size: Long = 0)
 
 /** A model offered by `GET /v1/models`, with the reasoning efforts it accepts. */
 @Serializable
@@ -55,6 +93,7 @@ data class Entry(
     val stopped: Boolean = false,
     val error: String? = null,
     val time: Long = 0,
+    val attachments: List<Attachment> = emptyList(),
 )
 
 @Serializable

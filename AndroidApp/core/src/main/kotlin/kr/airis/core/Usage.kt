@@ -133,3 +133,15 @@ fun usageFailure(e: Throwable): UsageState = when (e) {
     is IOException -> UsageState.Offline
     else -> UsageState.Failed("사용량 응답을 읽을 수 없습니다.")
 }
+
+/** One engine's bar in the chat header. [percent] is the highest limit; null when unknown. */
+data class UsageBar(val engine: Engine, val percent: Double?)
+
+/** Bars for Claude, Codex and Grok in that order. Unknown or failed engines have no percent. */
+fun usageBars(state: UsageState): List<UsageBar> {
+    val cards = (state as? UsageState.Ready)?.cards.orEmpty()
+    return Engine.entries.map { engine ->
+        val card = cards.find { it.engine == engine }
+        UsageBar(engine, card?.rows?.maxOfOrNull { it.percent })
+    }
+}

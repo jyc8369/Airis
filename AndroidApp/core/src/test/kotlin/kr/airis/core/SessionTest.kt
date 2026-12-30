@@ -91,7 +91,7 @@ class SessionTest {
         connect()
         await { it.listLoaded }
         val results = CopyOnWriteArrayList<Boolean>()
-        main { session.send(1, "안녕 \"x\"", results::add) }
+        main { session.send(1, "안녕 \"x\"", result = results::add) }
         await { it.notice == "밀린 말이 너무 많습니다." && !it.anyRunning }
         until { results.toList() == listOf(false) }
         assertTrue(relay.bodies.contains("""{"text":"안녕 \"x\""}"""))
@@ -153,7 +153,7 @@ class SessionTest {
         assertTrue(session.state.value.conversations.isEmpty())
 
         val results = CopyOnWriteArrayList<Boolean>()
-        main { session.send(1, "막힘", results::add) }
+        main { session.send(1, "막힘", result = results::add) }
         until { results.toList() == listOf(false) }
         assertTrue(relay.bodies.isEmpty())
     }

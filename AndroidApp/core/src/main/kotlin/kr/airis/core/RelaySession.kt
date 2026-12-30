@@ -261,9 +261,16 @@ class RelaySession(
         open(c.id)
     }
 
-    /** [result] is told whether the server accepted the message, so the draft can be restored. */
-    fun send(id: Long, text: String, result: (Boolean) -> Unit = {}) {
+    /**
+     * [result] is told whether the server accepted the message, so the draft can be restored.
+     * Files are checked against the limits first, then uploaded, and the message names them.
+     */
+    fun send(id: Long, text: String, files: List<OutgoingFile> = emptyList(), result: (Boolean) -> Unit = {}) {
         if (client == null || blocked()) return result(false)
+        attachmentProblem(files.size, files.map { it.size })?.let { problem ->
+            mutable.update { it.copy(notice = problem) }
+            return result(false)
+        }
         val previous = mutable.value.conversations.find { it.id == id }?.state
         // Marked before the request so the foreground service starts while the app is still in front.
         if (previous != null && !previous.active) setState(id, RunState.QUEUED)
@@ -271,9 +278,43 @@ class RelaySession(
             if (previous != null && !previous.active) setState(id, previous)
             result(false)
         }) {
-            it.send(id, text)
+            val ids = files.map { f -> it.upload(f.name, f.bytes).id }
+            it.send(id, text, ids)
             result(true)
             if (mutable.value.link != Link.ONLINE) reload()
+        }
+    }
+
+    /** Blank titles are not sent. */
+    fun rename(id: Long, title: String) {
+        val trimmed = title.trim()
+        if (trimmed.isEmpty()) return
+        request { it.update(id, title = trimmed).let(::applyChanged) }
+    }
+
+    fun setArchived(id: Long, archived: Boolean) = request {
+        it.update(id, archived = archived).let(::applyChanged)
+    }
+
+    /** The server answers 409 while the conversation is working, and 400 for engines without compaction. */
+    fun compact(id: Long) = request {
+        it.compact(id)
+        if (mutable.value.link != Link.ONLINE) reload()
+    }
+
+    /** Bytes of a file in a message. Throws, so the caller can show a plain card instead. */
+    suspend fun attachmentBytes(id: String): ByteArray {
+        val api = client ?: throw ApiException(0, "서버 주소를 먼저 설정하세요.")
+        if (blocked()) throw ApiException(0, "서버와 API 버전이 맞지 않아 사용할 수 없습니다.")
+        return api.attachment(id)
+    }
+
+    private fun applyChanged(c: Conversation) {
+        mutable.update { s ->
+            s.copy(
+                conversations = s.conversations.upsert(c),
+                chat = s.chat?.takeIf { it.id == c.id }?.copy(info = c) ?: s.chat,
+            )
         }
     }
 

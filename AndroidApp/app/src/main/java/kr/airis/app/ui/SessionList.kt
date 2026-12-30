@@ -17,7 +17,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.AlertDialog
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.draw.rotate
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +41,7 @@ import kr.airis.core.AppState
 import kr.airis.core.Conversation
 import kr.airis.core.Engine
 import kr.airis.core.RunState
+import kr.airis.core.partitionConversations
 
 @Composable
 fun SessionListScreen(
@@ -49,10 +53,14 @@ fun SessionListScreen(
     onRetry: () -> Unit,
     onPick: () -> Unit = {},
     onUsage: () -> Unit = {},
+    onRename: (Long, String) -> Unit = { _, _ -> },
+    onArchive: (Long, Boolean) -> Unit = { _, _ -> },
 ) {
     var creating by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<Conversation?>(null) }
-    val (active, recent) = state.conversations.partition { it.state.active }
+    var renaming by remember { mutableStateOf<Conversation?>(null) }
+    var archiveOpen by rememberSaveable { mutableStateOf(false) }
+    val (active, recent, archived) = partitionConversations(state.conversations)
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
@@ -78,7 +86,26 @@ fun SessionListScreen(
                         item(key = title) {
                             Text(title, Modifier.padding(start = 4.dp, top = 8.dp), color = Dim, style = MaterialTheme.typography.titleSmall)
                         }
-                        items(list, key = { it.id }) { c -> SessionRow(c, { onOpen(c.id) }, { deleting = c }) }
+                        items(list, key = { it.id }) { c -> SessionRow(c, actions(c, onRename = { renaming = it }, onArchive, onDelete = { deleting = it }), { onOpen(c.id) }) }
+                    }
+                }
+                if (archived.isNotEmpty()) {
+                    item(key = "archive") {
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 12.dp).clip(MaterialTheme.shapes.small)
+                                .clickable(onClickLabel = "아카이브 펼치기") { archiveOpen = !archiveOpen }
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Chevron, null, tint = Dim, modifier = Modifier.size(16.dp).rotate(if (archiveOpen) 90f else 0f))
+                            Spacer(Modifier.width(6.dp))
+                            Text("아카이브 · ${archived.size}", color = Dim, style = MaterialTheme.typography.titleSmall)
+                        }
+                    }
+                    if (archiveOpen) {
+                        items(archived, key = { "archived-${it.id}" }) { c ->
+                            SessionRow(c, actions(c, onRename = { renaming = it }, onArchive, onDelete = { deleting = it }), { onOpen(c.id) })
+                        }
                     }
                 }
                 if (state.listLoaded && state.conversations.isEmpty()) {
@@ -105,6 +132,9 @@ fun SessionListScreen(
             onCreate(engine, model, effort)
         }
     }
+    renaming?.let { c ->
+        RenameDialog(c.title, onConfirm = { renaming = null; onRename(c.id, it) }, onDismiss = { renaming = null })
+    }
     deleting?.let { c ->
         AlertDialog(
             onDismissRequest = { deleting = null },
@@ -116,26 +146,56 @@ fun SessionListScreen(
     }
 }
 
+/** What a long press on a row offers. */
+private class RowActions(
+    val rename: () -> Unit,
+    val archive: () -> Unit,
+    val delete: () -> Unit,
+)
+
+private fun actions(
+    c: Conversation,
+    onRename: (Conversation) -> Unit,
+    onArchive: (Long, Boolean) -> Unit,
+    onDelete: (Conversation) -> Unit,
+) = RowActions(
+    rename = { onRename(c) },
+    archive = { onArchive(c.id, !c.archived) },
+    delete = { onDelete(c) },
+)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SessionRow(c: Conversation, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun SessionRow(c: Conversation, actions: RowActions, onClick: () -> Unit) {
     val status = when (c.state) {
         RunState.RUNNING -> "작업 중"
         RunState.QUEUED -> "대기 중"
         RunState.INTERRUPTED -> "중단됨"
         RunState.IDLE -> DateUtils.getRelativeTimeSpanString(c.updated, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()
     }
-    Row(
-        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Surface1)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "삭제")
-            .padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        EngineDot(c.engine)
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Text(c.displayTitle, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-            Text("${c.engine.label} · $status", color = Dim, style = MaterialTheme.typography.bodySmall)
+    val agents = c.runningAgents.takeIf { it > 0 }?.let { " · 하위 $it" }
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Surface1)
+                .combinedClickable(onClick = onClick, onLongClick = { menu = true }, onLongClickLabel = "메뉴")
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            EngineDot(c.engine)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(c.displayTitle, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                Text("${c.engine.label} · $status${agents.orEmpty()}", color = Dim, style = MaterialTheme.typography.bodySmall)
+            }
         }
+        ConversationMenu(
+            expanded = menu,
+            onDismiss = { menu = false },
+            archived = c.archived,
+            onRename = actions.rename,
+            onArchive = actions.archive,
+            onDelete = actions.delete,
+        )
     }
 }

@@ -16,7 +16,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Call
@@ -71,6 +73,21 @@ class RelayClient(private val config: ServerConfig) {
             override fun onResponse(call: Call, response: Response) {
                 val result = runCatching {
                     response.use { if (it.isSuccessful) it.body.string() else throw error(it) }
+                }
+                result.fold(cont::resume, cont::resumeWithException)
+            }
+        })
+    }
+
+    private suspend fun callBytes(request: Request): ByteArray = suspendCancellableCoroutine { cont ->
+        val call = sharedHttp.newCall(request)
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) = cont.resumeWithException(e)
+
+            override fun onResponse(call: Call, response: Response) {
+                val result = runCatching {
+                    response.use { if (it.isSuccessful) it.body.bytes() else throw error(it) }
                 }
                 result.fold(cont::resume, cont::resumeWithException)
             }
@@ -133,9 +150,50 @@ class RelayClient(private val config: ServerConfig) {
         call(request("/v1/conversations").post(engineBody(engine, model, effort)).build()),
     )
 
-    suspend fun send(id: Long, text: String) {
-        call(request("/v1/conversations/$id/messages").post(body(buildJsonObject { put("text", text) })).build())
+    suspend fun send(id: Long, text: String, attachments: List<String> = emptyList()) {
+        call(
+            request("/v1/conversations/$id/messages").post(
+                body(
+                    buildJsonObject {
+                        if (text.isNotEmpty()) put("text", text)
+                        if (attachments.isNotEmpty()) putJsonArray("attachments") { attachments.forEach { add(JsonPrimitive(it)) } }
+                    },
+                ),
+            ).build(),
+        )
     }
+
+    /** PATCH: at least one of [title] (non-blank) and [archived]. The server answers the conversation as it is now. */
+    suspend fun update(id: Long, title: String? = null, archived: Boolean? = null): Conversation = json.decodeFromString(
+        Conversation.serializer(),
+        call(
+            request("/v1/conversations/$id").patch(
+                body(
+                    buildJsonObject {
+                        if (title != null) put("title", title)
+                        if (archived != null) put("archived", archived)
+                    },
+                ),
+            ).build(),
+        ),
+    )
+
+    suspend fun compact(id: Long) {
+        call(request("/v1/conversations/$id/compact").post(empty).build())
+    }
+
+    /** Uploads the raw bytes; the server answers the id to name in [send]. */
+    suspend fun upload(name: String, bytes: ByteArray): UploadedAttachment = json.decodeFromString(
+        UploadedAttachment.serializer(),
+        call(
+            request("/v1/attachments?name=${attachmentQueryName(name)}")
+                .post(bytes.toRequestBody("application/octet-stream".toMediaType()))
+                .build(),
+        ),
+    )
+
+    /** The file as it was uploaded. */
+    suspend fun attachment(id: String): ByteArray = callBytes(request("/v1/attachments/$id").build())
 
     suspend fun interrupt(id: Long) {
         call(request("/v1/conversations/$id/interrupt").post(empty).build())

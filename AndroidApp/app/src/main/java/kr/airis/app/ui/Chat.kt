@@ -18,7 +18,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,7 +44,26 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 import kotlinx.coroutines.delay
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kr.airis.core.ChatState
+import kr.airis.core.MAX_ATTACHMENTS
+import kr.airis.core.OutgoingFile
+import kr.airis.core.UsageState
+import kr.airis.core.attachmentProblem
+import kr.airis.core.canCompact
+import kr.airis.core.contextLevel
+import kr.airis.core.contextPercent
+import kr.airis.core.usageBars
 import kr.airis.core.Engine
 import kr.airis.core.Entry
 import kr.airis.core.Link
@@ -59,18 +77,36 @@ fun ChatScreen(
     draft: String,
     onDraft: (String) -> Unit,
     onBack: () -> Unit,
-    onSend: (String) -> Unit,
+    onSend: (String, List<OutgoingFile>, (Boolean) -> Unit) -> Unit,
     onStop: () -> Unit,
     onSwitch: (Engine, String?, String?) -> Unit,
     models: ModelCatalog = emptyMap(),
     onPick: () -> Unit = {},
+    usage: UsageState = UsageState.Loading,
+    onUsage: () -> Unit = {},
+    onRename: (String) -> Unit = {},
+    onArchive: (Boolean) -> Unit = {},
+    onCompact: () -> Unit = {},
+    onDelete: () -> Unit = {},
+    load: suspend (String) -> ByteArray = { ByteArray(0) },
 ) {
     var switching by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    var reporting by remember { mutableStateOf(false) }
+    var agentsOpen by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
-    val engine = chat.info?.engine
+    val info = chat.info
+    val engine = info?.engine
+    val context = info?.context
+    val percent = contextPercent(context)
 
     Column(Modifier.fillMaxSize()) {
-        TopBar(chat.info?.displayTitle ?: "대화", onBack, linkText(link)) {
+        TopBar(info?.displayTitle ?: "대화", onBack, linkText(link)) {
+            if (context != null && percent != null) {
+                ContextRing(percent, contextLevel(percent)) { reporting = true }
+            }
             if (engine != null) {
                 Row(
                     Modifier.padding(end = 8.dp).clip(MaterialTheme.shapes.extraLarge).background(Surface1)
@@ -88,9 +124,25 @@ fun ChatScreen(
                     Text(engine.label, style = MaterialTheme.typography.labelLarge)
                 }
             }
+            if (info != null) {
+                Box {
+                    IconAction(Icons.More, "더보기") { focus.clearFocus(); menu = true }
+                    ConversationMenu(
+                        expanded = menu,
+                        onDismiss = { menu = false },
+                        archived = info.archived,
+                        onRename = { renaming = true },
+                        onArchive = { onArchive(!info.archived) },
+                        onDelete = { deleting = true },
+                        onCompact = if (canCompact(info.engine) && !chat.running) onCompact else null,
+                    )
+                }
+            }
         }
+        UsageBarsRow(usageBars(usage), onUsage)
         // A new list per conversation so that scroll positions do not carry over.
-        key(chat.id) { Transcript(chat, Modifier.weight(1f)) }
+        key(chat.id) { Transcript(chat, Modifier.weight(1f), load) }
+        AgentsLine(info?.agents.orEmpty()) { agentsOpen = true }
         Composer(chat, draft, onDraft, onSend, onStop)
     }
 
@@ -104,10 +156,26 @@ fun ChatScreen(
             onSwitch(e, model, effort)
         }
     }
+    if (reporting && info != null && context != null) {
+        ContextReportSheet(info, context, chat.running, onCompact = { reporting = false; onCompact() }, onDismiss = { reporting = false })
+    }
+    if (agentsOpen) AgentsSheet(info?.agents.orEmpty()) { agentsOpen = false }
+    if (renaming && info != null) {
+        RenameDialog(info.title, onConfirm = { renaming = false; onRename(it) }, onDismiss = { renaming = false })
+    }
+    if (deleting && info != null) {
+        AlertDialog(
+            onDismissRequest = { deleting = false },
+            title = { Text("대화를 삭제할까요?") },
+            text = { Text(info.displayTitle) },
+            confirmButton = { TextButton({ deleting = false; onDelete() }) { Text("삭제", color = ErrorRed) } },
+            dismissButton = { TextButton({ deleting = false }) { Text("취소") } },
+        )
+    }
 }
 
 @Composable
-private fun Transcript(chat: ChatState, modifier: Modifier) {
+private fun Transcript(chat: ChatState, modifier: Modifier, load: suspend (String) -> ByteArray) {
     val list = rememberLazyListState()
     // The list is laid out bottom-up: index 0 is the newest row and stays pinned while it grows.
     LaunchedEffect(chat.entries.size, chat.statuses.size, chat.partial.isEmpty()) {
@@ -129,21 +197,22 @@ private fun Transcript(chat: ChatState, modifier: Modifier) {
             if (chat.running) item(key = "working") { Working(chat.runningSince) }
             if (chat.partial.isNotEmpty()) item(key = "partial") { Markdown(chat.partial) }
             if (chat.statuses.isNotEmpty()) item(key = "status") { Statuses(chat.statuses) }
-            items(chat.entries.asReversed(), key = { it.seq }) { EntryRow(it) }
+            items(chat.entries.asReversed(), key = { it.seq }) { EntryRow(it, load) }
         }
     }
 }
 
 @Composable
-private fun EntryRow(entry: Entry) {
+private fun EntryRow(entry: Entry, load: suspend (String) -> ByteArray) {
     if (entry.role == Role.USER) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-            SelectionContainer {
-                Text(
-                    entry.text,
-                    Modifier.padding(start = 48.dp).clip(MaterialTheme.shapes.large).background(Surface2)
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                )
+            Column(
+                Modifier.padding(start = 48.dp).clip(MaterialTheme.shapes.large).background(Surface2)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                entry.attachments.forEach { MessageAttachment(it, load) }
+                if (entry.text.isNotEmpty()) SelectionContainer { Text(entry.text) }
             }
         }
         return
@@ -194,16 +263,44 @@ fun footer(chat: ChatState): String = listOfNotNull(
 ).joinToString(" · ")
 
 @Composable
-private fun Composer(chat: ChatState, draft: String, onDraft: (String) -> Unit, onSend: (String) -> Unit, onStop: () -> Unit) {
+private fun Composer(
+    chat: ChatState,
+    draft: String,
+    onDraft: (String) -> Unit,
+    onSend: (String, List<OutgoingFile>, (Boolean) -> Unit) -> Unit,
+    onStop: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    // Files picked for the next message; they stay until the server takes the message.
+    var files by remember(chat.id) { mutableStateOf<List<OutgoingFile>>(emptyList()) }
+    var problem by remember(chat.id) { mutableStateOf<String?>(null) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch {
+            val picked = withContext(Dispatchers.IO) { uris.mapNotNull { runCatching { readPicked(context, it) }.getOrNull() } }
+            val all = files + picked
+            val why = attachmentProblem(all.size, all.map { it.size })
+            if (why == null) {
+                files = all
+                problem = null
+            } else {
+                problem = why
+            }
+        }
+    }
+
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp)) {
-        Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(Surface1).padding(start = 18.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.Bottom,
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(Surface1).padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
         ) {
+            if (files.isNotEmpty()) {
+                PendingChips(files) { gone -> files = files - gone; problem = null }
+            }
             BasicTextField(
                 draft,
                 onDraft,
-                Modifier.weight(1f).heightIn(min = 44.dp, max = 160.dp).semantics { contentDescription = "메시지 입력" },
+                Modifier.fillMaxWidth().heightIn(min = 44.dp, max = 160.dp).semantics { contentDescription = "메시지 입력" },
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = Ink),
                 cursorBrush = SolidColor(Ink),
                 decorationBox = { field ->
@@ -213,18 +310,30 @@ private fun Composer(chat: ChatState, draft: String, onDraft: (String) -> Unit, 
                     }
                 },
             )
-            val text = draft.trim()
-            // Running with nothing typed: the button stops. Typing turns it back into send.
-            val stop = chat.running && text.isEmpty()
-            val enabled = stop || text.isNotEmpty()
-            IconButton(
-                onClick = { if (stop) onStop() else onSend(text) },
-                enabled = enabled,
-                modifier = Modifier.size(44.dp).clip(CircleShape).background(if (enabled) Ink else Surface2),
-            ) {
-                Icon(if (stop) Icons.Stop else Icons.Send, if (stop) "멈춤" else "보내기", tint = if (enabled) Color.Black else Dim)
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = { problem = null; picker.launch("*/*") },
+                    enabled = files.size < MAX_ATTACHMENTS,
+                    modifier = Modifier.size(44.dp).clip(CircleShape).background(Surface2),
+                ) { Icon(Icons.Plus, "파일 첨부", tint = Ink) }
+                Spacer(Modifier.weight(1f))
+                val text = draft.trim()
+                val hasContent = text.isNotEmpty() || files.isNotEmpty()
+                // Running with nothing to send: the button stops. Anything to send turns it back into send.
+                val stop = chat.running && !hasContent
+                val enabled = stop || hasContent
+                IconButton(
+                    onClick = {
+                        if (stop) onStop() else onSend(text, files) { ok -> if (ok) files = emptyList() }
+                    },
+                    enabled = enabled,
+                    modifier = Modifier.size(44.dp).clip(CircleShape).background(if (enabled) Ink else Surface2),
+                ) {
+                    Icon(if (stop) Icons.Stop else Icons.Send, if (stop) "멈춤" else "보내기", tint = if (enabled) Color.Black else Dim)
+                }
             }
         }
+        problem?.let { Text(it, Modifier.padding(start = 18.dp, top = 4.dp), color = ErrorRed, style = MaterialTheme.typography.labelSmall) }
         Text(footer(chat), Modifier.padding(start = 18.dp, top = 4.dp), color = Dim, style = MaterialTheme.typography.labelSmall)
     }
 }
