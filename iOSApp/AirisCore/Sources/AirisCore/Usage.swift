@@ -188,3 +188,18 @@ public func usageFailure(_ error: Error) -> UsageState {
     }
     return .failed("사용량 응답을 읽을 수 없습니다.")
 }
+
+/// 대화 화면의 한 줄 요약: 제공자별로 한도 중 가장 큰 사용률. 실패면 nil(화면에는 "–").
+public struct UsageBar: Equatable, Sendable {
+    public var engine: Engine
+    public var percent: Double?
+}
+
+public func usageBars(_ response: UsageResponse) -> [UsageBar] {
+    Engine.allCases.map { engine in
+        let provider = response.providers.first { $0.engine == engine.rawValue }
+        guard let provider, provider.ok else { return UsageBar(engine: engine, percent: nil) }
+        let top = provider.limits.map { clampPercent($0.usedPercent) }.max()
+        return UsageBar(engine: engine, percent: top)
+    }
+}

@@ -1,4 +1,5 @@
 import AirisCore
+import PhotosUI
 import SwiftUI
 import UIKit
 
@@ -8,15 +9,39 @@ struct Composer: View {
     @Environment(AppModel.self) private var model
     @State private var height: CGFloat = 38
     @State private var choosing = false
+    @State private var photosOpen = false
+    @State private var filesOpen = false
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var agentsOpen = false
 
     var body: some View {
         let draft = model.drafts[chat.id] ?? ""
-        let blank = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let files = model.attachments[chat.id] ?? []
+        let blank = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty
         // Running with nothing typed: the button stops. Typing turns it back into send.
         let stop = chat.running && blank
 
         VStack(alignment: .leading, spacing: 6) {
+            if let running = chat.info?.runningAgents, running > 0 {
+                AgentsLine(count: running) { agentsOpen = true }
+                    .padding(.horizontal, 4)
+            }
             VStack(alignment: .leading, spacing: 4) {
+                if !files.isEmpty {
+                    ScrollView(.horizontal) {
+                        HStack(alignment: .top, spacing: 10) {
+                            ForEach(Array(files.enumerated()), id: \.element.key) { index, file in
+                                let url = AttachmentFiles.pickedPath(key: file.key, name: file.name)
+                                AttachmentTile(name: file.name, size: Int64(file.data.count), fileURL: url,
+                                               onRemove: { model.removeAttachment(chat.id, at: index) },
+                                               onOpen: { model.previewURL = url })
+                            }
+                        }
+                        .padding(.top, 8)
+                        .padding(.trailing, 8)
+                    }
+                    .scrollIndicators(.hidden)
+                }
                 ZStack(alignment: .topLeading) {
                     if draft.isEmpty {
                         Text(chat.running ? "진행 중인 작업에 덧붙이기" : "메시지")
@@ -31,6 +56,7 @@ struct Composer: View {
                     .frame(height: height)
                 }
                 HStack(spacing: 8) {
+                    attachButton
                     modelPill
                     Spacer(minLength: 8)
                     sendButton(stop: stop, blank: blank)
@@ -54,6 +80,36 @@ struct Composer: View {
         .padding(.top, 6)
         .padding(.bottom, 8)
         .background(Style.background)
+        .sheet(isPresented: $agentsOpen) { AgentsSheet() }
+        .photosPicker(isPresented: $photosOpen, selection: $photoItems, maxSelectionCount: maxAttachments, matching: .images)
+        .fileImporter(isPresented: $filesOpen, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            guard case .success(let urls) = result else { return }
+            model.addAttachments(chat.id, urls.compactMap(Composer.readFile))
+        }
+        .onChange(of: photoItems) { _, items in
+            guard !items.isEmpty else { return }
+            Task {
+                var picked: [OutgoingFile] = []
+                for (index, item) in items.enumerated() {
+                    guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
+                    let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
+                    picked.append(OutgoingFile(name: "사진 \(index + 1).\(ext)", data: data))
+                }
+                photoItems = []
+                model.addAttachments(chat.id, picked)
+            }
+        }
+        .onAppear {
+            #if DEBUG
+            // Screenshot hook for the UI tests: two files already picked.
+            if ProcessInfo.processInfo.environment["AIRIS_TEST_ATTACH"] != nil, (model.attachments[chat.id] ?? []).isEmpty {
+                model.addAttachments(chat.id, [
+                    OutgoingFile(name: "캡처 2026-12-27.png", data: DebugFixtures.png),
+                    OutgoingFile(name: "회의록.pdf", data: DebugFixtures.pdf),
+                ])
+            }
+            #endif
+        }
         .sheet(isPresented: $choosing) {
             if let info = chat.info {
                 EngineSheet(title: "엔진 바꾸기", confirm: "바꾸기", engine: info.engine,
@@ -62,6 +118,29 @@ struct Composer: View {
                 }
             }
         }
+    }
+
+    /// The "+" menu: photo library or files.
+    private var attachButton: some View {
+        Menu {
+            Button("사진 보관함", systemImage: "photo.on.rectangle") { photosOpen = true }
+            Button("파일 선택", systemImage: "folder") { filesOpen = true }
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 32, height: 32)
+                .background(Color.white.opacity(0.12), in: Circle())
+        }
+        .accessibilityLabel("첨부")
+        .accessibilityIdentifier("attach")
+    }
+
+    /// Reads a picked file while its security scope is open. Nil if it cannot be read.
+    private static func readFile(_ url: URL) -> OutgoingFile? {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return OutgoingFile(name: url.lastPathComponent, data: data)
     }
 
     /// Engine dot, model label (bright) and effort label (dimmed). The engine name stands in for the model when it is the default.

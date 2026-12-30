@@ -4,6 +4,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use airis_core::api::{Api, Error, normalize_server};
+use airis_core::contract::{Side, Verdict, verify};
 use airis_core::sse::{Parser, Signal, Timing, run};
 use tokio::sync::mpsc;
 
@@ -142,4 +143,28 @@ async fn stream_stops_when_refused() {
     let mut seen = Vec::new();
     run(api, quick(), |s| seen.push(s)).await;
     assert_eq!(seen, [Signal::Unauthorized]);
+}
+
+#[tokio::test]
+async fn api_contract_is_checked_before_reading() {
+    // 서버가 다른 계약 버전을 말하면 목록도 이벤트도 읽지 않고 멈춘다.
+    let newer = fake(&["--api", "0.2"]);
+    let api = Api::new(&newer.1).unwrap();
+    assert!(matches!(verify(&api).await, Ok(Verdict::Mismatch { side: Side::AppOlder, .. })));
+    let mut seen = Vec::new();
+    run(api, quick(), |s| seen.push(s)).await;
+    assert_eq!(
+        seen,
+        [Signal::Mismatch { server: Some("0.2".into()), side: Side::AppOlder }]
+    );
+
+    // 예전 서버는 api 필드를 보내지 않는다.
+    let old = fake(&["--no-api"]);
+    let mut seen = Vec::new();
+    run(Api::new(&old.1).unwrap(), quick(), |s| seen.push(s)).await;
+    assert_eq!(seen, [Signal::Mismatch { server: None, side: Side::Unknown }]);
+
+    // 닿지 못하는 것은 불일치가 아니다.
+    let nobody = Api::new("http://127.0.0.1:1").unwrap();
+    assert_eq!(verify(&nobody).await.unwrap_err(), Error::Offline);
 }

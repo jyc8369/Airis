@@ -1,21 +1,49 @@
 import AirisCore
+import QuickLook
 import SwiftUI
 
 struct ChatView: View {
     let id: Int
 
     @Environment(AppModel.self) private var model
+    @State private var reportOpen = false
+    @State private var usageOpen = false
+    @State private var renaming: Conversation?
+    @State private var deleting: Conversation?
 
     var body: some View {
+        @Bindable var model = model
         let session = model.session
         let chat = session.chat?.id == id ? session.chat : nil
 
         VStack(spacing: 0) {
             TitleBar(title: chat?.info?.displayTitle ?? "대화", subtitle: session.link.message,
                      onBack: { model.path = [] }) {
-                EmptyView()
+                if let chat, let info = chat.info {
+                    Button {
+                        reportOpen = true
+                    } label: {
+                        ContextRing(usage: info.context)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("context-ring")
+                    Menu {
+                        Button("이름 바꾸기", systemImage: "pencil") { renaming = info }
+                        Button(info.archived ? "꺼내기" : "아카이브", systemImage: "archivebox") {
+                            session.setArchived(info.id, !info.archived)
+                        }
+                        Button("삭제", systemImage: "trash", role: .destructive) { deleting = info }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 19, weight: .medium))
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("대화 메뉴")
+                    .accessibilityIdentifier("chat-menu")
+                }
             }
             if let chat {
+                UsageLine(bars: session.bars) { usageOpen = true }
                 Transcript(chat: chat)
                 Composer(chat: chat)
             } else {
@@ -24,6 +52,27 @@ struct ChatView: View {
         }
         .foregroundStyle(Style.primary)
         .background(Style.background.ignoresSafeArea())
+        .onAppear { session.loadBars() }
+        .fullScreenCover(isPresented: $usageOpen) {
+            UsageView()
+        }
+        .sheet(isPresented: $reportOpen) {
+            if let info = session.chat?.info {
+                ContextReport(conversation: info, running: info.state.isActive) {
+                    session.compact(info.id)
+                    reportOpen = false
+                }
+            }
+        }
+        .modifier(ConversationDialogs(renaming: $renaming, deleting: $deleting))
+        .fullScreenCover(isPresented: Binding(
+            get: { model.previewURL != nil },
+            set: { if !$0 { model.previewURL = nil } }
+        )) {
+            if let url = model.previewURL {
+                FilePreview(url: url).ignoresSafeArea()
+            }
+        }
     }
 }
 
@@ -116,13 +165,21 @@ private struct EntryView: View {
 
     var body: some View {
         if entry.role == .user {
-            Text(entry.text)
-                .font(.callout)
-                .textSelection(.enabled)
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(entry.attachments.enumerated()), id: \.offset) { _, file in
+                    SentAttachment(file: file)
+                }
+                if !entry.text.isEmpty {
+                    Text(entry.text)
+                        .font(.callout)
+                        .textSelection(.enabled)
+                        // On the text only: an identifier on the whole bubble would hide the attachments' own.
+                        .accessibilityIdentifier("user-message")
+                }
+            }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .background(Style.bubble, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .accessibilityIdentifier("user-message")
                 .padding(.leading, 40)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         } else {
@@ -138,6 +195,26 @@ private struct EntryView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+}
+
+/// A file of a sent message. Its local copy is fetched when the row appears; until then it is a card.
+private struct SentAttachment: View {
+    let file: Attachment
+
+    @Environment(AppModel.self) private var model
+    @State private var url: URL?
+
+    var body: some View {
+        AttachmentTile(name: file.name, size: file.size, fileURL: url, layout: .bubble, onOpen: {
+            Task {
+                let target: URL?
+                if let url { target = url } else { target = await model.localFile(file) }
+                url = target
+                if let target { model.previewURL = target }
+            }
+        })
+        .task(id: file.id) { url = await model.localFile(file) }
     }
 }
 

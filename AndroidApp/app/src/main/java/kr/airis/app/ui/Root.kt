@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kr.airis.app.AirisApp
 import kr.airis.app.Notifications
+import kr.airis.core.ApiStatus
 import kr.airis.core.Link
 
 @Composable
@@ -140,6 +141,14 @@ fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications:
             }
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp)) {
                 Snackbar(it, containerColor = Surface2, contentColor = Ink)
+            }
+            // Shown over every screen while the server speaks another API; hidden only while settings are open.
+            (state.api as? ApiStatus.Blocked)?.takeIf { !settingsOpen }?.let {
+                ApiBlockedDialog(
+                    verdict = it.verdict,
+                    onRecheck = app.session::reconnect,
+                    onSettings = { settingsOpen = true },
+                )
             }
         }
     }

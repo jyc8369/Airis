@@ -104,7 +104,7 @@ struct SettingsView: View {
         Task {
             do {
                 // Health and the list are both read: together they tell a wrong address from a refused one.
-                let version = try await client.health()
+                let version = try await client.health().version ?? "알 수 없음"
                 _ = try await client.list()
                 message = ("연결되었습니다. 서버 버전 \(version)", true)
             } catch {

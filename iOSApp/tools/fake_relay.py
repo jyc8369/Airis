@@ -3,13 +3,20 @@
 
 DesktopApp/tools/fake_relay.py에 --host, /v1/health, 엔진 오류 답을 더한 것. iOS UI 시험용이다.
 메시지에 "느리게"가 있으면 멈출 때까지(최대 60초) 답을 이어 쓰고, "한도"가 있으면 한도 오류를 돌려준다.
+--seed 는 화면 촬영용 대화 세 개(컨텍스트 42%, 아카이브 된 대화 등)를 미리 넣는다.
 """
-import argparse, json, queue, threading, time
+import argparse, base64, json, queue, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote, urlsplit, parse_qs
 
 lock = threading.RLock()
 convs, streams = {}, []
-counter = {"n": 0, "id": 100, "events": 0}
+files = {}
+counter = {"n": 0, "id": 100, "events": 0, "file": 0}
+WINDOW = 200000
+# Real files for the screenshots: a 160x100 PNG and a one-page PDF.
+SAMPLE_PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAKAAAABkCAIAAACO1KzYAAABD0lEQVR42u3cMQ0AIAxFwQpDCZpQgjBEMNVDhw7NJew/ebc2xD6v/P5d5We3ZzeEBiw0YKEBAwZsF7BdwHYBAxYasNCAhQZsF7BdwHYBAxYasNCAhQYMuBVYrNm7gAELDVhowIAB2wVsF7BdwICFBiw0YKEB2wVsF7BdwICFBiw0YKEBA+4FFstVpdCAhQYMGLBdwHYB2wUMWGjAQgMWGrBdwHYB2wUMWGjAQgMWGjBgwHb9k2XXVaVdwICFBiw0YKEB2wVsF7BdwICFBiw0YKEB2wVsF7BdwICFBiw0YKH9kwXJVaVdwHYB2wUMWGjAQgMWGrBdwHYB2wUMWGjAQgMWGjBgwHYB2wUMWOjRuwmEycWvAKQhbgAAAABJRU5ErkJggg==")
+SAMPLE_PDF = base64.b64decode("JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCAzMDAgMTYwXSAvQ29udGVudHMgNCAwIFIgL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgNSAwIFIgPj4gPj4gPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0xlbmd0aCA0MyA+PgpzdHJlYW0KQlQgL0YxIDI0IFRmIDQwIDkwIFRkIChBaXJpcyBtaW51dGVzKSBUaiBFVAplbmRzdHJlYW0KZW5kb2JqCjUgMCBvYmoKPDwgL1R5cGUgL0ZvbnQgL1N1YnR5cGUgL1R5cGUxIC9CYXNlRm9udCAvSGVsdmV0aWNhID4+CmVuZG9iagp4cmVmCjAgNgowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMDkgMDAwMDAgbiAKMDAwMDAwMDA1OCAwMDAwMCBuIAowMDAwMDAwMTE1IDAwMDAwIG4gCjAwMDAwMDAyNDEgMDAwMDAgbiAKMDAwMDAwMDMzNCAwMDAwMCBuIAp0cmFpbGVyCjw8IC9TaXplIDYgL1Jvb3QgMSAwIFIgPj4Kc3RhcnR4cmVmCjQwNAolJUVPRgo=")
 
 REPLY = """## 답
 
@@ -58,12 +65,28 @@ def notify(cid, kind, **extra):
             q.put(event)
 
 
-def add(c, role, text, stopped=False):
+def add(c, role, text, stopped=False, attachments=None):
     entry = {"seq": len(c["entries"]) + 1, "role": role, "engine": c["info"]["engine"], "text": text,
-             "ok": True, "stopped": stopped, "error": None, "time": now()}
+             "ok": True, "stopped": stopped, "error": None, "time": now(), "attachments": attachments or []}
     c["entries"].append(entry)
     c["info"]["updated"] = entry["time"]
     notify(c["info"]["id"], "message", entry=entry)
+
+
+def context_of(c):
+    ctx = c["info"].get("context") or {}
+    return ctx
+
+
+def set_context(c, used, parts=None):
+    old = context_of(c)
+    c["info"]["context"] = {
+        "used": used, "window": WINDOW, "model": c["info"].get("model"),
+        "compactions": old.get("compactions", 0), "updated": now(),
+        "parts": parts or [{"name": "대화", "tokens": used * 6 // 10},
+                           {"name": "파일", "tokens": used * 3 // 10},
+                           {"name": "시스템", "tokens": used - used * 9 // 10}],
+    }
 
 
 def turn(cid):
@@ -98,10 +121,105 @@ def turn(cid):
         text = c["partial"]
         c["partial"], c["status"] = "", None
         add(c, "assistant", text, stopped)
+        set_context(c, 12345 + 1000 * len(c["entries"]))
         notify(cid, "done", done={"ok": True, "text": text, "stopped": stopped, "error": None,
                                   "model": "fake-model", "effort": "high", "thinking": None, "context": 12345})
         info["state"] = "idle"
         notify(cid, "changed", info=dict(info))
+
+
+def compact(cid):
+    c = convs[cid]
+    info = c["info"]
+    notify(cid, "turn_started")
+    info["state"] = "running"
+    notify(cid, "changed", info=dict(info))
+    c["status"] = "컨텍스트 압축 중"
+    notify(cid, "status", text="컨텍스트 압축 중")
+    time.sleep(1.5)
+    with lock:
+        ctx = context_of(c)
+        used = max((ctx.get("used") or 0) // 3, 1000)
+        set_context(c, used)
+        info["context"]["compactions"] = ctx.get("compactions", 0) + 1
+        c["status"] = None
+        add(c, "assistant", "대화 내용을 줄여 컨텍스트를 압축했습니다.")
+        notify(cid, "done", done={"ok": True, "text": "", "stopped": False, "error": None,
+                                  "model": None, "effort": None, "thinking": None, "context": used})
+        info["state"] = "idle"
+        notify(cid, "changed", info=dict(info))
+
+
+def seed_file(name, data):
+    """Stores a sample file and returns the attachment as a message names it."""
+    with lock:
+        counter["file"] += 1
+        fid = "f%d" % counter["file"]
+        files[fid] = {"name": name, "size": len(data), "data": data}
+    return {"id": fid, "name": name, "size": len(data)}
+
+
+AGENT_STATUSES = ["문서 3개 읽는 중", "관련 문서 찾는 중", "요약 정리 중"]
+
+
+def tick_agents(cid):
+    """Changes the status text of running agents now and then, announcing each change."""
+    n = 0
+    while True:
+        time.sleep(4)
+        with lock:
+            c = convs.get(cid)
+            if not c:
+                return
+            n += 1
+            for i, agent in enumerate(c["info"].get("agents", [])):
+                if agent["state"] == "running":
+                    agent["status"] = AGENT_STATUSES[(n + i) % len(AGENT_STATUSES)]
+            notify(cid, "changed", info=dict(c["info"]))
+
+
+def seed_agents(cid):
+    t = now()
+    convs[cid]["info"]["agents"] = [
+        {"id": "a1", "title": "자료 조사", "state": "running", "started": t - 95000, "ended": None,
+         "status": AGENT_STATUSES[0]},
+        {"id": "a2", "title": "테스트 작성", "state": "running", "started": t - 40000, "ended": None,
+         "status": "단위 시험 초안 작성 중"},
+        {"id": "a3", "title": "용어 정리", "state": "done", "started": t - 300000, "ended": t - 200000, "status": None},
+        {"id": "a4", "title": "빌드 확인", "state": "failed", "started": t - 260000, "ended": t - 230000,
+         "status": "컴파일 오류 2건"},
+    ]
+    threading.Thread(target=tick_agents, args=(cid,), daemon=True).start()
+
+
+def seed():
+    """Conversations for the screenshots: a 42% context, a 75% one, an archived one at 95%."""
+    specs = [
+        ("디자인 리뷰", "claude", "opus", 84000, 1, 0, False, [
+            ("user", "README 정리해 줘", []),
+            ("assistant", "## 정리\n\n- 화면 구성은 **그대로** 둡니다.\n- 색은 `Style.swift`를 따릅니다.", []),
+            ("user", "이 캡처와 회의록도 같이 봐 줘", [seed_file("캡처 2026-12-27.png", SAMPLE_PNG),
+                                              seed_file("회의록.pdf", SAMPLE_PDF)]),
+        ]),
+        ("버그 조사", "codex", "gpt", 150000, 0, 0, False, [
+            ("user", "목록이 가끔 비는 이유를 찾아 줘", []),
+        ]),
+        ("지난 주 정리", "grok", "grok-x", 190000, 2, 0, True, [
+            ("user", "지난 주 메모를 정리해 줘", []),
+        ]),
+    ]
+    for title, engine, model, used, compactions, _, archived, messages in specs:
+        counter["id"] += 1
+        cid = counter["id"]
+        info = {"id": cid, "title": title, "engine": engine, "model": model, "effort": None,
+                "state": "idle", "updated": now() - cid * 60000, "archived": archived}
+        convs[cid] = {"info": info, "entries": [], "partial": "", "status": None, "stop": threading.Event()}
+        for role, text, atts in messages:
+            add(convs[cid], role, text, attachments=atts)
+        set_context(convs[cid], used)
+        info["context"]["compactions"] = compactions
+        info["context"]["model"] = model
+    seed_agents(101)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -116,15 +234,43 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def body(self):
+    def raw(self):
         length = int(self.headers.get("Content-Length") or 0)
-        return json.loads(self.rfile.read(length) or b"{}")
+        return self.rfile.read(length)
+
+    def body(self):
+        return json.loads(self.raw() or b"{}")
 
     def handle_any(self):
-        path = self.path.split("?")[0].strip("/").split("/")
+        parts = urlsplit(self.path)
+        path = parts.path.strip("/").split("/")
+        query = parse_qs(parts.query)
+        if path == ["v1", "attachments"] and self.command == "POST":
+            # Binary body: must not be parsed as JSON.
+            data = self.raw()
+            name = query.get("name", ["file"])[0]
+            with lock:
+                counter["file"] += 1
+                fid = "f%d" % counter["file"]
+                files[fid] = {"name": name, "size": len(data), "data": data}
+            return self.reply(200, {"id": fid, "name": name, "size": len(data)})
+        if path[:2] == ["v1", "attachments"] and len(path) == 3 and self.command == "GET":
+            with lock:
+                f = files.get(path[2])
+            if not f:
+                return self.reply(404, {"error": "not_found", "message": "파일이 없습니다."})
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(f["data"])))
+            self.end_headers()
+            self.wfile.write(f["data"])
+            return
         body = self.body()
         if path == ["v1", "health"]:
-            return self.reply(200, {"ok": True, "version": "fake"})
+            health = {"ok": True, "version": "fake"}
+            if not args.no_api:
+                health["api"] = args.api
+            return self.reply(200, health)
         if path == ["v1", "events"]:
             return self.events()
         if path == ["v1", "usage"]:
@@ -143,7 +289,8 @@ class Handler(BaseHTTPRequestHandler):
                 counter["id"] += 1
                 cid = counter["id"]
                 info = {"id": cid, "title": body.get("title") or "", "engine": body["engine"],
-                        "model": body.get("model"), "effort": body.get("effort"), "state": "idle", "updated": now()}
+                        "model": body.get("model"), "effort": body.get("effort"), "state": "idle",
+                        "updated": now(), "archived": False}
                 convs[cid] = {"info": info, "entries": [], "partial": "", "status": None, "stop": threading.Event()}
                 notify(cid, "changed", info=dict(info))
                 return self.reply(200, info)
@@ -157,19 +304,34 @@ class Handler(BaseHTTPRequestHandler):
                 c["stop"].set()
                 del convs[cid]
                 notify(cid, "deleted")
+            elif self.command == "PATCH" and action is None:
+                if "title" in body and body["title"] is not None:
+                    c["info"]["title"] = body["title"]
+                if "archived" in body and body["archived"] is not None:
+                    c["info"]["archived"] = bool(body["archived"])
+                notify(cid, "changed", info=dict(c["info"]))
+                return self.reply(200, c["info"])
             elif self.command == "GET":
                 return self.reply(200, {"info": c["info"], "entries": c["entries"], "partial": c["partial"],
                                         "status": c["status"], "cursor": counter["n"]})
             elif action == "messages":
                 running = c["info"]["state"] == "running"
+                text = body.get("text", "")
+                atts = [{"id": f, "name": files[f]["name"], "size": files[f]["size"]}
+                        for f in body.get("attachments", []) if f in files]
                 if not c["info"]["title"]:
-                    c["info"]["title"] = body["text"].strip().splitlines()[0][:40]
-                add(c, "user", body["text"])
+                    first = (text or (atts[0]["name"] if atts else "새 대화")).strip().splitlines()
+                    c["info"]["title"] = (first[0] if first else "새 대화")[:40]
+                add(c, "user", text, attachments=atts)
                 if not running:
                     c["info"]["state"] = "running"
                     c["stop"] = threading.Event()
                     notify(cid, "changed", info=dict(c["info"]))
                     threading.Thread(target=turn, args=(cid,), daemon=True).start()
+            elif action == "compact":
+                if c["info"]["state"] == "running":
+                    return self.reply(409, {"error": "busy", "message": "작업 중에는 압축할 수 없습니다."})
+                threading.Thread(target=compact, args=(cid,), daemon=True).start()
             elif action == "interrupt":
                 c["stop"].set()
             elif action == "engine":
@@ -208,7 +370,7 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 streams.remove(q)
 
-    do_GET = do_POST = do_DELETE = handle_any
+    do_GET = do_POST = do_DELETE = do_PATCH = handle_any
 
 
 parser = argparse.ArgumentParser()
@@ -217,7 +379,13 @@ parser.add_argument("--port", type=int, default=8788)
 parser.add_argument("--flaky", action="store_true")
 parser.add_argument("--no-models", action="store_true")
 parser.add_argument("--no-usage", action="store_true")
+# API 계약 버전. --api 0.2로 불일치를 흉내 내고, --no-api로 예전 서버(필드 없음)를 흉내 낸다.
+parser.add_argument("--api", default="0.1")
+parser.add_argument("--no-api", action="store_true")
+parser.add_argument("--seed", action="store_true", help="화면 촬영용 대화를 미리 넣는다")
 args = parser.parse_args()
+if args.seed:
+    seed()
 server = ThreadingHTTPServer((args.host, args.port), Handler)
 server.daemon_threads = True
 print(f"http://{args.host}:{server.server_address[1]}", flush=True)

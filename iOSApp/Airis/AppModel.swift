@@ -10,6 +10,10 @@ final class AppModel {
 
     /// Unsent text per conversation.
     var drafts: [Int: String] = [:]
+    /// Files picked for the next message, per conversation. Not sent yet.
+    var attachments: [Int: [OutgoingFile]] = [:]
+    /// The file QuickLook shows, when the user opens an attachment.
+    var previewURL: URL?
     var settingsOpen = false
     /// The open conversation, driven by the navigation stack.
     var path: [Int] = [] {
@@ -61,13 +65,55 @@ final class AppModel {
 
     func send(_ id: Int) {
         let text = (drafts[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.isEmpty { return }
+        let files = attachments[id] ?? []
+        if text.isEmpty && files.isEmpty { return }
+        // The command is not a message: it asks the server to compact.
+        if text == "/compact" && files.isEmpty {
+            drafts[id] = ""
+            session.compact(id)
+            return
+        }
         Notifications.ask()
         drafts[id] = ""
-        session.send(id, text) { [weak self] accepted in
-            guard let self, !accepted, (drafts[id] ?? "").isEmpty else { return }
-            drafts[id] = text
+        attachments[id] = []
+        session.send(id, text, files: files) { [weak self] accepted in
+            guard let self, !accepted else { return }
+            if (drafts[id] ?? "").isEmpty { drafts[id] = text }
+            if (attachments[id] ?? []).isEmpty { attachments[id] = files }
         }
+    }
+
+    /// Adds files to the next message. Over the limits, nothing is added and the user is told why.
+    func addAttachments(_ id: Int, _ new: [OutgoingFile]) {
+        let all = (attachments[id] ?? []) + new
+        if let problem = attachmentProblem(count: all.count, bytes: all.map { $0.data.count }) {
+            session.notice = problem
+            return
+        }
+        for file in new { try? AttachmentFiles.storePicked(file) }
+        attachments[id] = all
+    }
+
+    /// The local copy of a received file, downloaded once and kept. Nil when it cannot be had
+    /// (no id from an older server, or the download failed); the caller then shows a plain card.
+    func localFile(_ file: Attachment) async -> URL? {
+        guard let id = file.id, !id.isEmpty else { return nil }
+        let url = AttachmentFiles.receivedPath(id: id, name: file.name)
+        if FileManager.default.fileExists(atPath: url.path) { return url }
+        guard let data = try? await session.attachmentData(id) else { return nil }
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url, options: .atomic)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    func removeAttachment(_ id: Int, at index: Int) {
+        guard var files = attachments[id], files.indices.contains(index) else { return }
+        files.remove(at: index)
+        attachments[id] = files
     }
 
     func enteredForeground() {

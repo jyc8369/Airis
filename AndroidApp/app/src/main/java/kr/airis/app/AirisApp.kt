@@ -51,8 +51,8 @@ class AirisApp : Application() {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 foreground.value = true
-                // Do not make the user sit out a long backoff.
-                if (session.state.value.link == Link.OFFLINE) session.reconnect()
+                // Re-checks the API contract and the stream at once, without waiting out a backoff.
+                session.reconnect()
             }
 
             override fun onStop(owner: LifecycleOwner) { foreground.value = false }

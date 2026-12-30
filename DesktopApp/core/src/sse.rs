@@ -5,6 +5,7 @@ use futures_util::StreamExt;
 use serde_json::Value;
 
 use crate::api::{Api, Error};
+use crate::contract::{self, Side, Verdict};
 
 const MAX_EVENT: usize = 8 * 1024 * 1024;
 
@@ -57,6 +58,8 @@ pub enum Signal {
     Connected,
     Offline,
     Unauthorized,
+    /// 서버의 API 계약 버전이 앱과 다르다. 연결을 멈춘다.
+    Mismatch { server: Option<String>, side: Side },
     Event(Value),
 }
 
@@ -81,32 +84,44 @@ impl Default for Timing {
     }
 }
 
-/// 끊길 때마다 늘어나는 간격으로 다시 연결한다. 서버가 거부하면(401) 멈춘다.
+/// 끊길 때마다 늘어나는 간격으로 다시 연결한다. 서버가 거부하면(401) 멈추고,
+/// API 계약 버전이 다르면 멈춘다. 읽기 전에 매번 버전을 확인한다.
 pub async fn run(api: Api, timing: Timing, mut sink: impl FnMut(Signal) + Send) {
     let mut wait = timing.backoff_min;
     loop {
-        match api.events(timing.ping).await {
-            Ok(response) => {
-                sink(Signal::Connected);
-                let mut stream = response.bytes_stream();
-                let mut parser = Parser::default();
-                while let Ok(Some(Ok(chunk))) = tokio::time::timeout(timing.idle, stream.next()).await {
-                    // 무언가 받았으면 살아 있는 연결이었다.
-                    wait = timing.backoff_min;
-                    let Ok(events) = parser.push(&chunk) else { break };
-                    for data in events {
-                        if let Ok(value) = serde_json::from_str(&data) {
-                            sink(Signal::Event(value));
-                        }
-                    }
-                }
-                sink(Signal::Offline);
+        match contract::verify(&api).await {
+            Ok(Verdict::Mismatch { server, side }) => {
+                sink(Signal::Mismatch { server, side });
+                return;
             }
             Err(Error::Unauthorized) => {
                 sink(Signal::Unauthorized);
                 return;
             }
             Err(_) => sink(Signal::Offline),
+            Ok(Verdict::Match) => match api.events(timing.ping).await {
+                Ok(response) => {
+                    sink(Signal::Connected);
+                    let mut stream = response.bytes_stream();
+                    let mut parser = Parser::default();
+                    while let Ok(Some(Ok(chunk))) = tokio::time::timeout(timing.idle, stream.next()).await {
+                        // 무언가 받았으면 살아 있는 연결이었다.
+                        wait = timing.backoff_min;
+                        let Ok(events) = parser.push(&chunk) else { break };
+                        for data in events {
+                            if let Ok(value) = serde_json::from_str(&data) {
+                                sink(Signal::Event(value));
+                            }
+                        }
+                    }
+                    sink(Signal::Offline);
+                }
+                Err(Error::Unauthorized) => {
+                    sink(Signal::Unauthorized);
+                    return;
+                }
+                Err(_) => sink(Signal::Offline),
+            },
         }
         tokio::time::sleep(wait).await;
         wait = (wait * 2).min(timing.backoff_max);

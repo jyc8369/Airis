@@ -4,6 +4,15 @@ use std::time::Duration;
 use reqwest::{Client, Method, StatusCode, Url, redirect};
 use serde_json::{Value, json};
 
+/// 서버의 /v1/health 답.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Health {
+    pub ok: bool,
+    pub version: Option<String>,
+    /// 서버가 알리는 API 계약 버전. 없으면 None.
+    pub api: Option<String>,
+}
+
 /// 정해 둔 서버는 없다. 사용자가 입력한다.
 pub const DEFAULT_SERVER: &str = "";
 
@@ -80,6 +89,28 @@ impl Api {
             .json()
             .await
             .map_err(|_| Error::Refused("서버의 답을 읽을 수 없습니다.".into()))
+    }
+
+    /// API 계약 버전 (GET /v1/health). 404나 JSON이 아닌 답은 `api`가 없는 예전 서버로 본다.
+    pub async fn health(&self) -> Result<Health, Error> {
+        let response = self
+            .http
+            .get(format!("{}/v1/health", self.base))
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|_| Error::Offline)?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(Health::default());
+        }
+        // 읽다가 끊기면 연결 문제이고, JSON이 아니면 예전 서버로 본다.
+        let text = check(response).await?.text().await.map_err(|_| Error::Offline)?;
+        let body: Value = serde_json::from_str(&text).unwrap_or_default();
+        Ok(Health {
+            ok: body["ok"] == true,
+            version: body["version"].as_str().map(str::to_string),
+            api: body["api"].as_str().map(str::to_string),
+        })
     }
 
     pub async fn list(&self) -> Result<Value, Error> {

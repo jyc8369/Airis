@@ -34,9 +34,15 @@ public struct Conversation: Codable, Equatable, Identifiable, Sendable {
     public var state: RunState
     /// Unix milliseconds.
     public var updated: Int64
+    public var archived: Bool
+    /// Context window use. Nil on servers that do not report it.
+    public var context: ContextUsage?
+    /// Sub-agents of this conversation. Empty on servers that do not report them.
+    public var agents: [Agent]
 
     public init(id: Int, title: String = "", engine: Engine, model: String? = nil, effort: String? = nil,
-                state: RunState = .idle, updated: Int64 = 0) {
+                state: RunState = .idle, updated: Int64 = 0, archived: Bool = false, context: ContextUsage? = nil,
+                agents: [Agent] = []) {
         self.id = id
         self.title = title
         self.engine = engine
@@ -44,6 +50,9 @@ public struct Conversation: Codable, Equatable, Identifiable, Sendable {
         self.effort = effort
         self.state = state
         self.updated = updated
+        self.archived = archived
+        self.context = context
+        self.agents = agents
     }
 
     public init(from decoder: Decoder) throws {
@@ -55,7 +64,13 @@ public struct Conversation: Codable, Equatable, Identifiable, Sendable {
         effort = try c.decodeIfPresent(String.self, forKey: .effort)
         state = try c.decodeIfPresent(RunState.self, forKey: .state) ?? .idle
         updated = try c.decodeIfPresent(Int64.self, forKey: .updated) ?? 0
+        archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
+        context = try c.decodeIfPresent(ContextUsage.self, forKey: .context)
+        agents = try c.decodeIfPresent([Agent].self, forKey: .agents) ?? []
     }
+
+    /// How many sub-agents are working now.
+    public var runningAgents: Int { agents.filter { $0.state == .running }.count }
 
     public var displayTitle: String {
         title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "새 대화" : title
@@ -88,6 +103,140 @@ public enum Role: String, Codable, Sendable {
     case user, assistant
 }
 
+/// A sub-agent of a conversation: a piece of work handed to another agent. Times are Unix milliseconds.
+public struct Agent: Codable, Equatable, Identifiable, Sendable {
+    public enum State: String, Codable, Sendable {
+        case running, done, failed
+
+        /// Unknown values count as finished, never as still working.
+        public init(from decoder: Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = State(rawValue: value) ?? .done
+        }
+    }
+
+    public var id: String
+    public var title: String
+    public var state: State
+    public var started: Int64
+    public var ended: Int64?
+    /// What the agent is doing now, in a short Korean sentence.
+    public var status: String?
+
+    public init(id: String, title: String, state: State = .running, started: Int64 = 0, ended: Int64? = nil, status: String? = nil) {
+        self.id = id
+        self.title = title
+        self.state = state
+        self.started = started
+        self.ended = ended
+        self.status = status
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        state = try c.decodeIfPresent(State.self, forKey: .state) ?? .done
+        started = try c.decodeIfPresent(Int64.self, forKey: .started) ?? 0
+        ended = try c.decodeIfPresent(Int64.self, forKey: .ended)
+        status = try c.decodeIfPresent(String.self, forKey: .status)
+    }
+
+    /// Seconds from start to now, or to the end once it has ended.
+    public func elapsed(now: Int64) -> Int64 {
+        max(((ended ?? now) - started) / 1000, 0)
+    }
+}
+
+/// A file sent with a message, as the server describes it. `id` names the file for `GET /v1/attachments/{id}`;
+/// older servers do not send it, so the file cannot be fetched again.
+public struct Attachment: Codable, Equatable, Sendable {
+    public var id: String?
+    public var name: String
+    public var size: Int64
+
+    public init(id: String? = nil, name: String, size: Int64) {
+        self.id = id
+        self.name = name
+        self.size = size
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        size = try c.decodeIfPresent(Int64.self, forKey: .size) ?? 0
+    }
+}
+
+/// Context window use of a conversation. `window` is nil when the server does not know it.
+public struct ContextUsage: Codable, Equatable, Sendable {
+    public var used: Int64
+    public var window: Int64?
+    public var model: String?
+    public var compactions: Int
+    /// Unix milliseconds of the last refresh.
+    public var updated: Int64
+    public var parts: [ContextPart]
+
+    public init(used: Int64, window: Int64? = nil, model: String? = nil, compactions: Int = 0,
+                updated: Int64 = 0, parts: [ContextPart] = []) {
+        self.used = used
+        self.window = window
+        self.model = model
+        self.compactions = compactions
+        self.updated = updated
+        self.parts = parts
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        used = try c.decodeIfPresent(Int64.self, forKey: .used) ?? 0
+        window = try c.decodeIfPresent(Int64.self, forKey: .window)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        compactions = try c.decodeIfPresent(Int.self, forKey: .compactions) ?? 0
+        updated = try c.decodeIfPresent(Int64.self, forKey: .updated) ?? 0
+        parts = try c.decodeIfPresent([ContextPart].self, forKey: .parts) ?? []
+    }
+
+    /// 0...100, or nil without a window size.
+    public var percent: Double? {
+        guard let window, window > 0 else { return nil }
+        return clampPercent(Double(used) / Double(window) * 100)
+    }
+
+    /// Tokens left in the window, or nil without a window size.
+    public var remaining: Int64? {
+        window.map { max($0 - used, 0) }
+    }
+}
+
+public struct ContextPart: Codable, Equatable, Sendable {
+    public var name: String
+    public var tokens: Int64
+
+    public init(name: String, tokens: Int64) {
+        self.name = name
+        self.tokens = tokens
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        tokens = try c.decodeIfPresent(Int64.self, forKey: .tokens) ?? 0
+    }
+}
+
+/// 70% 이상은 주의(주황), 90% 이상은 위험(빨강).
+public enum ContextLevel: Equatable, Sendable {
+    case normal, warn, danger
+
+    public init(percent: Double?) {
+        guard let percent else { self = .normal; return }
+        if percent >= 90 { self = .danger } else if percent >= 70 { self = .warn } else { self = .normal }
+    }
+}
+
 public struct Entry: Codable, Equatable, Identifiable, Sendable {
     public var seq: Int
     public var role: Role
@@ -97,11 +246,12 @@ public struct Entry: Codable, Equatable, Identifiable, Sendable {
     public var stopped: Bool
     public var error: String?
     public var time: Int64
+    public var attachments: [Attachment]
 
     public var id: Int { seq }
 
     public init(seq: Int, role: Role, engine: Engine, text: String = "", ok: Bool = true,
-                stopped: Bool = false, error: String? = nil, time: Int64 = 0) {
+                stopped: Bool = false, error: String? = nil, time: Int64 = 0, attachments: [Attachment] = []) {
         self.seq = seq
         self.role = role
         self.engine = engine
@@ -110,6 +260,7 @@ public struct Entry: Codable, Equatable, Identifiable, Sendable {
         self.stopped = stopped
         self.error = error
         self.time = time
+        self.attachments = attachments
     }
 
     public init(from decoder: Decoder) throws {
@@ -122,6 +273,7 @@ public struct Entry: Codable, Equatable, Identifiable, Sendable {
         stopped = try c.decodeIfPresent(Bool.self, forKey: .stopped) ?? false
         error = try c.decodeIfPresent(String.self, forKey: .error)
         time = try c.decodeIfPresent(Int64.self, forKey: .time) ?? 0
+        attachments = try c.decodeIfPresent([Attachment].self, forKey: .attachments) ?? []
     }
 }
 

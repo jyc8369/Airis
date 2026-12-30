@@ -20,6 +20,8 @@ class FakeRelay(private val pingUnitMs: Long = 1000) : AutoCloseable {
     private val streams = CopyOnWriteArrayList<LinkedBlockingQueue<String>>()
 
     @Volatile var list = "[]"
+    /** The API version GET /v1/health reports; null omits the field, like an old server. */
+    @Volatile var api: String? = API_VERSION
     /** Answers every request with 401, like a server that refuses the client. */
     @Volatile var refuse = false
     /** Null answers 404, like a server without the route. */
@@ -48,6 +50,7 @@ class FakeRelay(private val pingUnitMs: Long = 1000) : AutoCloseable {
         if (body.isNotEmpty()) bodies += body
         val id = Regex("/v1/conversations/(\\d+)").find(path)?.groupValues?.get(1)?.toLong()
         when {
+            path == "/v1/health" -> reply(x, 200, healthBody())
             path == "/v1/events" -> events(x)
             path == "/v1/usage" -> reply(x, if (usage == null) 404 else 200, usage ?: "{}")
             path == "/v1/models" -> reply(x, if (models == null) 404 else 200, models ?: "{}")
@@ -69,6 +72,8 @@ class FakeRelay(private val pingUnitMs: Long = 1000) : AutoCloseable {
             else -> reply(x, 404, "{}")
         }
     }
+
+    private fun healthBody() = api?.let { """{"ok":true,"version":"0.1.0","api":"$it"}""" } ?: """{"ok":true,"version":"0.1.0"}"""
 
     private fun reply(x: HttpExchange, status: Int, body: String) {
         val bytes = body.toByteArray()

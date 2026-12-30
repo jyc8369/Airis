@@ -136,7 +136,53 @@ class SessionTest {
         connect()
         await { it.link == Link.AUTH_FAILED }
         delay(1500)
-        assertEquals(1, relay.requests.count { it.contains("/v1/events") })
+        assertEquals(1, relay.requests.count { it == "GET /v1/health" })
+        assertEquals(0, relay.requests.count { it.contains("/v1/events") })
+    }
+
+    @Test fun apiMismatchBlocksAndLoadsNothing() = runBlocking {
+        relay.api = "0.2"
+        relay.list = "[$idle]"
+        connect()
+        await { it.api is ApiStatus.Blocked }
+        val blocked = session.state.value.api as ApiStatus.Blocked
+        assertEquals(ApiVerdict.Mismatch("0.2", ApiSide.APP_OLDER), blocked.verdict)
+        delay(300)
+        assertEquals(listOf("GET /v1/health"), relay.requests.filter { it.contains("/v1/") }.take(1))
+        assertTrue(relay.requests.none { it.contains("/v1/conversations") || it.contains("/v1/events") || it.contains("/v1/models") || it.contains("/v1/usage") })
+        assertTrue(session.state.value.conversations.isEmpty())
+
+        val results = CopyOnWriteArrayList<Boolean>()
+        main { session.send(1, "막힘", results::add) }
+        until { results.toList() == listOf(false) }
+        assertTrue(relay.bodies.isEmpty())
+    }
+
+    @Test fun missingApiFieldBlocks() = runBlocking {
+        relay.api = null
+        connect()
+        await { it.api is ApiStatus.Blocked }
+        assertEquals(ApiVerdict.Mismatch(null, ApiSide.UNKNOWN), (session.state.value.api as ApiStatus.Blocked).verdict)
+    }
+
+    @Test fun recheckAfterServerFixUnblocks() = runBlocking {
+        relay.api = "0.2"
+        relay.list = "[$idle]"
+        connect()
+        await { it.api is ApiStatus.Blocked }
+        relay.api = API_VERSION
+        main { session.reconnect() }
+        await { it.api == ApiStatus.Ok && it.listLoaded }
+        assertEquals(ApiStatus.Ok, session.state.value.api)
+    }
+
+    @Test fun networkErrorIsNotAMismatch() = runBlocking {
+        main {
+            session.configure(ServerConfig("http://127.0.0.1:1"))
+            session.setWanted(true, 60)
+        }
+        await { it.link == Link.OFFLINE }
+        assertEquals(ApiStatus.Unchecked, session.state.value.api)
     }
 
     @Test fun createDeleteAndEngineConflict() = runBlocking {

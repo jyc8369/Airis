@@ -8,6 +8,11 @@ public enum LinkState: Equatable, Sendable {
     case notConfigured, idle, connecting, online, offline, authFailed
 }
 
+/// Result of the API contract check. Until a check passes, nothing is read from the server.
+public enum ApiStatus: Equatable, Sendable {
+    case unchecked, ok, blocked(ApiMismatch)
+}
+
 /// The single owner of server state.
 @MainActor @Observable
 public final class RelaySession {
@@ -15,13 +20,25 @@ public final class RelaySession {
     public private(set) var listLoaded = false
     public private(set) var chat: ChatState?
     public private(set) var link = LinkState.notConfigured
+    /// The server's API contract version against this app's. A mismatch blocks every request.
+    public private(set) var apiStatus = ApiStatus.unchecked
     public private(set) var models: ModelCatalog = [:]
     /// A message to show once.
     public var notice: String?
     /// 구독 사용량 화면의 상태.
     public private(set) var usage = UsageState.loading
+    /// 대화 화면의 사용량 줄. nil은 아직 읽지 않았다는 뜻이다.
+    public private(set) var bars: [UsageBar]?
 
     public var anyRunning: Bool { conversations.contains { $0.state.isActive } }
+
+    /// The mismatch to show, or nil when the server speaks this app's API contract.
+    public var apiMismatch: ApiMismatch? {
+        if case .blocked(let mismatch) = apiStatus { return mismatch }
+        return nil
+    }
+
+    private var blocked: Bool { apiMismatch != nil }
 
     @ObservationIgnored public var onTurnFinished: (Conversation, Done?) -> Void = { _, _ in }
     /// Called after the list changes, with the conversations that are working.
@@ -55,6 +72,7 @@ public final class RelaySession {
         chat = nil
         models = [:]
         notice = nil
+        apiStatus = .unchecked
         link = api == nil ? .notConfigured : .idle
         activeChanged()
         restart()
@@ -89,8 +107,17 @@ public final class RelaySession {
             var wait = retryBase
             while !Task.isCancelled {
                 do {
+                    // Read nothing from the server before its API contract is known to match.
+                    let health = try await api.health()
+                    guard let self, !Task.isCancelled, generation == self.generation else { return }
+                    if let mismatch = judgeApi(health.api) {
+                        self.apiStatus = .blocked(mismatch)
+                        self.link = .idle
+                        return
+                    }
+                    self.apiStatus = .ok
                     for try await item in api.events(ping: ping) {
-                        guard let self, !Task.isCancelled, generation == self.generation else { return }
+                        guard !Task.isCancelled, generation == self.generation else { return }
                         switch item {
                         case .open:
                             wait = retryBase
@@ -146,7 +173,7 @@ public final class RelaySession {
 
     /// Quiet on failure: without the list the pickers simply offer the default.
     public func loadModels() {
-        guard let api = client else { return }
+        guard let api = client, !blocked else { return }
         let generation = generation
         Task {
             guard let fetched = try? await api.models(), generation == self.generation else { return }
@@ -160,6 +187,7 @@ public final class RelaySession {
             usage = .failed("서버 주소를 먼저 설정하세요.")
             return
         }
+        if blocked { return }
         let generation = generation
         usage = .loading
         Task {
@@ -173,6 +201,24 @@ public final class RelaySession {
             }
             guard generation == self.generation else { return }
             usage = next
+        }
+    }
+
+    /// Shown on the chat screen. Read when a chat opens, never polled. Failure shows "–" for each engine.
+    public func loadBars() {
+        guard let api = client, !blocked else { return }
+        let generation = generation
+        Task {
+            let next: [UsageBar]
+            do {
+                next = usageBars(try await api.usage(refresh: false))
+            } catch is CancellationError {
+                return
+            } catch {
+                next = Engine.allCases.map { UsageBar(engine: $0, percent: nil) }
+            }
+            guard generation == self.generation else { return }
+            bars = next
         }
     }
 
@@ -243,8 +289,9 @@ public final class RelaySession {
     }
 
     /// `result` is told whether the server accepted the message, so the draft can be restored.
-    public func send(_ id: Int, _ text: String, result: @escaping (Bool) -> Void = { _ in }) {
-        if client == nil { return result(false) }
+    /// Files are uploaded first; the message then names them.
+    public func send(_ id: Int, _ text: String, files: [OutgoingFile] = [], result: @escaping (Bool) -> Void = { _ in }) {
+        if client == nil || blocked { return result(false) }
         let previous = conversations.first { $0.id == id }?.state
         // Marked before the request so that leaving the app right away still keeps watching.
         if let previous, !previous.isActive { setState(id, .queued) }
@@ -252,9 +299,55 @@ public final class RelaySession {
             if let previous, !previous.isActive { self.setState(id, previous) }
             result(false)
         }) { api, current in
-            try await api.send(id, text: text)
+            var ids: [String] = []
+            for file in files {
+                ids.append(try await api.upload(name: file.name, data: file.data).id)
+            }
+            try await api.send(id, text: text, attachments: ids)
             result(true)
             if current(), self.link != .online { self.reload() }
+        }
+    }
+
+    /// Changes the title. Blank titles are not sent.
+    public func rename(_ id: Int, to title: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return }
+        request { api, current in
+            let c = try await api.update(id, title: trimmed, archived: nil)
+            guard current() else { return }
+            self.applyChanged(c)
+        }
+    }
+
+    public func setArchived(_ id: Int, _ archived: Bool) {
+        request { api, current in
+            let c = try await api.update(id, title: nil, archived: archived)
+            guard current() else { return }
+            self.applyChanged(c)
+        }
+    }
+
+    /// Asks the server to compact. The server answers 409 while the conversation is working.
+    public func compact(_ id: Int) {
+        request { api, current in
+            try await api.compact(id)
+            if current(), self.link != .online { self.reload() }
+        }
+    }
+
+    /// Bytes of a file in a message. Throws instead of showing a notice: the caller shows a plain card.
+    public func attachmentData(_ id: String) async throws -> Data {
+        guard let api = client else { throw APIError(status: 0, message: "서버 주소를 먼저 설정하세요.") }
+        if blocked { throw APIError(status: 0, message: "서버와 API 버전이 맞지 않아 사용할 수 없습니다.") }
+        return try await api.attachment(id)
+    }
+
+    private func applyChanged(_ c: Conversation) {
+        conversations.upsert(c)
+        if var open = chat, open.id == c.id {
+            open.info = c
+            chat = open
         }
     }
 
@@ -296,7 +389,7 @@ public final class RelaySession {
     /// `block` gets a check that tells it whether the server is still the same one.
     private func request(onFailure: @escaping () -> Void = {},
                          _ block: @escaping @MainActor (RelayAPI, () -> Bool) async throws -> Void) {
-        guard let api = client else { return }
+        guard let api = client, !blocked else { return }
         let generation = generation
         Task {
             do {

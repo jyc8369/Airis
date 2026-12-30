@@ -12,12 +12,35 @@ private final class FakeAPI: RelayAPI, @unchecked Sendable {
     func emit(_ item: StreamItem) { lock.withLock { _ = streams.last?.yield(item) } }
     func drop(_ error: Error?) { lock.withLock { streams.last?.finish(throwing: error) } }
 
-    func health() async throws -> String { "t" }
+    var healthAnswer = Health(ok: true, version: "t", api: apiVersion)
+    var healthError: Error?
+    func health() async throws -> Health {
+        if let healthError { throw healthError }
+        return healthAnswer
+    }
     func list() async throws -> [Conversation] { conversations }
     func models() async throws -> ModelCatalog { [:] }
     func history(_ id: Int) async throws -> Snapshot { snapshot }
     func create(engine: Engine, model: String?, effort: String?) async throws -> Conversation { conversations[0] }
-    func send(_ id: Int, text: String) async throws { if let sendError { throw sendError } }
+    func send(_ id: Int, text: String, attachments: [String]) async throws {
+        sentAttachments.append(attachments)
+        if let sendError { throw sendError }
+    }
+    var sentAttachments: [[String]] = []
+    var uploads: [String] = []
+    func upload(name: String, data: Data) async throws -> UploadedAttachment {
+        uploads.append(name)
+        return UploadedAttachment(id: "a\(uploads.count)", name: name, size: Int64(data.count))
+    }
+    func update(_ id: Int, title: String?, archived: Bool?) async throws -> Conversation {
+        var c = conversations[0]
+        if let title { c.title = title }
+        if let archived { c.archived = archived }
+        return c
+    }
+    func attachment(_ id: String) async throws -> Data { Data(id.utf8) }
+    var compactError: Error?
+    func compact(_ id: Int) async throws { if let compactError { throw compactError } }
     func interrupt(_ id: Int) async throws {}
     func switchEngine(_ id: Int, engine: Engine, model: String?, effort: String?) async throws -> Conversation { conversations[0] }
     func delete(_ id: Int) async throws {}
@@ -121,5 +144,89 @@ final class SessionTests: XCTestCase {
         api.usageError = APIError(status: 404, message: "없음")
         session.loadUsage(refresh: true)
         try await wait("old") { session.usage == .old }
+    }
+
+    func testUploadsFilesBeforeTheMessageNamesThem() async throws {
+        let api = FakeAPI()
+        let session = try await start(api)
+        var accepted: Bool?
+        session.send(1, "", files: [OutgoingFile(name: "a b.png", data: Data([1, 2])),
+                                    OutgoingFile(name: "c.pdf", data: Data([3]))]) { accepted = $0 }
+        try await wait("result") { accepted == true }
+        XCTAssertEqual(api.uploads, ["a b.png", "c.pdf"])
+        XCTAssertEqual(api.sentAttachments, [["a1", "a2"]])
+    }
+
+    func testRenameArchiveAndCompactUpdateTheList() async throws {
+        let api = FakeAPI()
+        let session = try await start(api)
+        session.rename(1, to: "  새 이름  ")
+        try await wait("rename") { session.conversations.first?.title == "새 이름" }
+        session.setArchived(1, true)
+        try await wait("archive") { session.conversations.first?.archived == true }
+        api.compactError = APIError(status: 409, message: "작업 중에는 압축할 수 없습니다.")
+        session.compact(1)
+        try await wait("notice") { session.notice == "작업 중에는 압축할 수 없습니다." }
+    }
+}
+
+@MainActor
+final class ApiContractSessionTests: XCTestCase {
+    private func wait(_ what: String, _ condition: () -> Bool) async throws {
+        for _ in 0..<300 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("timed out: \(what)")
+    }
+
+    func testMismatchBlocksAndReadsNothing() async throws {
+        let api = FakeAPI()
+        api.healthAnswer = Health(ok: true, version: "0.2", api: "0.2")
+        let session = RelaySession(retryBase: 0.02)
+        session.configure(api)
+        session.setWanted(true)
+        try await wait("blocked") { session.apiMismatch != nil }
+        XCTAssertEqual(session.apiMismatch, ApiMismatch(serverApi: "0.2", side: .appOlder))
+        XCTAssertEqual(api.streamCount, 0)
+        XCTAssertTrue(session.conversations.isEmpty)
+        var accepted: Bool?
+        session.send(1, "막힘") { accepted = $0 }
+        XCTAssertEqual(accepted, false)
+        session.loadModels()
+        session.loadUsage(refresh: false)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(session.listLoaded)
+    }
+
+    func testMissingFieldBlocksWithoutDirection() async throws {
+        let api = FakeAPI()
+        api.healthAnswer = Health(ok: true, version: "old")
+        let session = RelaySession(retryBase: 0.02)
+        session.configure(api)
+        session.setWanted(true)
+        try await wait("blocked") { session.apiMismatch != nil }
+        XCTAssertEqual(session.apiMismatch, ApiMismatch(serverApi: nil, side: .unknown))
+    }
+
+    func testNetworkErrorIsNotAMismatchAndRecheckUnblocks() async throws {
+        let api = FakeAPI()
+        api.healthError = URLError(.cannotConnectToHost)
+        let session = RelaySession(retryBase: 0.02)
+        session.configure(api)
+        session.setWanted(true)
+        try await wait("offline") { session.link == .offline }
+        XCTAssertEqual(session.apiStatus, .unchecked)
+
+        api.healthAnswer = Health(ok: true, version: "0.2", api: "0.2")
+        api.healthError = nil
+        try await wait("blocked") { session.apiMismatch != nil }
+        api.healthAnswer = Health(ok: true, version: "0.1", api: apiVersion)
+        session.reconnect()
+        try await wait("stream after the check") { api.streamCount == 1 }
+        XCTAssertEqual(session.apiStatus, .ok)
+        api.emit(.open)
+        try await wait("list") { session.listLoaded }
+        XCTAssertNil(session.apiMismatch)
     }
 }

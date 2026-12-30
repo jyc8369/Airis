@@ -28,13 +28,22 @@ public enum StreamItem: Sendable {
 }
 
 public protocol RelayAPI: Sendable {
-    func health() async throws -> String
+    /// GET /v1/health. A server without the route answers with no API version.
+    func health() async throws -> Health
     func list() async throws -> [Conversation]
     func models() async throws -> ModelCatalog
     func history(_ id: Int) async throws -> Snapshot
     func create(engine: Engine, model: String?, effort: String?) async throws -> Conversation
-    func send(_ id: Int, text: String) async throws
+    /// `attachments` are ids from `upload`.
+    func send(_ id: Int, text: String, attachments: [String]) async throws
     func interrupt(_ id: Int) async throws
+    /// Changes the title and/or archive flag. Answers with the conversation, as the server sees it now.
+    func update(_ id: Int, title: String?, archived: Bool?) async throws -> Conversation
+    /// Starts compacting. 409 while the conversation is working.
+    func compact(_ id: Int) async throws
+    func upload(name: String, data: Data) async throws -> UploadedAttachment
+    /// The file as it was uploaded (`GET /v1/attachments/{id}`).
+    func attachment(_ id: String) async throws -> Data
     func switchEngine(_ id: Int, engine: Engine, model: String?, effort: String?) async throws -> Conversation
     func delete(_ id: Int) async throws
     /// 구독 사용량. 404는 예전 서버라는 뜻이다.
@@ -162,6 +171,24 @@ public struct RelayClient: RelayAPI {
         try JSONDecoder().decode(type, from: try await call(r))
     }
 
+    /// A JSON body from any encodable value; optional nil fields are left out.
+    private func json<T: Encodable>(_ method: String, _ path: String, _ value: T) throws -> URLRequest {
+        var r = try request(method, path)
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        r.httpBody = try JSONEncoder().encode(value)
+        return r
+    }
+
+    private struct SendBody: Encodable {
+        var text: String
+        var attachments: [String]?
+    }
+
+    private struct UpdateBody: Encodable {
+        var title: String?
+        var archived: Bool?
+    }
+
     private func engineBody(_ engine: Engine, _ model: String?, _ effort: String?) -> [String: String] {
         var body = ["engine": engine.rawValue]
         if let model, !model.isEmpty { body["model"] = model }
@@ -169,12 +196,17 @@ public struct RelayClient: RelayAPI {
         return body
     }
 
-    public func health() async throws -> String {
-        struct Health: Decodable { var ok: Bool; var version: String }
+    public func health() async throws -> Health {
         var r = try request("GET", "/v1/health")
-        // Used by the connection test: a wrong address should not keep the user waiting.
+        // Used by the connection test and the contract check: a wrong address should not keep the user waiting.
         r.timeoutInterval = 10
-        return try await decode(Health.self, r).version
+        do {
+            let data = try await call(r)
+            // A body that is not JSON counts as an old server, like a missing field. Network errors still throw.
+            return (try? JSONDecoder().decode(Health.self, from: data)) ?? Health()
+        } catch let e as APIError where e.status == 404 {
+            return Health()
+        }
     }
 
     public func list() async throws -> [Conversation] {
@@ -202,12 +234,36 @@ public struct RelayClient: RelayAPI {
         try await decode(Conversation.self, request("POST", "/v1/conversations", body: engineBody(engine, model, effort)))
     }
 
-    public func send(_ id: Int, text: String) async throws {
-        try await call(request("POST", "/v1/conversations/\(id)/messages", body: ["text": text]))
+    public func send(_ id: Int, text: String, attachments: [String]) async throws {
+        let body = SendBody(text: text, attachments: attachments.isEmpty ? nil : attachments)
+        try await call(json("POST", "/v1/conversations/\(id)/messages", body))
     }
 
     public func interrupt(_ id: Int) async throws {
         try await call(request("POST", "/v1/conversations/\(id)/interrupt"))
+    }
+
+    public func update(_ id: Int, title: String?, archived: Bool?) async throws -> Conversation {
+        try await decode(Conversation.self, json("PATCH", "/v1/conversations/\(id)", UpdateBody(title: title, archived: archived)))
+    }
+
+    public func compact(_ id: Int) async throws {
+        try await call(request("POST", "/v1/conversations/\(id)/compact"))
+    }
+
+    public func attachment(_ id: String) async throws -> Data {
+        var r = try request("GET", "/v1/attachments/\(attachmentQueryName(id))")
+        r.timeoutInterval = 120
+        return try await call(r)
+    }
+
+    public func upload(name: String, data: Data) async throws -> UploadedAttachment {
+        var r = try request("POST", "/v1/attachments?name=\(attachmentQueryName(name))")
+        r.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        r.httpBody = data
+        // Large files take longer than the other requests.
+        r.timeoutInterval = 120
+        return try await decode(UploadedAttachment.self, r)
     }
 
     public func switchEngine(_ id: Int, engine: Engine, model: String?, effort: String?) async throws -> Conversation {

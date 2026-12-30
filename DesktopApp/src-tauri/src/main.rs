@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use airis_core::api::{Api, DEFAULT_SERVER, Error, normalize_server};
+use airis_core::contract::{self, Verdict};
 use airis_core::{md, sse, usage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -18,7 +19,11 @@ const ID: &str = "dev.airis.desktop";
 struct Relay {
     api: Mutex<Option<Api>>,
     stream: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    /// API 계약 버전이 맞지 않는 서버에 묻지 않도록 막는 표. 다시 확인이 맞으면 내린다.
+    blocked: Mutex<bool>,
 }
+
+const BLOCKED: &str = "서버와 API 버전이 맞지 않아 사용할 수 없습니다.";
 
 #[derive(Serialize, Deserialize)]
 struct Config {
@@ -47,7 +52,16 @@ fn load_server(app: &AppHandle) -> String {
         .unwrap_or_else(|| DEFAULT_SERVER.to_string())
 }
 
+/// 화면의 요청용. API 버전이 맞지 않는 서버에는 아무것도 보내지 않는다.
 fn api(app: &AppHandle) -> Result<Api, String> {
+    if *app.state::<Relay>().blocked.lock().unwrap() {
+        return Err(BLOCKED.into());
+    }
+    build_api(app)
+}
+
+/// 다시 확인하는 쪽이 쓴다. 막힌 상태에서도 서버를 찾아가야 하기 때문이다.
+fn build_api(app: &AppHandle) -> Result<Api, String> {
     let relay = app.state::<Relay>();
     let mut cached = relay.api.lock().unwrap();
     if let Some(api) = cached.as_ref() {
@@ -78,6 +92,8 @@ async fn save_settings(app: AppHandle, server: String) -> Result<(), String> {
     };
     write().map_err(|_| "설정을 저장하지 못했습니다.")?;
     *app.state::<Relay>().api.lock().unwrap() = None;
+    // 주소가 바뀌었으니 다시 확인하기 전까지 옛 판정을 믿지 않는다.
+    *app.state::<Relay>().blocked.lock().unwrap() = false;
     Ok(())
 }
 
@@ -88,20 +104,36 @@ async fn connect(app: AppHandle, relay: State<'_, Relay>, epoch: u64) -> Result<
     if let Some(old) = stream.take() {
         old.abort();
     }
-    let api = api(&app)?;
+    let api = build_api(&app)?;
     let handle = app.clone();
     *stream = Some(tauri::async_runtime::spawn(async move {
         let mut titles: HashMap<u64, String> = HashMap::new();
-        if let Ok(Value::Array(list)) = api.list().await {
-            for info in &list {
-                remember(&mut titles, info);
+        // 목록은 API 버전을 확인한 뒤에만 읽는다.
+        if matches!(contract::verify(&api).await, Ok(Verdict::Match)) {
+            if let Ok(Value::Array(list)) = api.list().await {
+                for info in &list {
+                    remember(&mut titles, info);
+                }
             }
         }
         sse::run(api, sse::Timing::default(), move |signal| {
             let payload = match signal {
-                sse::Signal::Connected => json!({"epoch": epoch, "state": "connected"}),
+                sse::Signal::Connected => {
+                    *handle.state::<Relay>().blocked.lock().unwrap() = false;
+                    json!({"epoch": epoch, "state": "connected"})
+                }
                 sse::Signal::Offline => json!({"epoch": epoch, "state": "offline"}),
                 sse::Signal::Unauthorized => json!({"epoch": epoch, "state": "unauthorized"}),
+                sse::Signal::Mismatch { server, side } => {
+                    *handle.state::<Relay>().blocked.lock().unwrap() = true;
+                    json!({
+                        "epoch": epoch,
+                        "state": "mismatch",
+                        "server": server,
+                        "side": side,
+                        "app": contract::API_VERSION,
+                    })
+                }
                 sse::Signal::Event(event) => {
                     match event["type"].as_str() {
                         Some("changed") => remember(&mut titles, &event["info"]),

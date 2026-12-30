@@ -117,6 +117,11 @@ class Handler(BaseHTTPRequestHandler):
         body = self.body()
         if args.refuse:
             return self.reply(401, {"error": "unauthorized", "message": "거부"})
+        if path == ["v1", "health"]:
+            body = {"ok": True, "version": "0.1.0"}
+            if not args.no_api:
+                body["api"] = args.api
+            return self.reply(200, body)
         if path == ["v1", "events"]:
             return self.events()
         if path == ["v1", "usage"]:
@@ -209,6 +214,9 @@ parser.add_argument("--flaky", action="store_true")
 parser.add_argument("--refuse", action="store_true")
 parser.add_argument("--no-models", action="store_true")
 parser.add_argument("--no-usage", action="store_true")
+# API 계약 버전. --api 0.2로 불일치를 흉내 내고, --no-api로 예전 서버(필드 없음)를 흉내 낸다.
+parser.add_argument("--api", default="0.1")
+parser.add_argument("--no-api", action="store_true")
 args = parser.parse_args()
 server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
 server.daemon_threads = True

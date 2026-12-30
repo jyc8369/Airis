@@ -5,7 +5,13 @@
   const store = Airis.createStore();
   const $ = (id) => document.getElementById(id);
   const ENGINES = { claude: "Claude", codex: "Codex", grok: "Grok" };
-  const STATES = { connected: "● 연결됨", offline: "○ 다시 연결 중…", unauthorized: "○ 서버가 거부함", none: "○ 설정 필요" };
+  const STATES = {
+    connected: "● 연결됨",
+    offline: "○ 다시 연결 중…",
+    unauthorized: "○ 서버가 거부함",
+    mismatch: "○ API 버전 불일치",
+    none: "○ 설정 필요",
+  };
   const mac = navigator.platform.startsWith("Mac");
 
   let epoch = 0;
@@ -19,6 +25,8 @@
   let armed = null; // 삭제를 한 번 누른 대화
   let usageOpen = false; // 사용량 화면이 떠 있는지
   let usageTicket = 0; // 늦게 온 사용량 응답은 버린다
+  let blocked = null; // API 계약 버전이 맞지 않을 때 서버가 보낸 값
+  let hasServer = false; // 서버 주소가 정해져 있는지
 
   function el(tag, cls, text) {
     const node = document.createElement(tag);
@@ -359,12 +367,39 @@
     }
   }
 
+  // ---- API 계약 버전: 맞지 않으면 막는 창. 다시 확인이 맞으면 사라진다 ----
+  function showApiBlock() {
+    if (!blocked || $("settings").open) return;
+    $("api-block-text").textContent = Airis.apiBlockText(blocked);
+    if (!$("api-block").open) $("api-block").showModal();
+  }
+
+  function hideApiBlock() {
+    blocked = null;
+    if ($("api-block").open) $("api-block").close();
+  }
+
+  $("api-block").addEventListener("cancel", (e) => e.preventDefault()); // Esc로도 닫히지 않는다
+  $("api-block-retry").addEventListener("click", () => connect());
+  $("api-block-settings").addEventListener("click", () => {
+    $("api-block").close();
+    openSettings();
+  });
+  // 설정 창을 닫으면 아직 맞지 않는 서버라면 막는 창을 다시 띄운다.
+  $("settings").addEventListener("close", showApiBlock);
+
   function onRelay({ payload }) {
     if (payload.epoch !== epoch) return;
     if (payload.state) {
       connected = payload.state === "connected";
       $("conn").textContent = STATES[payload.state];
+      if (payload.state === "mismatch") {
+        blocked = payload;
+        showApiBlock();
+        return;
+      }
       if (connected) {
+        hideApiBlock();
         showError("");
         if (store.open) load(store.open.id);
         refreshList();
@@ -589,8 +624,11 @@
   $("open-usage").addEventListener("click", () => (usageOpen ? leaveUsage() : openUsage()));
   $("usage-refresh").addEventListener("click", () => loadUsage(true));
   // 앱이 다시 앞으로 올 때만 새로 읽는다. 주기적으로 묻지 않는다.
+  // 앞으로 돌아올 때마다 API 버전과 연결을 다시 확인한다.
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && usageOpen) loadUsage(false);
+    if (document.hidden) return;
+    if (hasServer) connect();
+    if (usageOpen) loadUsage(false);
   });
 
   // ---- 설정 ----
@@ -612,6 +650,9 @@
       $("settings-error").hidden = false;
       return;
     }
+    // 새 주소는 다시 확인해야 하므로 옛 판정은 버린다.
+    blocked = null;
+    hasServer = true;
     $("settings").close();
     store.reset();
     drafts.clear();
@@ -625,6 +666,7 @@
     await listen("relay", onRelay);
     render();
     const s = await invoke("get_settings");
+    hasServer = !!s.server;
     if (s.server) await connect();
     else {
       $("conn").textContent = STATES.none;

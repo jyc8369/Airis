@@ -92,6 +92,7 @@ dialog h2 { margin: 0; font-size: 16px; }
 dialog p { margin: 0; font-size: 12px; }
 .hint { color: var(--dim); }
 .actions { display: flex; justify-content: flex-end; gap: 8px; }
+.api-block-text { white-space: pre-line; line-height: 1.5; margin: 12px 0 16px; }
 
 /* 사용량 */
 #side-foot > span { display: flex; gap: 2px; }

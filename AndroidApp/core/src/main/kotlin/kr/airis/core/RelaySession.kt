@@ -19,6 +19,13 @@ fun nextBackoff(millis: Long) = (millis * 2).coerceAtMost(300_000)
 
 enum class Link { NOT_CONFIGURED, IDLE, CONNECTING, ONLINE, OFFLINE, AUTH_FAILED }
 
+/** Result of the API contract check. Until a check passes, nothing from the server is loaded. */
+sealed interface ApiStatus {
+    data object Unchecked : ApiStatus
+    data object Ok : ApiStatus
+    data class Blocked(val verdict: ApiVerdict.Mismatch) : ApiStatus
+}
+
 data class AppState(
     val conversations: List<Conversation> = emptyList(),
     val listLoaded: Boolean = false,
@@ -28,6 +35,7 @@ data class AppState(
     /** A message to show once. */
     val notice: String? = null,
     val usage: UsageState = UsageState.Loading,
+    val api: ApiStatus = ApiStatus.Unchecked,
 ) {
     val anyRunning get() = conversations.any { it.state.active }
 }
@@ -95,6 +103,13 @@ class RelaySession(
             mutable.update { it.copy(link = Link.CONNECTING) }
             while (true) {
                 try {
+                    // The contract is checked on every connect; no data is read before it passes.
+                    val verdict = judgeApi(api.health().api)
+                    if (verdict is ApiVerdict.Mismatch) {
+                        mutable.update { it.copy(api = ApiStatus.Blocked(verdict), link = Link.IDLE) }
+                        return@launch
+                    }
+                    mutable.update { it.copy(api = ApiStatus.Ok) }
                     api.events(seconds).collect { item ->
                         when (item) {
                             StreamItem.Open -> {
@@ -152,6 +167,7 @@ class RelaySession(
             mutable.update { it.copy(usage = UsageState.Failed("서버 주소를 먼저 설정하세요.")) }
             return
         }
+        if (blocked()) return
         mutable.update { it.copy(usage = UsageState.Loading) }
         scope.launch(requests) {
             val next = try {
@@ -169,6 +185,7 @@ class RelaySession(
     /** Quiet on failure: without the list the pickers simply offer the default. */
     fun loadModels() {
         val api = client ?: return
+        if (blocked()) return
         scope.launch(requests) {
             try {
                 val models = api.models()
@@ -246,7 +263,7 @@ class RelaySession(
 
     /** [result] is told whether the server accepted the message, so the draft can be restored. */
     fun send(id: Long, text: String, result: (Boolean) -> Unit = {}) {
-        if (client == null) return result(false)
+        if (client == null || blocked()) return result(false)
         val previous = mutable.value.conversations.find { it.id == id }?.state
         // Marked before the request so the foreground service starts while the app is still in front.
         if (previous != null && !previous.active) setState(id, RunState.QUEUED)
@@ -292,8 +309,12 @@ class RelaySession(
 
     fun noticeShown() = mutable.update { it.copy(notice = null) }
 
+    private fun blocked() = mutable.value.api is ApiStatus.Blocked
+
+    /** Nothing is requested from a server whose API contract does not match. */
     private fun request(onFailure: () -> Unit = {}, block: suspend (RelayClient) -> Unit): Unit {
         val api = client ?: return
+        if (blocked()) return
         scope.launch(requests) {
             try {
                 block(api)

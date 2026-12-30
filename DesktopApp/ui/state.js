@@ -119,6 +119,23 @@
     };
   }
 
-  root.Airis = { createStore, isSendKey, choices };
+  // API 계약 버전이 맞지 않을 때 보일 말. info는 서버가 보낸 값이다(server는 없으면 null).
+  function apiBlockText(info) {
+    const server = info.server || "알 수 없음";
+    const hint = {
+      server_older: "서버를 업데이트해 주세요.",
+      app_older: "앱을 업데이트해 주세요.",
+    }[info.side] || (info.server ? "" : "구버전 서버일 수 있습니다.");
+    return [
+      "앱과 서버의 API 버전이 맞지 않아 이 앱을 사용할 수 없습니다.",
+      "",
+      `앱 API 버전: ${info.app}`,
+      `서버 API 버전: ${server}`,
+      "",
+      hint,
+    ].join("\n").trimEnd();
+  }
+
+  root.Airis = { createStore, isSendKey, choices, apiBlockText };
   if (typeof module !== "undefined") module.exports = root.Airis;
 })(typeof window !== "undefined" ? window : globalThis);

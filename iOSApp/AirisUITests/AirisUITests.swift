@@ -18,13 +18,13 @@ final class AirisUITests: XCTestCase {
         }
     }
 
-    private func launch(injected: Bool = true) throws {
+    private func launch(injected: Bool = true, extra: [String: String] = [:]) throws {
         guard let server = env["AIRIS_TEST_SERVER"] else {
             throw XCTSkip("no test server")
         }
         app = XCUIApplication()
         if injected {
-            app.launchEnvironment = ["AIRIS_TEST_SERVER": server]
+            app.launchEnvironment = ["AIRIS_TEST_SERVER": server].merging(extra) { $1 }
         }
         app.launch()
     }
@@ -260,5 +260,73 @@ final class AirisUITests: XCTestCase {
         element("clear").tap()
         app.alerts.buttons["지우기"].tap()
         appear(element("server-address"))
+    }
+
+    /// Screens for the review: run against `fake_relay.py --seed`. Saves PNGs to AIRIS_TEST_SHOTS.
+    func testScreensOfTheConversationAndListChanges() throws {
+        try launch(extra: ["AIRIS_TEST_ATTACH": "1"])
+        appear(element("conversation"))
+
+        // (d) long press menu on the list row.
+        element("conversation").press(forDuration: 1.2)
+        appear(app.buttons["이름 바꾸기"])
+        shot("d-list-long-press-menu")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.97)).tap()
+        gone(app.buttons["이름 바꾸기"])
+
+        // (e) the folded archive section.
+        element("archive-section").tap()
+        appear(text(containing: "지난 주 정리"))
+        shot("e-archive-section")
+        element("archive-section").tap()
+
+        // By title: the order of the list is not fixed.
+        app.buttons.matching(identifier: "conversation")
+            .containing(NSPredicate(format: "label CONTAINS %@", "디자인 리뷰")).firstMatch.tap()
+        appear(element("context-ring"))
+        appear(element("usage-line"))
+        appear(element("attach"))
+        // The sent message: the picture is fetched from the fake relay and drawn large; the PDF is a card.
+        appear(element("bubble-attachment-image"), 20)
+        appear(element("attachment-card"))
+        shot("a-chat-ring-usage-plus")
+
+        // (b) detail sheet from the ring.
+        element("context-ring").tap()
+        appear(element("compact"))
+        shot("b-context-report")
+        app.swipeDown(velocity: .fast)
+        gone(element("compact"))
+
+        // (c) input bar: the picked image and the first page of the PDF as thumbnails.
+        appear(element("composer-attachment-image"))
+        sleep(3)
+        shot("c-composer-attachments")
+
+        // (i) the sub-agent line above the input bar, and (j) its list.
+        appear(element("agents-line"))
+        shot("i-agents-line")
+        element("agents-line").tap()
+        appear(text(containing: "자료 조사"))
+        shot("j-agents-sheet")
+        app.swipeDown(velocity: .fast)
+        appear(element("agents-line"))
+
+        // (f) title menu.
+        element("chat-menu").tap()
+        appear(app.buttons["이름 바꾸기"])
+        shot("f-chat-menu")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.97)).tap()
+        gone(app.buttons["이름 바꾸기"])
+
+        // (g) the bubble with a picture and a file card.
+        shot("g-bubble-preview")
+
+        // (h) tapping the picture opens QuickLook.
+        element("bubble-attachment-image").tap()
+        sleep(5)
+        print("QUICKLOOK-DUMP", app.debugDescription)
+        shot("h-quicklook")
+        if app.buttons["Done"].exists { app.buttons["Done"].tap() } else if app.buttons["완료"].exists { app.buttons["완료"].tap() }
     }
 }

@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -91,6 +92,23 @@ class RelayClient(private val config: ServerConfig) {
         ListSerializer(Conversation.serializer()),
         call(request("/v1/conversations").build()),
     )
+
+    /**
+     * GET /v1/health. A server without the route (404) or a body that is not JSON is an old server
+     * and reports no API version. Other failures are thrown as they are (network errors stay offline).
+     */
+    suspend fun health(): Health = try {
+        val o = json.parseToJsonElement(call(request("/v1/health").build())).jsonObject
+        Health(
+            ok = o["ok"]?.jsonPrimitive?.booleanOrNull == true,
+            version = o["version"]?.jsonPrimitive?.contentOrNull,
+            api = o["api"]?.jsonPrimitive?.contentOrNull,
+        )
+    } catch (e: ApiException) {
+        if (e.status == 404) Health(ok = false, version = null, api = null) else throw e
+    } catch (_: IllegalArgumentException) {
+        Health(ok = false, version = null, api = null)
+    }
 
     /** 구독 사용량. 404는 예전 서버라는 뜻이라 호출하는 쪽이 가려낸다. */
     suspend fun usage(refresh: Boolean): UsageResponse = json.decodeFromString(

@@ -24,6 +24,19 @@ struct RootView: View {
         .fullScreenCover(isPresented: $model.settingsOpen) {
             SettingsView { model.settingsOpen = false }
         }
+        // The server speaks another API version: nothing works until a re-check matches or the address changes.
+        // Hidden while settings are open, so the address can be changed; it returns when settings close.
+        .background {
+            Color.clear.alert("사용할 수 없습니다", isPresented: Binding(
+                get: { session.apiMismatch != nil && !model.settingsOpen },
+                set: { _ in }
+            )) {
+                Button("설정 열기") { model.settingsOpen = true }
+                Button("다시 확인") { session.reconnect() }
+            } message: {
+                Text(session.apiMismatch.map { apiBlockText($0) } ?? "")
+            }
+        }
         .alert("알림", isPresented: Binding(
             get: { session.notice != nil },
             set: { if !$0 { session.notice = nil } }

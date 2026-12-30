@@ -1,6 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert");
-const { createStore, isSendKey, choices } = require("../ui/state.js");
+const { createStore, isSendKey, choices, apiBlockText } = require("../ui/state.js");
 
 const info = (id, extra) => ({ id, title: "t", engine: "claude", state: "idle", updated: 1, ...extra });
 const snap = (over) => ({ info: info(1), entries: [], partial: "", status: null, cursor: 10, ...over });
@@ -76,4 +76,17 @@ test("모델과 추론은 목록에서만 고른다", () => {
   assert.deepEqual([values(picked.efforts), picked.model, picked.effort], [["", "low"], "a", "low"]);
   assert.equal(choices(catalog, "claude", "a", "max").effort, "");
   assert.deepEqual(values(choices(catalog, "grok", "a", "low").models), [""]);
+});
+
+test("API 버전이 맞지 않으면 어느 쪽을 고칠지 말한다", () => {
+  const info = (over) => ({ app: "0.1", server: "0.2", side: "app_older", ...over });
+  assert.match(apiBlockText(info()), /앱 API 버전: 0\.1\n서버 API 버전: 0\.2\n\n앱을 업데이트해 주세요\.$/);
+  assert.match(apiBlockText(info({ server: "0.0", side: "server_older" })), /서버를 업데이트해 주세요\./);
+  assert.doesNotMatch(apiBlockText(info({ server: "beta", side: "unknown" })), /업데이트/);
+});
+
+test("서버가 api 값을 보내지 않으면 알 수 없음이라고 쓴다", () => {
+  const text = apiBlockText({ app: "0.1", server: null, side: "unknown" });
+  assert.match(text, /서버 API 버전: 알 수 없음/);
+  assert.match(text, /구버전 서버일 수 있습니다\./);
 });

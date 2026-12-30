@@ -5,12 +5,16 @@ struct ConversationListView: View {
     @Environment(AppModel.self) private var model
     @State private var creating = false
     @State private var deleting: Conversation?
+    @State private var renaming: Conversation?
     @State private var usageOpen = false
+    @State private var archivedOpen = false
 
     var body: some View {
         let session = model.session
-        let active = session.conversations.filter { $0.state.isActive }
-        let recent = session.conversations.filter { !$0.state.isActive }
+        let open = session.conversations.filter { !$0.archived }
+        let active = open.filter { $0.state.isActive }
+        let recent = open.filter { !$0.state.isActive }
+        let archived = session.conversations.filter { $0.archived }
 
         VStack(spacing: 0) {
             TitleBar(title: "Airis") {
@@ -47,6 +51,10 @@ struct ConversationListView: View {
             List {
                 section("진행 중", active)
                 section("최근", recent)
+                if !archived.isEmpty {
+                    archiveHeader(archived.count)
+                    if archivedOpen { rows(archived) }
+                }
                 if session.listLoaded && session.conversations.isEmpty {
                     Text("아직 대화가 없습니다.")
                         .foregroundStyle(Style.secondary)
@@ -80,15 +88,7 @@ struct ConversationListView: View {
                 session.create(engine: engine, model: chosen, effort: effort)
             }
         }
-        .alert("대화를 삭제할까요?", isPresented: Binding(
-            get: { deleting != nil },
-            set: { if !$0 { deleting = nil } }
-        ), presenting: deleting) { c in
-            Button("삭제", role: .destructive) { session.delete(c.id) }
-            Button("취소", role: .cancel) {}
-        } message: { c in
-            Text(c.displayTitle)
-        }
+        .modifier(ConversationDialogs(renaming: $renaming, deleting: $deleting))
     }
 
     @ViewBuilder private func section(_ title: String, _ items: [Conversation]) -> some View {
@@ -100,21 +100,59 @@ struct ConversationListView: View {
                 .listRowBackground(Style.background)
                 .listRowSeparator(.hidden)
                 .listRowInsets(EdgeInsets(top: 0, leading: 24, bottom: 0, trailing: 24))
-            ForEach(items) { c in
-                Button {
-                    model.path = [c.id]
-                } label: {
-                    ConversationRow(conversation: c)
+            rows(items)
+        }
+    }
+
+    /// Folds the archive. Closed by default, with the count in its title.
+    private func archiveHeader(_ count: Int) -> some View {
+        Button {
+            withAnimation { archivedOpen.toggle() }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: archivedOpen ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                Text("아카이브 · \(count)")
+                    .font(.footnote.weight(.semibold))
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(Style.secondary)
+            .padding(.top, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(Style.background)
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 0, leading: 24, bottom: 0, trailing: 24))
+        .accessibilityIdentifier("archive-section")
+    }
+
+    @ViewBuilder private func rows(_ items: [Conversation]) -> some View {
+        ForEach(items) { c in
+            Button {
+                model.path = [c.id]
+            } label: {
+                ConversationRow(conversation: c)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("conversation")
+            .listRowBackground(Style.background)
+            .listRowSeparatorTint(Style.separator)
+            .listRowInsets(EdgeInsets(top: 0, leading: 24, bottom: 0, trailing: 24))
+            // Long press: the same actions as the swipe and the chat menu.
+            .contextMenu {
+                Button("이름 바꾸기", systemImage: "pencil") { renaming = c }
+                Button(c.archived ? "꺼내기" : "아카이브", systemImage: "archivebox") {
+                    model.session.setArchived(c.id, !c.archived)
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("conversation")
-                .listRowBackground(Style.background)
-                .listRowSeparatorTint(Style.separator)
-                .listRowInsets(EdgeInsets(top: 0, leading: 24, bottom: 0, trailing: 24))
-                // Not destructive: the row must stay until the deletion is confirmed.
-                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                    Button("삭제") { deleting = c }.tint(.red)
-                }
+                Button("삭제", systemImage: "trash", role: .destructive) { deleting = c }
+            }
+            // Not destructive: the row must stay until the deletion is confirmed.
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                Button("삭제") { deleting = c }.tint(.red)
+                Button(c.archived ? "꺼내기" : "아카이브") { model.session.setArchived(c.id, !c.archived) }
+                    .tint(.gray)
             }
         }
     }
@@ -134,7 +172,7 @@ private struct ConversationRow: View {
             }
             HStack(spacing: 6) {
                 if conversation.state.isActive { ProgressView().controlSize(.mini) }
-                Text("\(conversation.engine.label) · \(status)")
+                Text("\(conversation.engine.label) · \(status)\(agentText)")
             }
             .font(.caption)
             .foregroundStyle(conversation.state == .interrupted ? .yellow : Style.secondary)
@@ -144,6 +182,12 @@ private struct ConversationRow: View {
         .padding(.vertical, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
+    }
+
+    /// " · 하위 2" while sub-agents of this conversation work.
+    private var agentText: String {
+        let n = conversation.runningAgents
+        return n > 0 ? " · 하위 \(n)" : ""
     }
 
     private var status: String {
