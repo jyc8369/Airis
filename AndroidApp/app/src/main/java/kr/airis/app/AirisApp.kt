@@ -13,10 +13,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kr.airis.core.Link
+import kr.airis.core.PushState
+import kr.airis.core.RelayClient
 import kr.airis.core.RelaySession
 import kr.airis.core.ServerAddress
 import kr.airis.core.ServerConfig
+import kr.airis.core.pushPlan
+import kr.airis.core.pushState as decidePushState
 
 /**
  * Whether the event stream is needed and its keep-alive interval: only while the app is in front or
@@ -37,6 +43,11 @@ class AirisApp : Application() {
     val foreground = MutableStateFlow(false)
     val serviceRunning = MutableStateFlow(false)
     val alwaysConnected = MutableStateFlow(false)
+    /** The push state Settings shows. */
+    val pushState = MutableStateFlow(PushState.NO_SERVER)
+    /** Whether the server at the saved address reported FCM set up; null when it did not answer. */
+    private var serverFcm: Boolean? = null
+    private val pushLock = Mutex()
 
     override fun onCreate() {
         super.onCreate()
@@ -51,6 +62,8 @@ class AirisApp : Application() {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 foreground.value = true
+                // The notification permission may have been changed in the system settings meanwhile.
+                publishPushState()
                 // Re-checks the API contract and the stream at once, without waiting out a backoff.
                 session.reconnect()
             }
@@ -89,6 +102,51 @@ class AirisApp : Application() {
     fun applySettings() {
         val address = ServerAddress.parse(settings.address)
         session.configure(if (address is ServerAddress.Result.Ok) ServerConfig(address.url) else null)
+        syncPush()
+    }
+
+    /**
+     * Brings the server in line with the device token: removes the registration at an old address
+     * and sends the token to the current one. [token] is the fresh FCM token, if one was just received.
+     * Failures are kept quiet and retried on the next call.
+     */
+    fun syncPush(token: String? = null) {
+        scope.launch {
+            pushLock.withLock {
+                if (!PushRegistrar.configured(this@AirisApp)) {
+                    pushState.value = PushState.NO_APP_CONFIG
+                    return@withLock
+                }
+                // A failed token read keeps the stored token, so it is not taken off the server.
+                val device = token ?: PushRegistrar.fetchToken() ?: settings.pushRegistration?.token
+                val address = ServerAddress.parse(settings.address)
+                val server = (address as? ServerAddress.Result.Ok)?.url
+                val plan = pushPlan(settings.pushRegistration, server, device)
+                plan.unregister?.let { old ->
+                    // Best effort: an old server that cannot be reached keeps the entry until it expires.
+                    runCatching { RelayClient(ServerConfig(old.server)).unregisterPush(old.token) }
+                    settings.pushRegistration = null
+                }
+                plan.register?.let { new ->
+                    runCatching { RelayClient(ServerConfig(new.server)).registerPush(new.token) }
+                        .onSuccess { settings.pushRegistration = new }
+                }
+                serverFcm = server?.let {
+                    runCatching { RelayClient(ServerConfig(it)).pushCapabilities().fcm }.getOrNull()
+                }
+                publishPushState()
+            }
+        }
+    }
+
+    private fun publishPushState() {
+        val address = ServerAddress.parse(settings.address) is ServerAddress.Result.Ok
+        pushState.value = decidePushState(
+            appConfigured = PushRegistrar.configured(this),
+            serverAddressSet = address,
+            serverFcm = serverFcm == true,
+            permitted = PushRegistrar.permitted(this),
+        )
     }
 
     fun setAlwaysConnected(on: Boolean) {

@@ -44,9 +44,6 @@ object Notifications {
             .build()
 
     fun finished(context: Context, conversation: Conversation, done: Done?) {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) return
         val title = when {
             done?.stopped == true -> "작업을 멈췄습니다"
             done?.ok == false -> "작업이 실패했습니다"
@@ -55,18 +52,31 @@ object Notifications {
         }
         val detail = (done?.error ?: done?.text)?.take(200)?.takeIf { it.isNotBlank() }
         val text = listOfNotNull(conversation.displayTitle, detail).joinToString("\n")
+        post(context, conversation.id, title, text)
+    }
+
+    /**
+     * A "turn finished" push. It uses the same tag and id as [finished], so it replaces the local
+     * notification of that conversation instead of adding a second one.
+     */
+    fun pushed(context: Context, id: Long, title: String, body: String) = post(context, id, title, body)
+
+    private fun post(context: Context, id: Long, title: String, text: String) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
         val notification = Notification.Builder(context, DONE)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
-            .setContentIntent(open(context, conversation.id))
+            .setContentIntent(open(context, id))
             .setAutoCancel(true)
             // The answer stays hidden on a locked screen that hides sensitive content.
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .build()
         context.getSystemService(NotificationManager::class.java)
-            .notify(conversation.id.toString(), 2, notification)
+            .notify(id.toString(), 2, notification)
     }
 
     fun cancel(context: Context, id: Long) =

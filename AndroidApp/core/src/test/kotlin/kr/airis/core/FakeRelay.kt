@@ -39,6 +39,11 @@ class FakeRelay(private val pingUnitMs: Long = 1000) : AutoCloseable {
     /** The /v1/usage body; null answers 404, like a server without the route. */
     @Volatile var usage: String? = SAMPLE_USAGE
     @Volatile var sendStatus = 200
+    /** The fcm flag GET /v1/push reports; false like a server without a Firebase key. */
+    @Volatile var pushFcm = true
+    /** Answer of POST and DELETE /v1/push/devices. */
+    @Volatile var pushStatus = 200
+    val pushDevices = CopyOnWriteArrayList<String>()
     /** Answer of POST /compact; 409 for a busy conversation, 400 for engines without it. */
     @Volatile var compactStatus = 200
     /** Bytes uploaded to POST /v1/attachments, by the id that was answered. */
@@ -67,6 +72,11 @@ class FakeRelay(private val pingUnitMs: Long = 1000) : AutoCloseable {
         when {
             path == "/v1/health" -> reply(x, 200, healthBody())
             path == "/v1/events" -> events(x)
+            path == "/v1/push" -> reply(x, 200, """{"fcm":$pushFcm,"apns":false}""")
+            path == "/v1/push/devices" && x.requestMethod != "GET" -> {
+                if (pushStatus == 200) pushDevices += "${x.requestMethod} $body"
+                reply(x, pushStatus, if (pushStatus == 200) "{}" else """{"error":"push","message":"푸시 설정이 없습니다."}""")
+            }
             path == "/v1/usage" -> reply(x, if (usage == null) 404 else 200, usage ?: "{}")
             path == "/v1/models" -> reply(x, if (models == null) 404 else 200, models ?: "{}")
             path == "/v1/conversations" && x.requestMethod == "GET" -> reply(x, 200, list)

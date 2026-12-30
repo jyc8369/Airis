@@ -2,6 +2,7 @@ package kr.airis.app
 
 import android.content.Context
 import java.io.File
+import kr.airis.core.PushRegistration
 import kr.airis.core.ServerAddress
 
 class Settings(context: Context) {
@@ -20,4 +21,23 @@ class Settings(context: Context) {
     }
 
     fun setAlwaysConnected(on: Boolean) = prefs.edit().putBoolean("always", on).apply()
+
+    /** The token and server address the server last accepted; null when none is registered. */
+    var pushRegistration: PushRegistration?
+        get() {
+            val server = prefs.getString("push_server", null) ?: return null
+            val token = prefs.getString("push_token", null) ?: return null
+            return PushRegistration(server, token)
+        }
+        set(value) {
+            prefs.edit().apply {
+                if (value == null) {
+                    remove("push_server")
+                    remove("push_token")
+                } else {
+                    putString("push_server", value.server)
+                    putString("push_token", value.token)
+                }
+            }.apply()
+        }
 }

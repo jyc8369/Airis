@@ -14,7 +14,10 @@ import androidx.compose.runtime.mutableStateOf
 import kr.airis.app.ui.AirisRoot
 
 class MainActivity : ComponentActivity() {
-    private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        // A newly granted permission lets the device token reach the server.
+        (application as AirisApp).syncPush()
+    }
     private var askedThisRun = false
     private val openRequest = mutableStateOf<Long?>(null)
 
@@ -33,8 +36,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun take(intent: Intent) {
-        val id = intent.getLongExtra(Notifications.EXTRA_CONVERSATION, -1)
-        if (id >= 0) openRequest.value = id
+        // Local notifications pass a long; the push system passes the id from its data as text.
+        val id = intent.getLongExtra(Notifications.EXTRA_CONVERSATION, -1).takeIf { it >= 0 }
+            ?: intent.getStringExtra(Notifications.EXTRA_CONVERSATION)?.toLongOrNull()
+        if (id != null && id >= 0) openRequest.value = id
     }
 
     private fun askNotifications() {

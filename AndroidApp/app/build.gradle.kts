@@ -3,6 +3,12 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// 푸시(FCM)용 설정 파일은 개인 값이라 저장소에 두지 않는다. 파일이 있을 때만 플러그인을 적용하고,
+// 없으면 앱은 그대로 빌드되며 푸시만 쓸 수 없다.
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
 android {
     namespace = "kr.airis.app"
     compileSdk { version = release(37) { minorApiLevel = 2 } }
@@ -62,6 +68,8 @@ dependencies {
     implementation("androidx.core:core-ktx:1.20.0")
     implementation("androidx.lifecycle:lifecycle-process:2.11.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    implementation(platform("com.google.firebase:firebase-bom:35.3.0"))
+    implementation("com.google.firebase:firebase-messaging")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.18.1")

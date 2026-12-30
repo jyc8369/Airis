@@ -209,6 +209,20 @@ class RelayClient(private val config: ServerConfig) {
         call(request("/v1/conversations/$id").delete().build())
     }
 
+    /** POST /v1/push/devices: the device token for push notifications. */
+    suspend fun registerPush(token: String) {
+        call(request("/v1/push/devices").post(pushBody(token)).build())
+    }
+
+    /** DELETE /v1/push/devices with the same body as the registration. */
+    suspend fun unregisterPush(token: String) {
+        call(request("/v1/push/devices").delete(pushBody(token)).build())
+    }
+
+    suspend fun pushCapabilities(): PushCapabilities = parsePushCapabilities(call(request("/v1/push").build()))
+
+    private fun pushBody(token: String): RequestBody = pushDeviceBody(token).toRequestBody(jsonType)
+
     /**
      * The event stream. Completes or throws when the connection ends; the caller reconnects.
      * [ping] is the server's keep-alive interval in seconds: longer means fewer radio wake-ups.

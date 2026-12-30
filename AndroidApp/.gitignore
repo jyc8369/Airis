@@ -5,3 +5,4 @@ local/
 local.properties
 *.apk
 *.keystore
+app/google-services.json

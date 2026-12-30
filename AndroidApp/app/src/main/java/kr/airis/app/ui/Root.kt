@@ -34,6 +34,7 @@ import kr.airis.core.Link
 fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications: () -> Unit) = AirisTheme {
     val state by app.session.state.collectAsState()
     val always by app.alwaysConnected.collectAsState()
+    val push by app.pushState.collectAsState()
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var usageOpen by rememberSaveable { mutableStateOf(false) }
     val foreground by app.foreground.collectAsState()
@@ -90,6 +91,7 @@ fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications:
                         link = state.link,
                         always = always,
                         canGoBack = settingsOpen,
+                        pushState = push,
                         onBack = { settingsOpen = false },
                         onAlways = {
                             if (it) askNotifications()

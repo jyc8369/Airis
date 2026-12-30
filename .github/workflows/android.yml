@@ -28,12 +28,24 @@ jobs:
           mkdir -p AndroidApp/local
           printf '%s' "$KEYSTORE" | base64 -d > AndroidApp/local/release.keystore
           printf '%s' "$PASSWORD" > AndroidApp/local/release.pass
+      - name: Firebase config
+        env:
+          GOOGLE_SERVICES: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          # 푸시용 설정 파일이 있을 때만 쓴다. 없으면 앱은 푸시 없이 빌드된다.
+          if [ -n "$GOOGLE_SERVICES" ]; then
+            umask 077
+            printf '%s' "$GOOGLE_SERVICES" | base64 -d > AndroidApp/app/google-services.json
+          fi
       - name: Test and build
         working-directory: AndroidApp
         run: bash ./gradlew :core:test :app:testDebugUnitTest :app:assembleRelease
       - name: Remove key
         if: always()
         run: rm -f AndroidApp/local/release.keystore AndroidApp/local/release.pass
+      - name: Remove Firebase config
+        if: always()
+        run: rm -f AndroidApp/app/google-services.json
       - uses: actions/upload-artifact@v4
         with:
           name: airis-apk

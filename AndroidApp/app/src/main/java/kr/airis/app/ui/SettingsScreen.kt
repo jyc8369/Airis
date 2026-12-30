@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kr.airis.core.Link
+import kr.airis.core.PushState
 import kr.airis.core.ServerAddress
 
 @Composable
@@ -43,6 +44,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onAlways: (Boolean) -> Unit,
     onSave: (String) -> Unit,
+    pushState: PushState = PushState.NO_SERVER,
 ) {
     var server by rememberSaveable { mutableStateOf(address) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -71,6 +73,7 @@ fun SettingsScreen(
                 "http는 Tailscale IP 주소(100.64.0.0/10)에만 허용됩니다. 그 밖의 주소는 https가 필요합니다. 휴대전화의 Tailscale이 켜져 있어야 합니다.",
                 color = Dim, style = MaterialTheme.typography.bodySmall,
             )
+            Text("푸시 알림: ${pushState.label}", color = Dim, style = MaterialTheme.typography.bodyMedium)
             Button(
                 onClick = {
                     when (val parsed = ServerAddress.parse(server)) {
