@@ -445,13 +445,15 @@ async fn fcm_sends_on_done_and_on_failure_without_the_text() {
     assert_eq!(sends[0].header("authorization"), Some("Bearer fake-access"));
     let first: Value = serde_json::from_str(&sends[0].body).unwrap();
     assert_eq!(first["message"]["token"], fcm_token(1));
-    assert_eq!(first["message"]["notification"]["title"], "Airis");
-    assert_eq!(first["message"]["notification"]["body"], "Claude 작업이 끝났습니다");
+    assert!(first["message"].get("notification").is_none());
+    assert_eq!(first["message"]["android"]["priority"], "high");
+    assert_eq!(first["message"]["data"]["title"], "Airis");
+    assert_eq!(first["message"]["data"]["body"], "Claude 작업이 끝났습니다");
     assert!(first["message"]["data"]["conversation"].is_string());
     assert!(first["message"]["android"]["collapse_key"].as_str().unwrap().starts_with("conversation-"));
     assert!(!sends[0].body.contains("secret-text"), "본문이 알림에 들어갔습니다");
     let second: Value = serde_json::from_str(&sends[1].body).unwrap();
-    assert_eq!(second["message"]["notification"]["body"], "Claude 작업이 실패했습니다");
+    assert_eq!(second["message"]["data"]["body"], "Claude 작업이 실패했습니다");
 
     // 접근 토큰 요청은 RS256으로 서명되어 있고, 서명이 공개 키와 맞는다.
     let request = seen.iter().find(|s| s.path == "/token").unwrap();

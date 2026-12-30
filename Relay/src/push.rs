@@ -396,9 +396,9 @@ impl Fcm {
         let payload = json!({
             "message": {
                 "token": device.token,
-                "notification": {"title": TITLE, "body": message.body},
-                "data": {"conversation": message.conversation.to_string()},
-                "android": {"collapse_key": format!("conversation-{}", message.conversation)},
+                // 데이터 메시지로 보낸다. 알림 메시지는 앱이 뒤에 있을 때 Android가 직접 띄워 앱의 알림과 겹친다.
+                "data": {"title": TITLE, "body": message.body, "conversation": message.conversation.to_string()},
+                "android": {"priority": "high", "collapse_key": format!("conversation-{}", message.conversation)},
             }
         });
         let response = inner.client.post(url).bearer_auth(access).json(&payload).send().await;
