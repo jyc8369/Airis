@@ -1,5 +1,5 @@
 import AirisCore
-import UserNotifications
+@preconcurrency import UserNotifications
 
 @MainActor
 final class Notifications: NSObject, UNUserNotificationCenterDelegate {
@@ -21,7 +21,9 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
 
     /// Asks once; iOS remembers the answer.
     static func ask() {
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in
+            Task { @MainActor in Push.shared.refresh() }
+        }
     }
 
     static func finished(_ conversation: Conversation, _ done: Done?) {
@@ -35,8 +37,15 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         UNUserNotificationCenter.current().add(request)
     }
 
+    /// Removes the local notice and any pushed alert for the conversation.
     static func cancel(_ id: Int) {
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["conversation-\(id)"])
+        let center = UNUserNotificationCenter.current()
+        center.removeDeliveredNotifications(withIdentifiers: ["conversation-\(id)"])
+        // Looks the center up again inside the @Sendable closure instead of capturing it.
+        center.getDeliveredNotifications { notes in
+            let pushed = notes.filter { conversationID(in: $0.request.content.userInfo) == id }.map { $0.request.identifier }
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: pushed)
+        }
     }
 
     // The completion-handler form on purpose: UIKit requires the handler on the main thread, which
@@ -44,7 +53,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             didReceive response: UNNotificationResponse,
                                             withCompletionHandler completionHandler: @escaping () -> Void) {
-        let id = response.notification.request.content.userInfo["conversation"] as? Int
+        let id = conversationID(in: response.notification.request.content.userInfo)
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 if let id {

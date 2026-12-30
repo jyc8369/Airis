@@ -309,6 +309,12 @@ final class AirisUITests: XCTestCase {
         element("agents-line").tap()
         appear(text(containing: "자료 조사"))
         shot("j-agents-sheet")
+        // (k) tapping a card opens its detail; one swipe closes the detail, another closes the tree.
+        app.staticTexts["서버 기능 만들기"].tap()
+        appear(element("agent-detail"))
+        shot("k-agent-detail")
+        app.swipeDown(velocity: .fast)
+        gone(element("agent-detail"))
         app.swipeDown(velocity: .fast)
         appear(element("agents-line"))
 

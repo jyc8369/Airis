@@ -27,7 +27,7 @@ public enum StreamItem: Sendable {
     case event(ServerEvent)
 }
 
-public protocol RelayAPI: Sendable {
+public protocol RelayAPI: PushAPI {
     /// GET /v1/health. A server without the route answers with no API version.
     func health() async throws -> Health
     func list() async throws -> [Conversation]
@@ -272,6 +272,23 @@ public struct RelayClient: RelayAPI {
 
     public func delete(_ id: Int) async throws {
         try await call(request("DELETE", "/v1/conversations/\(id)"))
+    }
+
+    public func registerPush(token: String, sandbox: Bool) async throws {
+        try await call(json("POST", "/v1/push/devices", PushDevice(token: token, sandbox: sandbox)))
+    }
+
+    public func unregisterPush(token: String, sandbox: Bool) async throws {
+        try await call(json("DELETE", "/v1/push/devices", PushDevice(token: token, sandbox: sandbox)))
+    }
+
+    /// A server without the route is treated as one without APNs.
+    public func pushStatus() async throws -> PushStatus {
+        do {
+            return try await decode(PushStatus.self, request("GET", "/v1/push"))
+        } catch let e as APIError where e.status == 404 {
+            return PushStatus()
+        }
     }
 
     public func events(ping: Int) -> AsyncThrowingStream<StreamItem, Error> {

@@ -1,9 +1,11 @@
 import AirisCore
 import SwiftUI
+import UIKit
 
 @main
 struct AirisApp: App {
     @State private var model = AppModel()
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {

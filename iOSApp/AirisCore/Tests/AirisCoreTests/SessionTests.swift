@@ -52,6 +52,9 @@ private final class FakeAPI: RelayAPI, @unchecked Sendable {
     func events(ping: Int) -> AsyncThrowingStream<StreamItem, Error> {
         AsyncThrowingStream { c in lock.withLock { streams.append(c) } }
     }
+    func registerPush(token: String, sandbox: Bool) async throws {}
+    func unregisterPush(token: String, sandbox: Bool) async throws {}
+    func pushStatus() async throws -> PushStatus { PushStatus(fcm: false, apns: true) }
 }
 
 @MainActor

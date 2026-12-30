@@ -179,15 +179,22 @@ def tick_agents(cid):
 
 
 def seed_agents(cid):
+    """A nested tree: 자료 조사 has two children, one of them has a failed child and a grandchild.
+    One agent names a parent that is not in the list and one has no model, like an older server."""
     t = now()
     convs[cid]["info"]["agents"] = [
         {"id": "a1", "title": "자료 조사", "state": "running", "started": t - 95000, "ended": None,
-         "status": AGENT_STATUSES[0]},
-        {"id": "a2", "title": "테스트 작성", "state": "running", "started": t - 40000, "ended": None,
-         "status": "단위 시험 초안 작성 중"},
-        {"id": "a3", "title": "용어 정리", "state": "done", "started": t - 300000, "ended": t - 200000, "status": None},
+         "status": AGENT_STATUSES[0], "parent": None, "model": "haiku"},
+        {"id": "a2", "title": "서버 기능 만들기", "state": "running", "started": t - 160000, "ended": None,
+         "status": "파일 고치는 중", "parent": "a1", "model": "sonnet"},
+        {"id": "a3", "title": "용어 정리", "state": "done", "started": t - 300000, "ended": t - 200000,
+         "status": None, "parent": None, "model": "haiku"},
         {"id": "a4", "title": "빌드 확인", "state": "failed", "started": t - 260000, "ended": t - 230000,
-         "status": "컴파일 오류 2건"},
+         "status": "컴파일 오류 2건", "parent": "a2", "model": None},
+        {"id": "a5", "title": "시험 실행", "state": "running", "started": t - 40000, "ended": None,
+         "status": "cargo test 돌리는 중", "parent": "a4", "model": "haiku"},
+        {"id": "a6", "title": "고아 작업", "state": "done", "started": t - 120000, "ended": t - 100000,
+         "status": None, "parent": "없는 에이전트", "model": None},
     ]
     threading.Thread(target=tick_agents, args=(cid,), daemon=True).start()
 
@@ -220,6 +227,10 @@ def seed():
         info["context"]["compactions"] = compactions
         info["context"]["model"] = model
     seed_agents(101)
+
+
+# APNs devices the app registered: (token, sandbox) pairs.
+pushed_devices = set()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -273,6 +284,23 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, health)
         if path == ["v1", "events"]:
             return self.events()
+        if path == ["v1", "push"] and self.command == "GET":
+            if args.no_push:
+                return self.reply(404, {"error": "not_found", "message": "없습니다."})
+            return self.reply(200, {"fcm": False, "apns": True})
+        if path == ["v1", "push", "devices"] and self.command in ("POST", "DELETE"):
+            if args.no_push:
+                return self.reply(404, {"error": "not_found", "message": "없습니다."})
+            # Same body for both: platform, token, sandbox. Kept so a test can see what the app registered.
+            if body.get("platform") != "apns" or not body.get("token") or not isinstance(body.get("sandbox"), bool):
+                return self.reply(400, {"error": "bad_request", "message": "잘못된 기기 정보입니다."})
+            with lock:
+                key = (body["token"], body["sandbox"])
+                if self.command == "POST":
+                    pushed_devices.add(key)
+                else:
+                    pushed_devices.discard(key)
+            return self.reply(200, {"ok": True})
         if path == ["v1", "usage"]:
             if args.no_usage:
                 return self.reply(404, {"error": "not_found", "message": "없습니다."})
@@ -379,6 +407,8 @@ parser.add_argument("--port", type=int, default=8788)
 parser.add_argument("--flaky", action="store_true")
 parser.add_argument("--no-models", action="store_true")
 parser.add_argument("--no-usage", action="store_true")
+# --no-push: a server without /v1/push, like an old one.
+parser.add_argument("--no-push", action="store_true")
 # API 계약 버전. --api 0.2로 불일치를 흉내 내고, --no-api로 예전 서버(필드 없음)를 흉내 낸다.
 parser.add_argument("--api", default="0.1")
 parser.add_argument("--no-api", action="store_true")

@@ -1,2 +1,6 @@
 // Signing is personal. Put DEVELOPMENT_TEAM in Local.xcconfig, which git ignores.
 #include? "Local.xcconfig"
+// Push notifications. Debug builds use the APNs sandbox; Release (TestFlight, App Store) uses production.
+APS_ENVIRONMENT[config=Debug] = development
+APS_ENVIRONMENT[config=Release] = production
+CODE_SIGN_ENTITLEMENTS = Config/Airis.entitlements

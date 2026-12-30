@@ -122,14 +122,21 @@ public struct Agent: Codable, Equatable, Identifiable, Sendable {
     public var ended: Int64?
     /// What the agent is doing now, in a short Korean sentence.
     public var status: String?
+    /// The id of the agent that handed this work over. Nil or unknown means the main conversation.
+    public var parent: String?
+    /// The model the agent runs on, when the server reports it.
+    public var model: String?
 
-    public init(id: String, title: String, state: State = .running, started: Int64 = 0, ended: Int64? = nil, status: String? = nil) {
+    public init(id: String, title: String, state: State = .running, started: Int64 = 0, ended: Int64? = nil, status: String? = nil,
+                parent: String? = nil, model: String? = nil) {
         self.id = id
         self.title = title
         self.state = state
         self.started = started
         self.ended = ended
         self.status = status
+        self.parent = parent
+        self.model = model
     }
 
     public init(from decoder: Decoder) throws {
@@ -140,6 +147,8 @@ public struct Agent: Codable, Equatable, Identifiable, Sendable {
         started = try c.decodeIfPresent(Int64.self, forKey: .started) ?? 0
         ended = try c.decodeIfPresent(Int64.self, forKey: .ended)
         status = try c.decodeIfPresent(String.self, forKey: .status)
+        parent = try c.decodeIfPresent(String.self, forKey: .parent)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
     }
 
     /// Seconds from start to now, or to the end once it has ended.

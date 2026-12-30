@@ -6,9 +6,59 @@ func durationText(_ seconds: Int64) -> String {
     seconds >= 60 ? "\(seconds / 60)분 \(seconds % 60)초" : "\(seconds)초"
 }
 
-/// The thin line above the input bar while sub-agents work. Tapping it opens the list.
+/// Horizontal distance between two indent levels of the tree, in points.
+private let indentStep: CGFloat = 28
+/// Vertical gap between two cards. The connectors run through this gap, so the elbows touch both cards.
+private let cardGap: CGFloat = 12
+/// Where a parent's trunk leaves its card: this far in from the card's left edge.
+private let trunkInset: CGFloat = 16
+/// Anchor key for the main conversation card.
+private let treeRootKey = "__root__"
+
+/// The bounds of every tree card by id, so the connectors can be drawn from the real card edges.
+private struct CardBounds: PreferenceKey {
+    static let defaultValue: [String: Anchor<CGRect>] = [:]
+
+    static func reduce(value: inout [String: Anchor<CGRect>], nextValue: () -> [String: Anchor<CGRect>]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
+/// The connectors of the tree. Each child gets a vertical segment that starts at its parent's bottom edge (or at the
+/// previous sibling's centre) and ends at its own vertical centre, then a short elbow into its left edge.
+private struct TreeLines: View {
+    let tree: AgentTree
+    let rects: [String: CGRect]
+
+    var body: some View {
+        Canvas { context, _ in
+            for row in tree.rows {
+                guard let card = rects[row.id] else { continue }
+                let parentKey = row.parentID ?? treeRootKey
+                guard let parent = rects[parentKey] else { continue }
+                let siblings = row.parentID.map { tree.childIDs[$0] ?? [] } ?? tree.rootIDs
+                let index = siblings.firstIndex(of: row.id) ?? 0
+                let trunk = parent.minX + trunkInset
+                let start = index == 0 ? parent.maxY : (rects[siblings[index - 1]]?.midY ?? parent.maxY)
+                let color: Color = row.agent.state == .running ? .orange : Style.separator
+
+                var path = Path()
+                path.move(to: CGPoint(x: trunk, y: start))
+                path.addLine(to: CGPoint(x: trunk, y: card.midY))
+                if trunk < card.minX {
+                    path.addLine(to: CGPoint(x: card.minX, y: card.midY))
+                }
+                context.stroke(path, with: .color(color), lineWidth: 1.5)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// The thin line above the input bar while the conversation has sub-agents. Tapping it opens the tree.
 struct AgentsLine: View {
-    let count: Int
+    let running: Int
+    let total: Int
     let open: () -> Void
 
     var body: some View {
@@ -16,8 +66,8 @@ struct AgentsLine: View {
             HStack(spacing: 8) {
                 Image(systemName: "person.2.fill")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.orange)
-                Text("하위 에이전트 \(count)개 작업 중")
+                    .foregroundStyle(running > 0 ? .orange : Style.muted)
+                Text(running > 0 ? "하위 에이전트 \(running)개 작업 중" : "하위 에이전트 \(total)개")
                     .font(.footnote.weight(.medium))
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right")
@@ -31,33 +81,67 @@ struct AgentsLine: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("하위 에이전트 \(count)개 작업 중. 자세히 보기")
+        .accessibilityLabel(running > 0 ? "하위 에이전트 \(running)개 작업 중. 자세히 보기" : "하위 에이전트 \(total)개. 자세히 보기")
         .accessibilityIdentifier("agents-line")
     }
 }
 
-/// Each sub-agent of the open conversation: name, state, time and what it does now.
+/// The sub-agents of the open conversation as a tree under the main conversation.
 struct AgentsSheet: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var picked: PickedAgent?
 
     var body: some View {
-        let agents = model.session.chat?.info?.agents ?? []
+        let info = model.session.chat?.info
+        let tree = AgentTree.build(info?.agents ?? [])
+        let rootName = "\(info?.engine.label ?? "Claude") (주 대화)"
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("하위 에이전트").font(.title3.weight(.semibold))
-                if agents.isEmpty {
-                    Text("진행 중인 하위 에이전트가 없습니다.").font(.subheadline).foregroundStyle(Style.muted)
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("하위 에이전트").font(.title3.weight(.semibold))
+                    Spacer(minLength: 8)
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Style.secondary)
+                            .frame(width: 36, height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("닫기")
+                    .accessibilityIdentifier("agents-close")
                 }
-                // Elapsed times move every second while anything runs.
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    let now = Int64(context.date.timeIntervalSince1970 * 1000)
-                    ForEach(agents) { agent in
-                        AgentRow(agent: agent, now: now)
+                SummaryChips(tree: tree)
+                if tree.rows.isEmpty {
+                    Text("하위 에이전트가 없습니다.").font(.subheadline).foregroundStyle(Style.muted)
+                } else {
+                    // Elapsed times move every second while anything runs.
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        let now = Int64(context.date.timeIntervalSince1970 * 1000)
+                        VStack(alignment: .leading, spacing: cardGap) {
+                            RootCard(title: rootName, subtitle: info?.displayTitle ?? "", running: tree.running > 0)
+                                .anchorPreference(key: CardBounds.self, value: .bounds) { [treeRootKey: $0] }
+                            ForEach(tree.rows) { row in
+                                TreeRow(row: row, now: now) { picked = PickedAgent(id: row.id) }
+                            }
+                        }
+                        .backgroundPreferenceValue(CardBounds.self) { anchors in
+                            GeometryReader { proxy in
+                                TreeLines(tree: tree, rects: anchors.mapValues { proxy[$0] })
+                            }
+                        }
                     }
                 }
             }
             .foregroundStyle(Style.primary)
             .padding(20)
+        }
+        .accessibilityIdentifier("agents-sheet")
+        .sheet(item: $picked) { pick in
+            AgentDetailSheet(agentID: pick.id, tree: tree, rootName: rootName)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(Color(white: 0.08))
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
@@ -65,38 +149,120 @@ struct AgentsSheet: View {
     }
 }
 
-private struct AgentRow: View {
+private struct PickedAgent: Identifiable {
+    let id: String
+}
+
+/// "모두 N개" and the counts by state. 실패 shows only when something failed.
+private struct SummaryChips: View {
+    let tree: AgentTree
+
+    var body: some View {
+        HStack(spacing: 8) {
+            chip("모두 \(tree.total)개", dot: nil)
+            chip("작업 중 \(tree.running)", dot: .orange)
+            chip("완료 \(tree.done)", dot: .green)
+            if tree.failed > 0 {
+                chip("실패 \(tree.failed)", dot: Style.error)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func chip(_ text: String, dot: Color?) -> some View {
+        HStack(spacing: 6) {
+            if let dot { Circle().fill(dot).frame(width: 7, height: 7) }
+            Text(text).font(.footnote.weight(.medium))
+        }
+        .foregroundStyle(Style.secondary)
+        .padding(.horizontal, 12)
+        .frame(height: 30)
+        .background(Style.surface, in: Capsule())
+    }
+}
+
+/// The main conversation at the top of the tree.
+private struct RootCard: View {
+    let title: String
+    let subtitle: String
+    let running: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Circle().fill(.white).frame(width: 9, height: 9)
+                Text(title).font(.body.weight(.semibold)).lineLimit(1)
+            }
+            if !subtitle.isEmpty {
+                Text(subtitle).font(.footnote).foregroundStyle(Style.secondary).lineLimit(1)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Style.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(running ? Color.orange.opacity(0.8) : Style.separator, lineWidth: 1)
+        )
+        .accessibilityIdentifier("agent-root")
+    }
+}
+
+/// One agent card, indented to its tree column. The connectors are drawn by `TreeLines`.
+private struct TreeRow: View {
+    let row: AgentTree.Row
+    let now: Int64
+    let open: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Color.clear.frame(width: CGFloat(row.column) * indentStep)
+            Button(action: open) {
+                AgentCard(agent: row.agent, now: now)
+            }
+            .buttonStyle(.plain)
+            .anchorPreference(key: CardBounds.self, value: .bounds) { [row.id: $0] }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct AgentCard: View {
     let agent: Agent
     let now: Int64
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
-                Text(agent.title).font(.body.weight(.semibold)).lineLimit(1)
-                Spacer(minLength: 8)
-                Text(label)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(tint)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(tint.opacity(0.15), in: Capsule())
+                Circle().fill(dot).frame(width: 9, height: 9)
+                Text(agent.title.isEmpty ? "이름 없음" : agent.title)
+                    .font(.body.weight(.semibold))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
             }
-            HStack(spacing: 8) {
-                Text(durationText(agent.elapsed(now: now)))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(Style.secondary)
-                if let status = agent.status, !status.isEmpty {
-                    Text(status).font(.footnote).foregroundStyle(Style.secondary).lineLimit(2)
-                }
-            }
+            Text(subtitle)
+                .font(.footnote)
+                .foregroundStyle(Style.secondary)
+                .lineLimit(2)
         }
-        .padding(16)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Style.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(Style.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(agent.state == .running ? Color.orange.opacity(0.8) : Style.separator, lineWidth: 1)
+        )
         .accessibilityIdentifier("agent-row")
     }
 
-    private var label: String {
+    /// "status · elapsed", with the state word standing in for a missing status.
+    private var subtitle: String {
+        let text = agent.status.flatMap { $0.isEmpty ? nil : $0 } ?? stateLabel
+        return "\(text) · \(durationText(agent.elapsed(now: now)))"
+    }
+
+    private var stateLabel: String {
         switch agent.state {
         case .running: "작업 중"
         case .done: "완료"
@@ -104,10 +270,74 @@ private struct AgentRow: View {
         }
     }
 
-    private var tint: Color {
+    private var dot: Color {
         switch agent.state {
         case .running: .orange
-        case .done: Style.secondary
+        case .done: .green
+        case .failed: Style.error
+        }
+    }
+}
+
+/// The bottom detail of one agent. Only the fields the agent actually has are shown.
+struct AgentDetailSheet: View {
+    let agentID: String
+    let tree: AgentTree
+    let rootName: String
+
+    var body: some View {
+        ScrollView {
+            if let row = tree.rows.first(where: { $0.id == agentID }) {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let now = Int64(context.date.timeIntervalSince1970 * 1000)
+                    let agent = row.agent
+                    let children = tree.children(of: agent.id)
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(spacing: 10) {
+                            Circle().fill(dot(agent.state)).frame(width: 9, height: 9)
+                            Text(agent.title.isEmpty ? "이름 없음" : agent.title)
+                                .font(.title3.weight(.semibold))
+                                .lineLimit(2)
+                        }
+                        VStack(spacing: 0) {
+                            field("맡긴 쪽", tree.parent(of: row)?.title ?? rootName)
+                            if let model = agent.model, !model.isEmpty {
+                                field("모델", model)
+                            }
+                            if let status = agent.status, !status.isEmpty {
+                                field("지금 하는 일", status)
+                            }
+                            field("걸린 시간", durationText(agent.elapsed(now: now)))
+                            if !children.isEmpty {
+                                field("아래에 맡긴 것", "\(children.count)개 (\(children.map(\.title).joined(separator: ", ")))")
+                            }
+                        }
+                    }
+                    .padding(20)
+                }
+                .foregroundStyle(Style.primary)
+            }
+        }
+        .accessibilityIdentifier("agent-detail")
+    }
+
+    private func field(_ label: String, _ value: String) -> some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(label).font(.subheadline).foregroundStyle(Style.muted)
+                Spacer(minLength: 8)
+                Text(value).font(.subheadline).foregroundStyle(Style.primary)
+                    .multilineTextAlignment(.trailing)
+            }
+            .padding(.vertical, 12)
+            Divider().overlay(Style.separator)
+        }
+    }
+
+    private func dot(_ state: Agent.State) -> Color {
+        switch state {
+        case .running: .orange
+        case .done: .green
         case .failed: Style.error
         }
     }

@@ -45,6 +45,7 @@ final class AppModel {
         }
         Notifications.shared.install()
         connect()
+        Push.shared.refresh()
         // Tailscale or Wi-Fi coming back: do not sit out a long backoff.
         monitor.pathUpdateHandler = { [weak self] path in
             guard path.status == .satisfied else { return }
@@ -60,6 +61,7 @@ final class AppModel {
         path = []
         drafts = [:]
         session.configure(settings.config().map(RelayClient.init))
+        Push.shared.serverChanged(settings.config())
         session.setWanted(!inBackground)
     }
 
@@ -123,6 +125,7 @@ final class AppModel {
         session.setWanted(true)
         // The socket rarely survives suspension, so dial again and reload.
         session.reconnect()
+        Push.shared.refresh()
         if let id = path.last { Notifications.cancel(id) }
     }
 
@@ -145,7 +148,8 @@ final class AppModel {
     }
 
     private func turnFinished(_ conversation: Conversation, _ done: Done?) {
-        if UIApplication.shared.applicationState != .active {
+        // A registered push already says this, so the local notice would show twice.
+        if UIApplication.shared.applicationState != .active && !Push.shared.isRegistered {
             Notifications.finished(conversation, done)
         }
     }

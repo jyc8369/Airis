@@ -22,8 +22,9 @@ struct Composer: View {
         let stop = chat.running && blank
 
         VStack(alignment: .leading, spacing: 6) {
-            if let running = chat.info?.runningAgents, running > 0 {
-                AgentsLine(count: running) { agentsOpen = true }
+            // Kept after the turn ends too, until the next turn starts.
+            if let info = chat.info, !info.agents.isEmpty {
+                AgentsLine(running: info.runningAgents, total: info.agents.count) { agentsOpen = true }
                     .padding(.horizontal, 4)
             }
             VStack(alignment: .leading, spacing: 4) {
