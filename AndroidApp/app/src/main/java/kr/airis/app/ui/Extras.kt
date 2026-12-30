@@ -13,7 +13,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.text.font.FontWeight
 import kr.airis.core.AgentRow
 import kr.airis.core.AgentTree
-import kr.airis.core.agentColumn
+import kr.airis.core.agentCardLeftDp
+import kr.airis.core.agentTrunkDp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -244,9 +245,6 @@ fun AgentsLine(agents: List<Agent>, onClick: () -> Unit) {
 private val RunOrange = Color(0xFFEB8A5E)
 private val DoneGreen = Color(0xFF4CAF7D)
 
-/** Horizontal step between two indent columns, in dp. */
-private const val TREE_STEP_DP = 28f
-
 private fun agentColor(state: AgentState): Color = when (state) {
     AgentState.RUNNING -> RunOrange
     AgentState.DONE -> DoneGreen
@@ -354,17 +352,19 @@ private fun TreeRow(row: AgentRow, now: Long, onClick: () -> Unit) {
     val running = row.agent.state == AgentState.RUNNING
     Box(
         Modifier.fillMaxWidth().drawBehind {
-            val step = TREE_STEP_DP.dp.toPx()
             val midY = size.height / 2
             val line = 1.5.dp.toPx()
             for (guide in row.guides) {
-                val x = agentTrunk(guide.owner, step)
+                val x = agentTrunkDp(guide.owner).dp.toPx()
                 drawLine(if (guide.running) RunOrange else Line, Offset(x, 0f), Offset(x, size.height), strokeWidth = line)
             }
-            val x = agentTrunk(row.level - 1, step)
-            val left = row.column * step
+            // The elbow starts under the parent card and runs into this card's left edge.
+            val x = agentTrunkDp(row.level - 1).dp.toPx()
+            val left = agentCardLeftDp(row.level).dp.toPx()
+            // 카드 사이 여백만큼 위로 올려 부모 카드 끝에 닿게 한다. 1단계는 이미 닿아 있다.
+            val top = if (row.level > 1) -6.dp.toPx() else 0f
             val path = Path().apply {
-                moveTo(x, 0f)
+                moveTo(x, top)
                 lineTo(x, midY)
                 lineTo(left, midY)
                 if (!row.isLast) {
@@ -373,18 +373,11 @@ private fun TreeRow(row: AgentRow, now: Long, onClick: () -> Unit) {
                 }
             }
             drawPath(path, if (running) RunOrange else Line, style = Stroke(line))
-        }.padding(start = (row.column * TREE_STEP_DP).dp, top = 6.dp, bottom = 6.dp),
+        }.padding(start = agentCardLeftDp(row.level).dp, top = 6.dp, bottom = 6.dp),
     ) {
         AgentCard(row.agent, now, onClick)
     }
 }
-
-/**
- * The x position (px) of the trunk that a node at [level] draws for its children.
- * The main conversation (level 0) and each level sit in the gap left of their cards, so lines never run under a card.
- */
-private fun agentTrunk(level: Int, step: Float): Float =
-    if (level <= 0) step / 2 else agentColumn(level) * step - step / 2
 
 @Composable
 private fun AgentCard(agent: Agent, now: Long, onClick: () -> Unit) {

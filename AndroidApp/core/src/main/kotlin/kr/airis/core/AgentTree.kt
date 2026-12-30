@@ -6,6 +6,28 @@ const val AGENT_MAX_INDENT = 3
 /** The indent column for a node at [level] (0 = the main conversation, 1 = its child, ...). */
 fun agentColumn(level: Int): Int = level.coerceIn(0, AGENT_MAX_INDENT)
 
+/** Horizontal distance between two indent columns, in dp. */
+const val AGENT_STEP_DP = 28f
+
+/** A trunk sits this far right of its parent card's left edge. */
+const val AGENT_TRUNK_INSET_DP = 16f
+
+/** When the column is capped, children share their parent's column, so the trunk sits this far left of the cards. */
+const val AGENT_CAPPED_TRUNK_DP = 8f
+
+/** Left edge of the card at [level], in dp from the tree's left edge. */
+fun agentCardLeftDp(level: Int): Float = agentColumn(level) * AGENT_STEP_DP
+
+/**
+ * The x of the vertical trunk that a node at [level] draws for its children, in dp.
+ * It sits [AGENT_TRUNK_INSET_DP] right of the node's card edge, so each child's elbow starts under its parent.
+ */
+fun agentTrunkDp(level: Int): Float {
+    val column = agentColumn(level)
+    return if (column < AGENT_MAX_INDENT) column * AGENT_STEP_DP + AGENT_TRUNK_INSET_DP
+    else column * AGENT_STEP_DP - AGENT_CAPPED_TRUNK_DP
+}
+
 /**
  * A vertical line that runs past a row: an ancestor's branch that still has siblings below.
  * [owner] is the level whose trunk this line sits on (0 = the main conversation).

@@ -76,4 +76,27 @@ class AgentTreeTest {
         assertEquals("haiku", withFields.model)
         assertTrue(AgentTree.build(listOf(withFields)).rows.single().isLast)
     }
+
+    @Test fun levelTwoTrunkHangsUnderItsParentCard() {
+        // p (level 1) > c (level 2) > g (level 3)
+        val tree = AgentTree.build(listOf(agent("p"), agent("c", parent = "p"), agent("g", parent = "c")))
+        val child = tree.rows.first { it.id == "c" }
+        assertEquals(2, child.level)
+        val parent = tree.rows.first { it.id == "p" }
+        // The parent's card sits at its column; the level-2 row's trunk is 16dp inside that edge.
+        assertEquals(agentColumn(parent.level) * AGENT_STEP_DP, agentCardLeftDp(parent.level), 0.001f)
+        assertEquals(agentCardLeftDp(parent.level) + AGENT_TRUNK_INSET_DP, agentTrunkDp(parent.level), 0.001f)
+        // The elbow of the level-2 row starts at its parent's trunk and runs into its own card.
+        assertEquals(agentTrunkDp(parent.level), agentTrunkDp(child.level - 1), 0.001f)
+        assertTrue(agentTrunkDp(child.level - 1) < agentCardLeftDp(child.level))
+    }
+
+    @Test fun cappedTrunksStayInTheGutter() {
+        val chain = (1..5).map { i -> agent("n$i", parent = if (i == 1) null else "n${i - 1}") }
+        val tree = AgentTree.build(chain)
+        for (row in tree.rows.drop(1)) {
+            val trunk = agentTrunkDp(row.level - 1)
+            assertTrue("level ${row.level}", trunk < agentCardLeftDp(row.level))
+        }
+    }
 }
