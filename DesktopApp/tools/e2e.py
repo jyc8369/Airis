@@ -38,6 +38,7 @@ def wait(script, what, seconds=20):
 
 
 def shot(name):
+    time.sleep(.6)  # 화면이 다 그려진 뒤에 찍는다 (직전 화면이 남는 일을 막는다)
     (SHOTS / f"{name}.png").write_bytes(base64.b64decode(wd("GET", f"/session/{sid}/screenshot")))
 
 
@@ -107,22 +108,41 @@ try:
 
     key("KeyN", key="ㅜ", ctrlKey=True)
     wait("document.getElementById('title').textContent === '새 대화' && !document.querySelector('.user')", "Ctrl+N (한글 자판)")
-    pick = ("const s=document.getElementById(arguments[0]); s.value=arguments[1];"
-            "s.dispatchEvent(new Event('change',{bubbles:true}))")
-    options = "[...document.querySelectorAll('#{} option')].map(o=>o.textContent).join()"
+    # 모델 선택 창: 칩 → 목록. 모델과 추론은 누르면 바로 적용, 엔진 칸은 목록만 바꾼다
+    pick = "[...document.querySelectorAll('#engine-menu {} button')].find(b => b.textContent.includes(arguments[0])).click()"
+    names = "[...document.querySelectorAll('#model-list .mname')].map(x=>x.textContent).join()"
+    efforts = "[...document.querySelectorAll('#effort-list button')].map(b=>b.textContent).join()"
     js("document.getElementById('engine-chip').click()")
-    wait(options.format("model") + " === '기본값,Opus,Haiku'", "모델은 목록에서 고름")
-    wait(options.format("effort") + " === '기본값'", "모델이 기본값이면 추론도 기본값만")
-    js(pick, "model", "opus")
-    wait(options.format("effort") + " === '기본값,low,high,max'", "추론 목록은 모델을 따름")
-    js(pick, "effort", "max")
-    js("document.querySelector('input[value=grok]').click()")
-    wait(options.format("model") + " === '기본값,Grok X' && document.getElementById('model').value === ''"
-         " && document.getElementById('effort').value === ''", "엔진을 바꾸면 초기화")
-    js(pick, "model", "grok-x")
-    js(pick, "effort", "high")
-    shot("menu")
-    js("document.getElementById('engine-menu').requestSubmit()")
+    wait(names + " === '기본값,Opus,Haiku'", "모델은 목록에서 고름")
+    wait("document.querySelector('#model-list .mdesc').textContent === '가장 강한 모델'", "서버가 준 설명 표시")
+    wait(efforts + " === '기본값'", "모델이 기본값이면 추론도 기본값만")
+    js(pick.format("#model-list"), "Opus")
+    wait("document.getElementById('meta').textContent === 'opus · 추론 기본' && document.getElementById('engine-menu').hidden", "모델을 누르면 바로 적용")
+    js("document.getElementById('engine-chip').click()")
+    wait(efforts + " === '기본값,low,high,max' && document.querySelector('#model-list .on .mname').textContent === 'Opus'",
+         "추론 목록은 모델을 따름, 현재 모델 표시")
+    shot("picker-dark")
+    # 밝은 테마: 운영체제 설정 대신 style.css 의 밝은 변수를 루트에 그대로 옮겨 찍는다
+    js("""for (const sh of document.styleSheets) for (const r of sh.cssRules)
+            if (r.media && r.media.mediaText.includes('light')) for (const rule of r.cssRules)
+              if (rule.selectorText === ':root') for (const p of rule.style)
+                document.documentElement.style.setProperty(p, rule.style.getPropertyValue(p));""")
+    shot("picker-light")
+    js("document.documentElement.removeAttribute('style')")
+    js(pick.format("#effort-list"), "max")
+    wait("document.getElementById('engine-menu').hidden && document.getElementById('meta').textContent === 'opus · 추론 max'", "추론을 누르면 바로 적용")
+    js("document.getElementById('engine-chip').click()")
+    wait("!document.getElementById('engine-menu').hidden && document.activeElement.closest('#engine-menu')", "칩을 누르면 창이 열리고 포커스가 안으로")
+    key("Escape", key="Escape")
+    wait("document.getElementById('engine-menu').hidden && document.activeElement.id === 'engine-chip'", "Esc로 닫고 칩으로 돌아감")
+    js("document.getElementById('engine-chip').click()")
+    js(pick.format(".seg"), "Grok")
+    wait(names + " === '기본값,Grok X' && document.querySelectorAll('#effort-list button:disabled').length === 1"
+         " && document.getElementById('meta').textContent.includes('추론 max')", "엔진 칸은 목록만 바꾼다 (적용 안 됨)")
+    js(pick.format("#model-list"), "Grok X")
+    wait("document.getElementById('meta').textContent === 'grok-x · 추론 기본'", "모델을 고르면 엔진이 바뀌고 추론은 기본값")
+    js("document.getElementById('engine-chip').click()")
+    js(pick.format("#effort-list"), "high")
     wait("document.getElementById('meta').textContent === 'grok-x · 추론 high'", "고른 값 적용")
     say("그록에게")
     wait("document.querySelector('#sessions .dot.grok') && document.querySelectorAll('#sessions .session').length === 2", "Grok 대화 생성")

@@ -43,7 +43,7 @@ def now_ms():
 
 
 MODELS = {
-    "claude": [{"id": "opus", "label": "Opus", "efforts": ["low", "high", "max"]},
+    "claude": [{"id": "opus", "label": "Opus", "description": "가장 강한 모델", "efforts": ["low", "high", "max"]},
                {"id": "haiku", "label": "Haiku", "efforts": []}],
     "codex": [{"id": "gpt", "label": "GPT", "efforts": ["medium"]}],
     "grok": [{"id": "grok-x", "label": "Grok X", "efforts": ["low", "high"]}],

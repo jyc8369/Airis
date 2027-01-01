@@ -140,3 +140,9 @@ test("첨부 한도와 종류와 이름", () => {
   assert.equal(S.formatBytes(587), "587바이트");
   assert.equal(S.formatBytes(2 * 1024 * 1024), "2.0MB");
 });
+
+test("모델 설명은 서버가 준 것만 옮긴다", () => {
+  const catalog = { claude: [{ id: "a", label: "A", description: "빠름", efforts: [] }, { id: "b", label: "B" }] };
+  const [, a, b] = choices(catalog, "claude", "", "").models;
+  assert.deepEqual([a.description, b.description], ["빠름", ""]);
+});

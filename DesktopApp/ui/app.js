@@ -22,8 +22,7 @@
   const drafts = new Map(); // 대화별 작성 중인 글과 첨부 { text, files }
   let files = []; // 지금 작성 칸의 첨부 { name, size, id, error, uploading, url }
   let catalog = {}; // 엔진별 모델 목록 (/v1/models)
-  // 선택 창에서 고르려는 값. 목록이 늦게 와도 잃지 않는다.
-  let wanted = { engine: "claude", model: "", effort: "" };
+  let tab = "claude"; // 모델 선택 창에서 보고 있는 엔진 (누르기만 해서는 적용되지 않는다)
   let sending = false;
   let usageOpen = false; // 사용량 화면이 떠 있는지
   let usageTicket = 0; // 늦게 온 사용량 응답은 버린다
@@ -152,7 +151,7 @@
     if (!e.target.closest("#menu, .more, #engine-menu, #engine-chip")) {
       if (!$("menu").hidden) closeMenu();
     }
-    if (!e.target.closest("#engine-menu, #engine-chip")) $("engine-menu").hidden = true;
+    if (!e.target.closest("#engine-menu, #engine-chip")) closePicker();
   });
   window.addEventListener("resize", closeMenu);
   $("scroll").addEventListener("scroll", () => closeMenu());
@@ -576,7 +575,7 @@
   async function openConversation(id) {
     showError("");
     leaveUsage();
-    $("engine-menu").hidden = true;
+    closePicker();
     switchDraft(id);
     await load(id);
     toBottom();
@@ -586,7 +585,7 @@
   function newChat() {
     showError("");
     leaveUsage();
-    $("engine-menu").hidden = true;
+    closePicker();
     switchDraft(0);
     const c = current();
     if (c) draft = { engine: c.engine, model: c.model || "", effort: c.effort || "" };
@@ -1031,65 +1030,75 @@
       e.preventDefault();
       if (!dialogOpen()) stop();
     } else if (e.key === "Escape" && !dialogOpen()) {
-      if (!$("engine-menu").hidden) $("engine-menu").hidden = true;
+      if (!$("engine-menu").hidden) closePicker(true);
       else stop();
     }
   });
 
-  // ---- 엔진 선택 ----
-  function fill(select, options, value) {
-    select.replaceChildren(
-      ...options.map((o) => {
-        const option = el("option", "", o.label);
-        option.value = o.value;
-        return option;
-      }),
-    );
-    select.value = value;
+  // ---- 모델 선택 창 ----
+  // 엔진 칸은 목록만 바꾼다. 모델이나 추론을 누르면 바로 적용하고, 엔진은 모델을 고를 때만 바뀐다.
+  function currentSel() {
+    const c = current();
+    return c ? { engine: c.engine, model: c.model || "", effort: c.effort || "" } : { ...draft };
   }
 
-  function fillMenu() {
-    const c = Airis.choices(catalog, wanted.engine, wanted.model, wanted.effort);
-    fill($("model"), c.models, c.model);
-    fill($("effort"), c.efforts, c.effort);
-  }
-
-  async function loadModels() {
-    const at = epoch;
-    let next;
-    try {
-      next = await invoke("list_models");
-    } catch {
-      next = {}; // 목록이 없는 서버: 기본값만
+  function renderPicker() {
+    const cur = currentSel();
+    const same = tab === cur.engine; // 보고 있는 엔진이 지금 엔진일 때만 현재 값을 표시한다
+    const c = Airis.choices(catalog, tab, same ? cur.model : "", same ? cur.effort : "");
+    for (const b of $("engine-menu").querySelectorAll("[data-engine]")) {
+      b.setAttribute("aria-pressed", String(b.dataset.engine === tab));
     }
-    if (at !== epoch) return;
-    catalog = next || {};
-    if (!$("engine-menu").hidden) fillMenu();
+    const list = catalog[tab] || [];
+    $("model-list").replaceChildren(...c.models.map((m) => {
+      const on = same && m.value === c.model;
+      const supports = (list.find((x) => x.id === m.value) || {}).efforts || [];
+      const effort = same && supports.includes(cur.effort) ? cur.effort : "";
+      const b = el("button", "item model" + (on ? " on" : ""));
+      b.type = "button";
+      b.setAttribute("aria-pressed", String(on));
+      const text = el("span", "mtext", "");
+      text.append(el("span", "mname", m.label));
+      if (m.description) text.append(el("span", "mdesc", m.description));
+      b.append(text, el("span", "tick", on ? "✓" : ""));
+      b.addEventListener("click", () => applyPick({ engine: tab, model: m.value, effort }));
+      return b;
+    }));
+    $("effort-list").replaceChildren(...c.efforts.map((e) => {
+      const on = same && e.value === c.effort;
+      const b = el("button", "item" + (on ? " on" : ""), e.label);
+      b.type = "button";
+      b.disabled = !same;
+      b.setAttribute("aria-pressed", String(on));
+      b.addEventListener("click", () => applyPick({ engine: cur.engine, model: cur.model, effort: e.value }));
+      return b;
+    }));
   }
 
-  $("engine-chip").addEventListener("click", () => {
-    const menu = $("engine-menu");
-    if (menu.hidden) {
-      const c = current() || draft;
-      wanted = { engine: c.engine, model: c.model || "", effort: c.effort || "" };
-      menu.elements.engine.value = wanted.engine;
-      fillMenu();
-      loadModels();
-    }
-    menu.hidden = !menu.hidden;
-  });
-  $("engine-menu").addEventListener("change", (e) => {
-    // 엔진을 바꾸면 모델과 추론은 기본값으로.
-    if (e.target.name === "engine") wanted = { engine: e.target.value, model: "", effort: "" };
-    else if (e.target.id === "model") wanted = { ...wanted, model: e.target.value, effort: $("effort").value };
-    else wanted = { ...wanted, effort: e.target.value };
-    fillMenu();
-  });
-  $("engine-menu").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const next = { engine: e.target.elements.engine.value, model: $("model").value, effort: $("effort").value };
-    $("engine-menu").hidden = true;
+  function openPicker() {
     showError("");
+    tab = currentSel().engine;
+    renderPicker();
+    $("engine-menu").hidden = false;
+    // 목록이 새로 오면 항목을 다시 그리므로, 받은 뒤에 포커스를 둔다.
+    loadModels().then(() => {
+      if ($("engine-menu").hidden) return;
+      const first = $("engine-menu").querySelector(".model.on") || $("engine-menu").querySelector(".model");
+      if (first) first.focus();
+    });
+  }
+
+  function closePicker(refocus) {
+    if ($("engine-menu").hidden) return;
+    $("engine-menu").hidden = true;
+    if (refocus) $("engine-chip").focus();
+  }
+
+  async function applyPick(next) {
+    closePicker();
+    showError("");
+    const cur = currentSel();
+    if (next.engine === cur.engine && next.model === cur.model && next.effort === cur.effort) return;
     const c = current();
     if (!c) {
       draft = next;
@@ -1104,6 +1113,41 @@
     } catch (err) {
       showError(err);
     }
+  }
+
+  async function loadModels() {
+    const at = epoch;
+    let next;
+    try {
+      next = await invoke("list_models");
+    } catch {
+      next = {}; // 목록이 없는 서버: 기본값만
+    }
+    if (at !== epoch) return;
+    catalog = next || {};
+    if (!$("engine-menu").hidden) renderPicker();
+  }
+
+  $("engine-chip").addEventListener("click", () => {
+    if ($("engine-menu").hidden) openPicker();
+    else closePicker(true);
+  });
+  $("engine-menu").addEventListener("click", (e) => {
+    const seg = e.target.closest("[data-engine]");
+    if (!seg) return;
+    tab = seg.dataset.engine;
+    renderPicker();
+  });
+  // 방향키로 옮기고, Enter(버튼의 기본 동작)로 고른다.
+  $("engine-menu").addEventListener("keydown", (e) => {
+    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+    if (!step) return;
+    const items = [...$("engine-menu").querySelectorAll("button:not(:disabled)")];
+    if (!items.length) return;
+    e.preventDefault();
+    const at = items.indexOf(document.activeElement);
+    const n = items.length;
+    items[at < 0 ? (step > 0 ? 0 : n - 1) : (at + step + n) % n].focus();
   });
 
   // ---- 사용량 화면 ----
@@ -1177,7 +1221,7 @@
   function openUsage() {
     showError("");
     usageOpen = true;
-    $("engine-menu").hidden = true;
+    closePicker();
     closeMenu();
     $("scroll").hidden = true;
     $("bottom").hidden = true;

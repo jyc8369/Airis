@@ -117,7 +117,7 @@
     const efforts = (picked && picked.efforts) || [];
     const base = { value: "", label: "기본값" };
     return {
-      models: [base, ...list.map((m) => ({ value: m.id, label: m.label || m.id }))],
+      models: [base, ...list.map((m) => ({ value: m.id, label: m.label || m.id, description: m.description || "" }))],
       efforts: [base, ...efforts.map((e) => ({ value: e, label: e }))],
       model: picked ? picked.id : "",
       effort: efforts.includes(effort) ? effort : "",

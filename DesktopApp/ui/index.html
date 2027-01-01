@@ -65,16 +65,17 @@
         </span>
         <button id="send" type="button" aria-label="보내기">↑</button>
       </div>
-      <form id="engine-menu" hidden>
-        <div class="choices">
-          <label><input type="radio" name="engine" value="claude" checked><span class="dot claude"></span>Claude</label>
-          <label><input type="radio" name="engine" value="codex"><span class="dot codex"></span>Codex</label>
-          <label><input type="radio" name="engine" value="grok"><span class="dot grok"></span>Grok</label>
+      <div id="engine-menu" class="picker" role="dialog" aria-label="모델 선택" hidden>
+        <div class="seg" role="group" aria-label="엔진">
+          <button type="button" class="item" data-engine="claude" aria-pressed="false"><span class="dot claude"></span>Claude</button>
+          <button type="button" class="item" data-engine="codex" aria-pressed="false"><span class="dot codex"></span>Codex</button>
+          <button type="button" class="item" data-engine="grok" aria-pressed="false"><span class="dot grok"></span>Grok</button>
         </div>
-        <label class="field">모델 <select id="model"></select></label>
-        <label class="field">추론 <select id="effort"></select></label>
-        <button type="submit" class="primary">적용</button>
-      </form>
+        <div class="plabel">모델</div>
+        <div id="model-list" class="plist" role="group" aria-label="모델"></div>
+        <div class="plabel">추론</div>
+        <div id="effort-list" class="effort-row" role="group" aria-label="추론"></div>
+      </div>
     </div>
     <footer id="meta"></footer>
   </div>
