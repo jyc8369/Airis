@@ -91,7 +91,7 @@ try:
        "document.getElementById('settings-form').requestSubmit()", server)
     wait("document.getElementById('conn').textContent.includes('연결됨')", "저장 후 연결")
     # 업데이트 띠: 새 버전 9.9.9을 받아 검증해 두고 "다시 시작" 단추를 보인다. 리눅스에서는 실제로 바꾸지 않아 안내가 뜬다.
-    wait("document.getElementById('update-current').textContent === '0.1.6'", "설정용 현재 버전 0.1.6")
+    wait("document.getElementById('update-current').textContent === '0.1.7'", "설정용 현재 버전 0.1.7")
     wait("!document.getElementById('update-band').hidden && document.getElementById('update-apply').textContent === '새 버전 9.9.9로 다시 시작'", "업데이트 띠: 새 버전 다시 시작 단추")
     js("document.getElementById('update-apply').click()")
     wait("document.getElementById('update-band-text').textContent.includes('이 운영체제에서는 자동으로 바꾸지 않습니다')", "다시 시작 실패는 띠에 안내")
@@ -132,8 +132,7 @@ try:
     wait("document.querySelector('#model-list .mdesc').textContent === '가장 강한 모델'", "서버가 준 설명 표시")
     wait(efforts + " === '기본값'", "모델이 기본값이면 추론도 기본값만")
     js(pick.format("#model-list"), "Opus")
-    wait("[document.getElementById('engine-name').textContent, document.getElementById('effort-name').textContent].join(' · ')" + " === 'Opus · 기본' && document.getElementById('engine-menu').hidden", "모델을 누르면 바로 적용")
-    js("document.getElementById('engine-chip').click()")
+    wait("[document.getElementById('engine-name').textContent, document.getElementById('effort-name').textContent].join(' · ')" + " === 'Opus · 기본' && !document.getElementById('engine-menu').hidden", "모델을 누르면 바로 적용되고 창은 열려 있음")
     wait(efforts + " === '기본값,low,high,max' && document.querySelector('#model-list .on .mname').textContent === 'Opus'",
          "추론 목록은 모델을 따름, 현재 모델 표시")
     shot("picker-dark")
@@ -171,7 +170,7 @@ try:
          " && [document.getElementById('engine-name').textContent, document.getElementById('effort-name').textContent].join(' · ') === 'Opus · max'", "엔진 칸은 목록만 바꾼다 (적용 안 됨)")
     js(pick.format("#model-list"), "Grok X")
     wait("[document.getElementById('engine-name').textContent, document.getElementById('effort-name').textContent].join(' · ')" + " === 'Grok X · 기본'", "모델을 고르면 엔진이 바뀌고 추론은 기본값")
-    js("document.getElementById('engine-chip').click()")
+    wait("!document.getElementById('engine-menu').hidden", "엔진이 바뀌어도 창은 열려 있음")
     js(pick.format("#effort-list"), "high")
     wait("[document.getElementById('engine-name').textContent, document.getElementById('effort-name').textContent].join(' · ')" + " === 'Grok X · high'", "고른 값 적용")
     say("그록에게")

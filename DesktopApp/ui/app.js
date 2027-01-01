@@ -152,7 +152,8 @@
     if (!e.target.closest("#menu, .more, #engine-menu, #engine-chip")) {
       if (!$("menu").hidden) closeMenu();
     }
-    if (!e.target.closest("#engine-menu, #engine-chip")) closePicker();
+    // 항목은 누르는 즉시 다시 그려질 수 있어 e.target 대신 누른 순간의 경로를 본다.
+    if (!e.composedPath().some((n) => n.id === "engine-menu" || n.id === "engine-chip")) closePicker();
     if (!e.target.closest("#context-pop, #ctx-meter")) closeContext();
   });
   window.addEventListener("resize", closeMenu);
@@ -1066,7 +1067,7 @@
       text.append(el("span", "mname", m.label));
       if (m.description) text.append(el("span", "mdesc", m.description));
       b.append(text, el("span", "tick", on ? "✓" : ""));
-      b.addEventListener("click", () => applyPick({ engine: tab, model: m.value, effort }));
+      b.addEventListener("click", () => applyPick({ engine: tab, model: m.value, effort }, false));
       return b;
     }));
     $("effort-list").replaceChildren(...c.efforts.map((e) => {
@@ -1075,7 +1076,7 @@
       b.type = "button";
       b.disabled = !same;
       b.setAttribute("aria-pressed", String(on));
-      b.addEventListener("click", () => applyPick({ engine: cur.engine, model: cur.model, effort: e.value }));
+      b.addEventListener("click", () => applyPick({ engine: cur.engine, model: cur.model, effort: e.value }, true));
       return b;
     }));
   }
@@ -1102,8 +1103,9 @@
     if (refocus) $("engine-chip").focus();
   }
 
-  async function applyPick(next) {
-    closePicker();
+  // 모델을 고르면 추론 단계를 이어서 고를 수 있게 창을 열어 둔다. 추론 단계를 고르면 닫는다.
+  async function applyPick(next, done) {
+    if (done) closePicker();
     showError("");
     const cur = currentSel();
     if (next.engine === cur.engine && next.model === cur.model && next.effort === cur.effort) return;
@@ -1111,8 +1113,10 @@
     if (!c) {
       draft = next;
       renderControls();
+      redrawPicker();
       return;
     }
+    $("engine-menu").inert = true; // 바뀌는 동안 옛 선택지로 다시 누르지 않게 한다
     try {
       const info = await invoke("switch_engine", { id: c.id, engine: next.engine, model: next.model || null, effort: next.effort || null });
       store.forgetMeta(c.id);
@@ -1120,7 +1124,17 @@
       render();
     } catch (err) {
       showError(err);
+    } finally {
+      $("engine-menu").inert = false;
     }
+    redrawPicker();
+  }
+
+  function redrawPicker() {
+    if ($("engine-menu").hidden) return;
+    renderPicker();
+    const on = $("engine-menu").querySelector(".model.on") || $("engine-menu").querySelector(".model");
+    if (on) on.focus();
   }
 
   async function loadModels() {
