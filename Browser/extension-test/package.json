@@ -4,7 +4,7 @@
   "private": true,
   "description": "Stage 1 test for the Airis Browser Chrome extension",
   "scripts": {
-    "test": "node run-tests.js"
+    "test": "node run-tests.js && node csp-test.js"
   },
   "dependencies": {
     "darkreader": "^4.9.135",

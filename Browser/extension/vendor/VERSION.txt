@@ -1,1 +1,2 @@
 darkreader 4.9.135 (npm, MIT) - vendored darkreader.js, no build step
+Airis change: createStaticStyleOverrides no longer injects the inline page proxy <script> (blocked by page CSP). Re-apply when updating.
