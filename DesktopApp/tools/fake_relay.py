@@ -96,13 +96,18 @@ def branch(cid, action, body):
         text = str(body.get("text") or "").strip()
         if not text:
             return 400, {"error": "invalid", "message": "질문이 비어 있습니다."}
+        history = body.get("history", [])
+        if not isinstance(history, list) or not all(
+                isinstance(h, dict) and isinstance(h.get("question"), str) and isinstance(h.get("answer"), str) for h in history):
+            return 400, {"error": "invalid", "message": "앞선 문답의 모양이 올바르지 않습니다."}
         if btw_active["n"] >= 2:
             return 429, {"error": "full", "message": "곁질문이 너무 많습니다. 잠시 뒤에 다시 해 주세요."}
         btw_active["n"] += 1
         seen = len(c["entries"])
     try:
         time.sleep(0.5)  # 답을 기다리는 동안의 화면을 볼 수 있게 잠깐 쉰다
-        answer = f"**곁답**: `{text[:30]}` 에 대한 답입니다.\n\n- 지금까지 메시지 {seen}개를 보고 답했습니다.\n- 이 답은 기록에 남지 않습니다."
+        answer = (f"**곁답**: `{text[:30]}` 에 대한 답입니다. 앞선 {len(history)}개 문답을 이어 답했습니다.\n\n"
+                  f"- 지금까지 메시지 {seen}개를 보고 답했습니다.\n- 이 답은 기록에 남지 않습니다.")
         return 200, {"answer": answer}
     finally:
         with lock:

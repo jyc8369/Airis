@@ -77,14 +77,6 @@
       <span id="update-band-text"></span>
       <button id="update-apply" type="button" hidden></button>
     </div>
-    <section id="btw" class="btw" aria-label="곁질문" hidden>
-      <div class="btw-head">
-        <span class="btw-tag">곁질문</span>
-        <span id="btw-question" class="btw-q"></span>
-        <button id="btw-close" type="button" aria-label="곁질문 닫기">✕</button>
-      </div>
-      <div id="btw-body" class="md btw-body"></div>
-    </section>
     <div id="composer">
       <div id="slash-menu" class="slash-menu" role="listbox" aria-label="명령" hidden></div>
       <div id="files" class="files" hidden></div>
@@ -123,6 +115,19 @@
     </div>
   </div>
 </main>
+
+<aside id="side" class="side" aria-label="곁대화" hidden>
+  <div id="side-split" class="side-split" role="separator" aria-orientation="vertical" aria-label="곁대화 너비 조절"></div>
+  <div class="side-head">
+    <div id="side-tabs" class="side-tabs" role="tablist" aria-label="곁대화 탭"></div>
+    <button id="side-new" type="button" aria-label="새 곁대화">＋</button>
+    <button id="side-close" type="button" aria-label="곁대화 칸 닫기">✕</button>
+  </div>
+  <div id="side-list" class="side-list" aria-live="polite"></div>
+  <form id="side-form" class="side-form">
+    <textarea id="side-input" rows="1" placeholder="간단히 물어보기" spellcheck="false" aria-label="곁대화 질문"></textarea>
+  </form>
+</aside>
 
 <div id="menu" class="menu" role="menu" hidden></div>
 

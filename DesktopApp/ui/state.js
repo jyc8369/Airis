@@ -264,8 +264,79 @@
     return COMMANDS.filter((c) => ("/" + c.name).startsWith(text));
   }
 
+  // 곁대화 칸 (메모리만). 원본 대화 id마다 탭 목록과 고른 탭을 둔다.
+  function createSide() {
+    const byConv = new Map();
+    let seq = 0;
+    function of(convId) {
+      if (!byConv.has(convId)) byConv.set(convId, { tabs: [], active: null });
+      return byConv.get(convId);
+    }
+    function tabsFor(convId) {
+      return of(convId).tabs;
+    }
+    function activeTab(convId) {
+      const s = of(convId);
+      return s.tabs.find((t) => t.id === s.active) || null;
+    }
+    function newTab(convId) {
+      const s = of(convId);
+      const tab = { id: ++seq, turns: [] };
+      s.tabs.push(tab);
+      s.active = tab.id;
+      return tab;
+    }
+    function select(convId, tabId) {
+      of(convId).active = tabId;
+    }
+    // 닫은 탭 다음(없으면 앞) 탭을 고른다.
+    function closeTab(convId, tabId) {
+      const s = of(convId);
+      const i = s.tabs.findIndex((t) => t.id === tabId);
+      if (i < 0) return;
+      s.tabs.splice(i, 1);
+      if (s.active === tabId) {
+        const next = s.tabs[i] || s.tabs[i - 1];
+        s.active = next ? next.id : null;
+      }
+    }
+    // 이어 묻기에 보낼 앞선 문답 (답이 끝난 것만).
+    function history(tab) {
+      return tab.turns.filter((t) => !t.pending && !t.error).map((t) => ({ question: t.question, answer: t.answer }));
+    }
+    function ask(tab, question) {
+      const turn = { question, answer: null, error: null, pending: true };
+      tab.turns.push(turn);
+      return turn;
+    }
+    function settle(turn, answer, error) {
+      turn.pending = false;
+      if (error) turn.error = error;
+      else turn.answer = answer;
+    }
+    function title(tab) {
+      const first = tab.turns[0];
+      if (!first) return "새 곁대화";
+      const text = first.question.replace(/\s+/g, " ").trim();
+      return text.length > 16 ? text.slice(0, 16) + "…" : text;
+    }
+    return { tabsFor, activeTab, newTab, select, closeTab, history, ask, settle, title };
+  }
+
+  // 곁대화 칸의 너비. 본 대화 칸(사이드바 250px)과 본 대화의 최소 너비(360px)를 뺀 만큼까지.
+  const SIDE_MIN = 320;
+  const SIDE_NARROW = 900; // 이보다 좁은 창에서는 칸이 본 대화 위에 덮인다
+  function clampSideWidth(px, windowWidth) {
+    const max = Math.max(SIDE_MIN, windowWidth - 250 - 360);
+    return Math.round(Math.max(SIDE_MIN, Math.min(px, max)));
+  }
+  function defaultSideWidth(windowWidth) {
+    return clampSideWidth(Math.floor((windowWidth - 250) / 2), windowWidth);
+  }
+
   root.Airis = {
     createStore, isSendKey, choices, apiBlockText, parseSlash, slashMatches, COMMANDS,
+    createSide, clampSideWidth, defaultSideWidth, SIDE_NARROW,
     contextPercent, contextLevel, contextRows, agentElapsed, agentStateLabel, runningAgentCount,
     attachmentProblem, attachmentKind, attachmentExtension, formatBytes, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES,
   };

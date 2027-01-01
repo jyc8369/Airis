@@ -166,3 +166,42 @@ test("명령 목록은 / 뒤의 글자로 거른다", () => {
   assert.deepEqual(names("/btw "), []);
   assert.deepEqual(names("hi"), []);
 });
+
+test("곁대화 탭은 원본 대화별로 나뉘고 이어 묻기 문답은 끝난 것만 든다", () => {
+  const side = S.createSide();
+  assert.deepEqual(side.tabsFor(1), []);
+  const a = side.newTab(1);
+  assert.equal(side.activeTab(1), a);
+  assert.equal(side.title(a), "새 곁대화");
+  const t1 = side.ask(a, "이건   무슨 뜻이고 정말 긴 질문일까요?");
+  assert.equal(side.title(a), "이건 무슨 뜻이고 정말 긴 질문일까요?".slice(0, 16) + "…");
+  assert.deepEqual(side.history(a), []);
+  side.settle(t1, "답1", null);
+  const t2 = side.ask(a, "둘째");
+  assert.deepEqual(side.history(a), [{ question: "이건   무슨 뜻이고 정말 긴 질문일까요?", answer: "답1" }]);
+  side.settle(t2, null, "실패");
+  assert.equal(side.history(a).length, 1);
+  assert.deepEqual(side.tabsFor(2), []);
+  assert.equal(side.activeTab(2), null);
+});
+
+test("곁대화 탭을 닫으면 다음 탭이 고른 탭이 된다", () => {
+  const side = S.createSide();
+  const a = side.newTab(1), b = side.newTab(1), c = side.newTab(1);
+  side.select(1, b.id);
+  side.closeTab(1, b.id);
+  assert.equal(side.activeTab(1), c);
+  side.closeTab(1, c.id);
+  assert.equal(side.activeTab(1), a);
+  side.closeTab(1, a.id);
+  assert.equal(side.activeTab(1), null);
+  assert.deepEqual(side.tabsFor(1), []);
+});
+
+test("곁대화 칸 너비는 본 대화 최소 너비를 남기고 정해진 범위 안에서 정한다", () => {
+  assert.equal(S.defaultSideWidth(1100), 425);
+  assert.equal(S.clampSideWidth(100, 1100), 320);
+  assert.equal(S.clampSideWidth(2000, 1100), 490);
+  assert.equal(S.clampSideWidth(400, 1500), 400);
+  assert.equal(S.SIDE_NARROW, 900);
+});

@@ -40,7 +40,9 @@
   let noticeTimer = null;
   let slashItems = []; // 입력창 "/" 목록에 보이는 명령
   let slashIndex = 0;
-  let btwTicket = 0; // 곁질문 답이 늦게 와도 지금 카드에 맞는 것만 그린다
+  const side = Airis.createSide(); // 곁대화 탭 (메모리만)
+  let sideOpen = false; // 곁대화 칸을 열었는지
+  const SIDE_KEY = "airis.sideWidth";
 
   function el(tag, cls, text) {
     const node = document.createElement(tag);
@@ -588,9 +590,9 @@
     showError("");
     leaveUsage();
     closePicker();
-    closeBtw();
     switchDraft(id);
     await load(id);
+    renderSide();
     toBottom();
     $("input").focus();
   }
@@ -599,12 +601,12 @@
     showError("");
     leaveUsage();
     closePicker();
-    closeBtw();
     switchDraft(0);
     const c = current();
     if (c) draft = { engine: c.engine, model: c.model || "", effort: c.effort || "" };
     store.close();
     render();
+    renderSide();
     $("input").focus();
   }
 
@@ -684,25 +686,97 @@
     $("input").focus();
   }
 
-  function closeBtw() {
-    btwTicket += 1;
-    $("btw").hidden = true;
+  // ---- 곁대화 칸: 오른쪽에 본 대화와 나란히 (탭마다 질문과 답) ----
+  function sideWidth() {
+    let saved = 0;
+    try {
+      saved = Number(localStorage.getItem(SIDE_KEY)) || 0;
+    } catch (e) {
+      saved = 0;
+    }
+    return saved || Airis.defaultSideWidth(innerWidth);
   }
 
-  async function askBtw(question) {
-    if (!store.open) return showError("대화를 먼저 시작하세요.");
-    const id = store.open.id;
-    const ticket = (btwTicket += 1);
-    showError("");
-    $("btw-question").textContent = question;
-    $("btw-body").replaceChildren(el("p", "btw-wait", "답을 기다리는 중…"));
-    $("btw").hidden = false;
-    try {
-      const answer = await invoke("ask_btw", { id, text: question });
-      if (ticket === btwTicket) await renderMarkdown($("btw-body"), answer);
-    } catch (e) {
-      if (ticket === btwTicket) $("btw-body").replaceChildren(el("p", "bad", String(e)));
+  function applySideWidth(px) {
+    const w = Airis.clampSideWidth(px, innerWidth);
+    $("side").style.width = w + "px";
+    return w;
+  }
+
+  function sideConv() {
+    return store.open ? store.open.id : null;
+  }
+
+  function renderSide() {
+    const show = sideOpen && !usageOpen && !docsOpen;
+    $("side").hidden = !show;
+    if (!show) return;
+    applySideWidth(sideWidth());
+    const id = sideConv();
+    const tabs = $("side-tabs");
+    const list = $("side-list");
+    tabs.replaceChildren();
+    list.replaceChildren();
+    $("side-input").disabled = !id;
+    if (!id) {
+      list.append(el("p", "side-hint", "대화를 먼저 시작하세요."));
+      return;
     }
+    const active = side.activeTab(id);
+    for (const tab of side.tabsFor(id)) {
+      const on = tab === active;
+      const b = el("div", "side-tab" + (on ? " on" : ""));
+      b.setAttribute("role", "tab");
+      b.setAttribute("tabindex", "0");
+      b.setAttribute("aria-selected", on ? "true" : "false");
+      b.append(el("span", "side-tab-name", side.title(tab)));
+      const x = el("span", "side-tab-x", "✕");
+      x.setAttribute("role", "button");
+      x.setAttribute("aria-label", "곁대화 닫기");
+      x.addEventListener("click", (e) => {
+        e.stopPropagation();
+        side.closeTab(id, tab.id);
+        renderSide();
+      });
+      b.append(x);
+      b.addEventListener("click", () => {
+        side.select(id, tab.id);
+        renderSide();
+      });
+      tabs.append(b);
+    }
+    if (!active) list.append(el("p", "side-hint", "새 곁대화를 열거나 아래에 질문을 적으세요."));
+    for (const turn of active ? active.turns : []) {
+      const answer = el("div", "side-a md");
+      list.append(el("div", "side-q", turn.question), answer);
+      if (turn.pending) answer.append(el("p", "side-wait", "답을 기다리는 중…"));
+      else if (turn.error) answer.append(el("p", "bad", turn.error));
+      else renderMarkdown(answer, turn.answer);
+    }
+    list.scrollTop = list.scrollHeight;
+  }
+
+  function openSide() {
+    sideOpen = true;
+    renderSide();
+  }
+
+  // 같은 탭의 앞선 문답을 함께 보내 이어 묻는다. 답이 오기 전에도 칸은 다시 그려진다.
+  async function askSide(question) {
+    const id = sideConv();
+    if (!id) return showError("대화를 먼저 시작하세요.");
+    openSide();
+    const tab = side.activeTab(id) || side.newTab(id);
+    const history = side.history(tab);
+    const turn = side.ask(tab, question);
+    renderSide();
+    try {
+      const answer = await invoke("ask_btw", { id, text: question, history });
+      side.settle(turn, answer, null);
+    } catch (e) {
+      side.settle(turn, null, String(e));
+    }
+    renderSide();
   }
 
   // 분기한 뒤 새 대화로 옮겨 간다. 첫 메시지가 있으면 보낸다. 실패하면 false.
@@ -726,12 +800,18 @@
 
   async function runSlash(slash, typed) {
     if (slash.name === "btw") {
-      if (!slash.arg) return showError("질문을 입력해 주세요.");
       if (!store.open) return showError("대화를 먼저 시작하세요.");
       $("input").value = "";
       grow();
       closeSlash();
-      return askBtw(slash.arg);
+      if (!slash.arg) {
+        // "/btw" 만 치면 빈 곁대화를 연다
+        openSide();
+        side.newTab(store.open.id);
+        renderSide();
+        return $("side-input").focus();
+      }
+      return askSide(slash.arg);
     }
     if (!store.open) return showError("대화를 먼저 시작하세요.");
     $("input").value = "";
@@ -1117,7 +1197,44 @@
     else submit();
   });
   $("new-chat").addEventListener("click", newChat);
-  $("btw-close").addEventListener("click", closeBtw);
+  $("side-new").addEventListener("click", () => {
+    const id = sideConv();
+    if (!id) return showError("대화를 먼저 시작하세요.");
+    openSide();
+    side.newTab(id);
+    renderSide();
+    $("side-input").focus();
+  });
+  $("side-close").addEventListener("click", () => {
+    sideOpen = false;
+    renderSide();
+  });
+  $("side-input").addEventListener("keydown", (e) => {
+    if (!Airis.isSendKey(e)) return;
+    e.preventDefault();
+    const text = $("side-input").value.trim();
+    if (!text) return;
+    $("side-input").value = "";
+    askSide(text);
+  });
+  $("side-split").addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    const move = (ev) => applySideWidth(innerWidth - ev.clientX);
+    const up = () => {
+      document.removeEventListener("pointermove", move);
+      document.removeEventListener("pointerup", up);
+      try {
+        localStorage.setItem(SIDE_KEY, String(parseInt($("side").style.width, 10)));
+      } catch (err) {
+        // 저장이 안 돼도 너비는 이번 실행 동안 유지된다
+      }
+    };
+    document.addEventListener("pointermove", move);
+    document.addEventListener("pointerup", up);
+  });
+  window.addEventListener("resize", () => {
+    if (!$("side").hidden) applySideWidth(sideWidth());
+  });
   if (mac) $("new-kbd").textContent = "⌘ N";
 
   $("ctx-meter").addEventListener("click", toggleContext);
@@ -1365,6 +1482,7 @@
     if (window.AirisDocs && AirisDocs.isOpen()) AirisDocs.close();
     showError("");
     usageOpen = true;
+    renderSide();
     closePicker();
     closeMenu();
     $("scroll").hidden = true;
@@ -1378,6 +1496,7 @@
   function leaveUsage() {
     if (!usageOpen) return;
     usageOpen = false;
+    renderSide();
     usageTicket += 1;
     $("usage").hidden = true;
     $("scroll").hidden = false;
@@ -1390,6 +1509,7 @@
   // 문서 화면이 뜨면 대화 화면을 가리고, 닫히면 되돌린다(docs.js가 알린다).
   document.addEventListener("docs-open", () => {
     docsOpen = true;
+    renderSide();
     $("scroll").hidden = true;
     $("bottom").hidden = true;
     $("usage").hidden = true;
@@ -1398,6 +1518,7 @@
   });
   document.addEventListener("docs-close", () => {
     docsOpen = false;
+    renderSide();
     $("scroll").hidden = false;
     $("bottom").hidden = false;
     renderControls();

@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use std::path::{Path, PathBuf};
 
-use airis_core::api::{Api, DEFAULT_SERVER, Error, normalize_server};
+use airis_core::api::{Api, DEFAULT_SERVER, Error, Turn, normalize_server};
 use airis_core::attachments;
 use airis_core::contract::{self, Verdict};
 use airis_core::{md, sse, usage};
@@ -301,12 +301,12 @@ async fn fork_conversation(app: AppHandle, id: u64, title: Option<String>) -> Re
 
 /// 곁질문. 답 글만 돌려주고, 대화 기록에는 남기지 않는다.
 #[tauri::command]
-async fn ask_btw(app: AppHandle, id: u64, text: String) -> Result<String, String> {
+async fn ask_btw(app: AppHandle, id: u64, text: String, history: Vec<Turn>) -> Result<String, String> {
     let question = text.trim();
     if question.is_empty() {
         return Err("질문을 입력해 주세요.".into());
     }
-    api(&app)?.btw(id, question).await.map_err(|e| e.to_string())
+    api(&app)?.btw(id, question, &history).await.map_err(|e| e.to_string())
 }
 
 /// 올린 결과 한 개. 실패한 파일은 `error`만 채운다.
@@ -544,7 +544,7 @@ fn main() {
                 .inner_size(1100.0, 760.0)
                 .min_inner_size(640.0, 440.0)
                 .theme(Some(tauri::Theme::Dark))
-                .background_color(tauri::window::Color(10, 10, 11, 255))
+                .background_color(tauri::window::Color(25, 25, 25, 255))
                 // 앱 화면 밖으로는 이동하지 않는다.
                 .on_navigation(|url| url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost"))
                 .build()?;

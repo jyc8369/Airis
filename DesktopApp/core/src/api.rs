@@ -2,7 +2,15 @@
 use std::time::Duration;
 
 use reqwest::{Client, Method, StatusCode, Url, redirect};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+/// 곁대화에서 앞서 주고받은 한 쌍. 이어 묻기에 함께 보낸다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Turn {
+    pub question: String,
+    pub answer: String,
+}
 
 /// 서버의 /v1/health 답.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -368,13 +376,14 @@ impl Api {
         .await
     }
 
-    /// 곁질문 (POST /v1/conversations/{id}/btw). 답 글만 돌려준다. 최대 5분이 걸릴 수 있다.
-    pub async fn btw(&self, id: u64, text: &str) -> Result<String, Error> {
+    /// 곁질문 (POST /v1/conversations/{id}/btw). `history`는 같은 곁대화의 앞선 문답이다.
+    /// 답 글만 돌려준다. 최대 5분이 걸릴 수 있다.
+    pub async fn btw(&self, id: u64, text: &str, history: &[Turn]) -> Result<String, Error> {
         let body = self
             .feature(
                 Method::POST,
                 &format!("/v1/conversations/{id}/btw"),
-                json!({ "text": text }),
+                json!({ "text": text, "history": history }),
                 Duration::from_secs(300),
             )
             .await?;

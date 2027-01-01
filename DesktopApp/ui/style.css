@@ -1,7 +1,7 @@
 :root {
-  --bg: #0a0a0b; --side: #101012; --panel: #161619; --line: #26262b; --hover: #1c1c20;
+  --bg: #191919; --side: #222222; --panel: #2b2b2b; --line: #3a3a3a; --hover: #333333;
   --text: #e8e8ea; --dim: #8b8b93; --claude: #d97757; --codex: #f4f4f5; --grok: #a78bfa; --bad: #f87171;
-  --shadow: #000a; --scrim: #0a0a0bcc;
+  --shadow: #000a; --scrim: #191919cc;
   color-scheme: dark;
 }
 /* 밝은 테마: 운영체제가 밝은 설정이면 같은 자리에 밝은 색을 쓴다 */
@@ -339,11 +339,29 @@ dialog { width: 460px; max-width: calc(100vw - 32px); }
 .slash-name { font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; color: var(--claude); }
 .slash-hint { color: var(--dim); font-size: 12px; text-align: right; }
 
-/* 곁질문 카드: 입력창 위, 닫을 수 있다 */
-.btw { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; margin: 0 0 8px; padding: 8px 12px; font-size: 13px; }
-.btw-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
-.btw-tag { color: var(--claude); font-size: 12px; flex: none; }
-.btw-q { color: var(--dim); min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#btw-close { width: 26px; height: 26px; padding: 0; border-radius: 8px; color: var(--dim); flex: none; }
-.btw-body { max-height: 40vh; overflow-y: auto; }
-.btw-wait { color: var(--dim); margin: 0; }
+/* 곁대화 칸: 본 대화 오른쪽에 나란히. 좁은 창에서는 본 대화 위에 덮인다 */
+.side { position: relative; flex: none; display: flex; flex-direction: column; min-width: 0; background: var(--bg); border-left: 1px solid var(--line); }
+.side-split { position: absolute; left: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; z-index: 2; }
+.side-split:hover { background: linear-gradient(90deg, transparent 3px, var(--line) 3px, var(--line) 5px, transparent 5px); }
+.side-head { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); min-width: 0; }
+.side-tabs { display: flex; gap: 4px; flex: 1; min-width: 0; overflow-x: auto; }
+.side-tab { display: flex; align-items: center; gap: 6px; flex: none; max-width: 200px; padding: 5px 8px; border-radius: 8px; color: var(--dim); font-size: 13px; cursor: pointer; }
+.side-tab.on { background: var(--panel); color: var(--text); }
+.side-tab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-tab-x { padding: 0 2px; border-radius: 4px; color: var(--dim); }
+.side-tab-x:hover { color: var(--text); }
+#side-new, #side-close { width: 28px; height: 28px; padding: 0; border-radius: 8px; color: var(--dim); flex: none; }
+.side-list { flex: 1; overflow-y: auto; padding: 12px 18px; font-size: 13px; }
+.side-hint { color: var(--dim); margin: 8px 0; }
+.side-q { margin: 8px 0 8px auto; max-width: 85%; width: fit-content; background: var(--panel); border-radius: 12px; padding: 8px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.side-a { margin: 0 0 14px; }
+.side-wait { color: var(--dim); margin: 0; }
+.side-form { padding: 10px 14px 14px; }
+#side-input { display: block; width: 100%; box-sizing: border-box; resize: none; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 9px 12px; font: inherit; font-size: 13px; max-height: 160px; }
+#side-input:focus { outline: none; border-color: #44444c; }
+#side-input:disabled { color: var(--dim); }
+
+@media (max-width: 899px) {
+  .side { position: fixed; top: 0; right: 0; bottom: 0; width: min(420px, 100vw) !important; z-index: 12; box-shadow: -12px 0 40px #000a; }
+  .side-split { display: none; }
+}

@@ -121,18 +121,20 @@ async fn fork_and_btw_or_unsupported() {
     settle(&api, id).await;
     assert_eq!(api.history(new_id).await.unwrap()["entries"].as_array().unwrap().len(), 3);
     // 곁질문은 답만 돌려주고 기록에 남기지 않는다
-    let answer = api.btw(id, "이건 무슨 뜻?").await.unwrap();
+    let answer = api.btw(id, "이건 무슨 뜻?", &[]).await.unwrap();
     assert!(answer.contains("곁답"));
+    let earlier = [airis_core::api::Turn { question: "첫".into(), answer: "답".into() }];
+    assert!(api.btw(id, "이어서", &earlier).await.unwrap().contains("앞선 1개"));
     let before = api.history(id).await.unwrap()["entries"].as_array().unwrap().len();
     assert_eq!(api.history(id).await.unwrap()["entries"].as_array().unwrap().len(), before);
-    assert_eq!(api.btw(id, "  ").await.unwrap_err(), Error::Refused("질문이 비어 있습니다.".into()));
+    assert_eq!(api.btw(id, "  ", &[]).await.unwrap_err(), Error::Refused("질문이 비어 있습니다.".into()));
     // 404는 기능이 없다는 뜻으로 통일한다(없는 대화도 404)
     let unsupported = Error::Refused("서버가 이 기능을 지원하지 않습니다.".into());
     assert_eq!(api.fork(9999, None).await.unwrap_err(), unsupported);
     let old = fake(&["--no-branch"]);
     let old = Api::new(&old.1).unwrap();
     assert_eq!(old.fork(id, None).await.unwrap_err(), unsupported);
-    assert_eq!(old.btw(id, "질문").await.unwrap_err(), unsupported);
+    assert_eq!(old.btw(id, "질문", &[]).await.unwrap_err(), unsupported);
 }
 
 #[tokio::test]

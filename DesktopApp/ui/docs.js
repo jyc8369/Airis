@@ -505,7 +505,7 @@
       const y = cy + view.panY;
       const w = spec.width;
       const h = G.LABEL_HEIGHT + 6;
-      ctx.fillStyle = i === g.selected ? "#f4f4f5" : "rgba(28,28,32,0.92)";
+      ctx.fillStyle = i === g.selected ? "#f4f4f5" : "rgba(42,42,42,0.92)";
       roundRect(ctx, x - w / 2, y - h / 2, w, h, 6);
       ctx.fill();
       ctx.fillStyle = i === g.selected ? "#111113" : "#e8e8ea";
