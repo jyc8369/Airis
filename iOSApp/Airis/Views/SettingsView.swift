@@ -14,10 +14,10 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TitleBar(title: "설정", subtitle: model.session.link.message, onBack: onClose) { EmptyView() }
+            TitleBar(title: "Settings", subtitle: model.session.link.message, onBack: onClose) { EmptyView() }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("서버 주소").font(.footnote.weight(.semibold)).foregroundStyle(Style.secondary)
+                    Text("Server address").font(.footnote.weight(.semibold)).foregroundStyle(Style.secondary)
                     TextField("", text: $address, prompt: Text(verbatim: ServerAddress.example))
                         .keyboardType(.URL)
                         .textContentType(.URL)
@@ -31,20 +31,20 @@ struct SettingsView: View {
                             .foregroundStyle(message.good ? .green : Style.error)
                             .accessibilityIdentifier("settings-message")
                     }
-                    Text("http는 Tailscale IP 주소(100.64.0.0/10)에만 허용됩니다. 그 밖의 주소는 https가 필요합니다. 휴대전화의 Tailscale이 켜져 있어야 합니다.")
+                    Text("http is allowed only for Tailscale IP addresses (100.64.0.0/10). Other addresses require https. Tailscale must be running on the phone.")
                         .font(.footnote)
                         .foregroundStyle(Style.secondary)
                     Text(pushStatusLine(Push.shared.state))
                         .font(.footnote)
                         .foregroundStyle(Style.secondary)
                         .accessibilityIdentifier("push-status")
-                    Button("저장하고 연결", action: save)
+                    Button("Save and connect", action: save)
                         .buttonStyle(PrimaryButtonStyle())
                         .accessibilityIdentifier("save")
                     Button(action: test) {
                         HStack(spacing: 8) {
                             if testing { ProgressView().controlSize(.small) }
-                            Text("연결 시험")
+                            Text("Test connection")
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 13)
@@ -53,7 +53,7 @@ struct SettingsView: View {
                     .disabled(testing)
                     .accessibilityIdentifier("test")
                     if hasSaved {
-                        Button("저장한 연결 정보 지우기", role: .destructive) { confirmingClear = true }
+                        Button("Clear saved connection", role: .destructive) { confirmingClear = true }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
                             .foregroundStyle(Style.error)
@@ -71,13 +71,13 @@ struct SettingsView: View {
             hasSaved = !model.settings.address.isEmpty
         }
         .onChange(of: address) { message = nil }
-        .alert("저장한 주소를 지울까요?", isPresented: $confirmingClear) {
-            Button("지우기", role: .destructive) {
+        .alert("Clear the saved address?", isPresented: $confirmingClear) {
+            Button("Clear", role: .destructive) {
                 model.settings.clear()
                 onClose?()
                 model.connect()
             }
-            Button("취소", role: .cancel) {}
+            Button("Cancel", role: .cancel) {}
         }
     }
 
@@ -108,9 +108,9 @@ struct SettingsView: View {
         Task {
             do {
                 // Health and the list are both read: together they tell a wrong address from a refused one.
-                let version = try await client.health().version ?? "알 수 없음"
+                let version = try await client.health().version ?? "unknown"
                 _ = try await client.list()
-                message = ("연결되었습니다. 서버 버전 \(version)", true)
+                message = ("Connected. Server version \(version)", true)
             } catch {
                 message = (describe(error), false)
             }

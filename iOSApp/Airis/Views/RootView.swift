@@ -27,21 +27,21 @@ struct RootView: View {
         // The server speaks another API version: nothing works until a re-check matches or the address changes.
         // Hidden while settings are open, so the address can be changed; it returns when settings close.
         .background {
-            Color.clear.alert("사용할 수 없습니다", isPresented: Binding(
+            Color.clear.alert("Unavailable", isPresented: Binding(
                 get: { session.apiMismatch != nil && !model.settingsOpen },
                 set: { _ in }
             )) {
-                Button("설정 열기") { model.settingsOpen = true }
-                Button("다시 확인") { session.reconnect() }
+                Button("Open Settings") { model.settingsOpen = true }
+                Button("Check again") { session.reconnect() }
             } message: {
                 Text(session.apiMismatch.map { apiBlockText($0) } ?? "")
             }
         }
-        .alert("알림", isPresented: Binding(
+        .alert("Notice", isPresented: Binding(
             get: { session.notice != nil },
             set: { if !$0 { session.notice = nil } }
         )) {
-            Button("확인") { session.notice = nil }
+            Button("OK") { session.notice = nil }
         } message: {
             Text(session.notice ?? "")
         }

@@ -73,7 +73,7 @@ public struct Conversation: Codable, Equatable, Identifiable, Sendable {
     public var runningAgents: Int { agents.filter { $0.state == .running }.count }
 
     public var displayTitle: String {
-        title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "새 대화" : title
+        title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "New chat" : title
     }
 }
 

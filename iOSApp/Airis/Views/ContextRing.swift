@@ -32,8 +32,8 @@ struct ContextRing: View {
         }
         .frame(width: 34, height: 34)
         .frame(width: 44, height: 44)
-        .accessibilityLabel("컨텍스트 사용량")
-        .accessibilityValue(percent.map { "\(Int($0.rounded()))퍼센트" } ?? "값 없음")
+        .accessibilityLabel("Context usage")
+        .accessibilityValue(percent.map { "\(Int($0.rounded())) percent" } ?? "No value")
     }
 }
 
@@ -51,7 +51,7 @@ struct ContextReport: View {
         let tint = ContextLevel(percent: percent).tint
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Text("컨텍스트 사용량").font(.title3.weight(.semibold))
+                Text("Context usage").font(.title3.weight(.semibold))
 
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .firstTextBaseline) {
@@ -60,7 +60,7 @@ struct ContextReport: View {
                             .monospacedDigit()
                             .foregroundStyle(tint)
                         Spacer(minLength: 8)
-                        Text("사용 \(count(usage?.used)) / 전체 \(count(usage?.window))")
+                        Text("Used \(count(usage?.used)) of \(count(usage?.window))")
                             .font(.footnote.monospacedDigit())
                             .foregroundStyle(Style.secondary)
                     }
@@ -73,7 +73,7 @@ struct ContextReport: View {
                     }
                     .frame(height: 8)
                     .accessibilityIdentifier("context-bar")
-                    Text("남은 토큰 \(count(usage?.remaining))")
+                    Text("Tokens left \(count(usage?.remaining))")
                         .font(.subheadline.monospacedDigit())
                         .foregroundStyle(Style.secondary)
                 }
@@ -81,7 +81,7 @@ struct ContextReport: View {
                 .background(Style.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("항목별 토큰").font(.footnote.weight(.semibold)).foregroundStyle(Style.secondary)
+                    Text("Tokens by category").font(.footnote.weight(.semibold)).foregroundStyle(Style.secondary)
                     if let parts = usage?.parts, !parts.isEmpty {
                         ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
                             HStack {
@@ -92,7 +92,7 @@ struct ContextReport: View {
                             .font(.subheadline)
                         }
                     } else {
-                        Text("항목 정보가 없습니다.").font(.subheadline).foregroundStyle(Style.muted)
+                        Text("No category details.").font(.subheadline).foregroundStyle(Style.muted)
                     }
                 }
                 .padding(16)
@@ -101,9 +101,9 @@ struct ContextReport: View {
 
                 VStack(alignment: .leading, spacing: 12) {
                     info("AI", conversation.engine.label)
-                    info("모델", modelName)
-                    info("압축 횟수", "\(usage?.compactions ?? 0)번")
-                    info("마지막 갱신", updatedText(usage?.updated))
+                    info("Model", modelName)
+                    info("Compactions", "\(usage?.compactions ?? 0)")
+                    info("Last updated", updatedText(usage?.updated))
                 }
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -111,13 +111,13 @@ struct ContextReport: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     Button(action: compact) {
-                        Text("컨텍스트 압축")
+                        Text("Compact context")
                     }
                     .buttonStyle(PrimaryButtonStyle())
                     .disabled(running)
                     .accessibilityIdentifier("compact")
                     if running {
-                        Text("작업이 끝난 뒤에 압축할 수 있습니다.")
+                        Text("You can compact after the task finishes.")
                             .font(.footnote)
                             .foregroundStyle(Style.secondary)
                             .frame(maxWidth: .infinity)
@@ -143,18 +143,18 @@ struct ContextReport: View {
 
     private var modelName: String {
         let id = conversation.context?.model ?? conversation.model
-        guard let id else { return "기본값" }
+        guard let id else { return "Default" }
         let options = model.session.models[conversation.engine] ?? []
         return options.first { $0.id == id }?.label ?? id
     }
 
     private func count(_ value: Int64?) -> String {
-        value.map { $0.formatted(.number) } ?? "–"
+        value.map { $0.formatted(.number.locale(Locale(identifier: "en_US"))) } ?? "–"
     }
 
     private func updatedText(_ ms: Int64?) -> String {
         guard let ms, ms > 0 else { return "–" }
         return Date(timeIntervalSince1970: Double(ms) / 1000)
-            .formatted(.dateTime.year().month().day().hour().minute().locale(Locale(identifier: "ko_KR")))
+            .formatted(.dateTime.year().month().day().hour().minute().locale(Locale(identifier: "en_US")))
     }
 }

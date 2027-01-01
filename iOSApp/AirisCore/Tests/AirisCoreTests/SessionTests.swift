@@ -47,7 +47,7 @@ private final class FakeAPI: RelayAPI, @unchecked Sendable {
     var usageError: Error?
     func usage(refresh: Bool) async throws -> UsageResponse {
         if let usageError { throw usageError }
-        return UsageResponse(providers: [UsageProvider(engine: "claude", ok: true, limits: [UsageLimit(name: "5시간", usedPercent: 94)])])
+        return UsageResponse(providers: [UsageProvider(engine: "claude", ok: true, limits: [UsageLimit(name: "5-hour", usedPercent: 94)])])
     }
     func events(ping: Int) -> AsyncThrowingStream<StreamItem, Error> {
         AsyncThrowingStream { c in lock.withLock { streams.append(c) } }

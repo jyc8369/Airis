@@ -58,25 +58,25 @@ public func describe(_ error: Error) -> String {
     if let e = error as? URLError {
         switch e.code {
         case .appTransportSecurityRequiresSecureConnection:
-            return "iOS가 암호화되지 않은 연결을 막았습니다. https를 쓰세요."
+            return "iOS blocked an unencrypted connection. Use https."
         case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
              .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot:
-            return "https 연결에 실패했습니다. 서버 인증서를 확인하세요."
+            return "The https connection failed. Check the server certificate."
         default:
-            return "서버에 연결할 수 없습니다. Tailscale과 주소를 확인하세요."
+            return "Cannot reach the server. Check Tailscale and the address."
         }
     }
-    return "서버 응답을 읽을 수 없습니다."
+    return "Cannot read the server response."
 }
 
 private func serverError(_ status: Int, _ body: Data) -> APIError {
-    if status == 401 { return APIError(status: status, message: "서버가 요청을 거부했습니다. 서버 주소를 확인하세요.") }
+    if status == 401 { return APIError(status: status, message: "The server rejected the request. Check the server address.") }
     if (300..<400).contains(status) {
-        return APIError(status: status, message: "서버가 다른 주소로 보내려 해서 막았습니다. 주소를 확인하세요.")
+        return APIError(status: status, message: "The server tried to redirect to another address, so it was blocked. Check the address.")
     }
     struct Body: Decodable { var message: String? }
     let message = (try? JSONDecoder().decode(Body.self, from: body))?.message
-    return APIError(status: status, message: message ?? "서버 오류 (\(status))")
+    return APIError(status: status, message: message ?? "Server error (\(status))")
 }
 
 /// Requests must not follow a redirect.

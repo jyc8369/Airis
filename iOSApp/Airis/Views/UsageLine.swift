@@ -25,7 +25,7 @@ struct UsageLine: View {
             .overlay(alignment: .bottom) { Hairline() }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("구독 사용량 자세히 보기")
+        .accessibilityLabel("Show subscription usage details")
         .accessibilityValue(Engine.allCases.map { engine in
             let percent = bars?.first { $0.engine == engine }?.percent
             return "\(engine.label) \(percent.map { "\(Int($0.rounded()))%" } ?? "–")"

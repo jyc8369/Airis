@@ -147,8 +147,8 @@ final class PushTests: XCTestCase {
     }
 
     func testStatusLineIsOneKoreanLine() {
-        XCTAssertEqual(pushStatusLine(.registered(sandbox: true)), "푸시 알림 등록됨 (개발 빌드)")
-        XCTAssertEqual(pushStatusLine(.registered(sandbox: false)), "푸시 알림 등록됨")
-        XCTAssertEqual(pushStatusLine(.failed("서버 오류")), "푸시 알림 등록 실패: 서버 오류")
+        XCTAssertEqual(pushStatusLine(.registered(sandbox: true)), "Push notifications registered (development build)")
+        XCTAssertEqual(pushStatusLine(.registered(sandbox: false)), "Push notifications registered")
+        XCTAssertEqual(pushStatusLine(.failed("서버 오류")), "Push notification registration failed: 서버 오류")
     }
 }

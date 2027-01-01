@@ -10,13 +10,13 @@ struct UsageView: View {
     var body: some View {
         let session = model.session
         VStack(spacing: 0) {
-            TitleBar(title: "사용량", onBack: { dismiss() }) {
+            TitleBar(title: "Usage", onBack: { dismiss() }) {
                 Button {
                     session.loadUsage(refresh: true)
                 } label: {
                     Image(systemName: "arrow.clockwise").font(.system(size: 17, weight: .semibold)).frame(width: 44, height: 44)
                 }
-                .accessibilityLabel("새로고침")
+                .accessibilityLabel("Refresh")
                 .accessibilityIdentifier("usage-refresh")
             }
             ScrollView {
@@ -36,11 +36,11 @@ struct UsageView: View {
     @ViewBuilder private func content(_ state: UsageState) -> some View {
         switch state {
         case .loading:
-            message("불러오는 중…", Style.secondary)
+            message("Loading…", Style.secondary)
         case .old:
-            message("이 서버는 사용량 기능이 없습니다. 서버를 업데이트해 주세요.", Style.error)
+            message("This server does not support usage. Update the server.", Style.error)
         case .offline:
-            message("서버에 연결할 수 없습니다. Tailscale과 주소를 확인한 뒤 새로고침을 누르세요.", Style.error)
+            message("Cannot reach the server. Check Tailscale and the address, then tap Refresh.", Style.error)
         case .failed(let text):
             message(text, Style.error)
         case .ready(let cards):

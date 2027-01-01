@@ -57,7 +57,7 @@ struct TitleBar<Trailing: View>: View {
                         .font(.system(size: 19, weight: .semibold))
                         .frame(width: 40, height: 44)
                 }
-                .accessibilityLabel("뒤로")
+                .accessibilityLabel("Back")
                 .accessibilityIdentifier("back")
             }
             VStack(alignment: .leading, spacing: 2) {
@@ -84,9 +84,9 @@ struct TitleBar<Trailing: View>: View {
 extension LinkState {
     var message: String? {
         switch self {
-        case .connecting: "연결하는 중…"
-        case .offline: "연결 끊김 · 다시 시도 중"
-        case .authFailed: "서버가 연결을 거부했습니다. 서버 주소를 확인하세요."
+        case .connecting: "Connecting…"
+        case .offline: "Disconnected · retrying"
+        case .authFailed: "The server refused the connection. Check the server address."
         default: nil
         }
     }

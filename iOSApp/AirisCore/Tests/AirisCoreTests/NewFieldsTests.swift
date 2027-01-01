@@ -13,13 +13,13 @@ final class NewFieldsTests: XCTestCase {
         let body = #"""
         {"id":1,"title":"디자인","engine":"claude","state":"idle","updated":9,"archived":true,
          "context":{"used":84000,"window":200000,"model":"opus","compactions":2,"updated":7,
-                    "parts":[{"name":"대화","tokens":48000},{"name":"파일","tokens":24000}]}}
+                    "parts":[{"name":"Conversation","tokens":48000},{"name":"File","tokens":24000}]}}
         """#
         let c = try JSONDecoder().decode(Conversation.self, from: Data(body.utf8))
         XCTAssertTrue(c.archived)
         XCTAssertEqual(c.context?.percent, 42)
         XCTAssertEqual(c.context?.remaining, 116_000)
-        XCTAssertEqual(c.context?.parts.map(\.name), ["대화", "파일"])
+        XCTAssertEqual(c.context?.parts.map(\.name), ["Conversation", "File"])
         XCTAssertEqual(c.context?.compactions, 2)
     }
 
@@ -60,9 +60,9 @@ final class NewFieldsTests: XCTestCase {
     func testUsageBarsTakeTheLargestLimit() throws {
         let body = """
         {"providers":[
-          {"engine":"claude","ok":true,"limits":[{"name":"5시간","used_percent":94},{"name":"주간","used_percent":23}]},
+          {"engine":"claude","ok":true,"limits":[{"name":"5-hour","used_percent":94},{"name":"Weekly","used_percent":23}]},
           {"engine":"codex","ok":false,"error":"로그인이 필요합니다.","limits":[]},
-          {"engine":"grok","ok":true,"limits":[{"name":"주간","used_percent":61.3}]}
+          {"engine":"grok","ok":true,"limits":[{"name":"Weekly","used_percent":61.3}]}
         ]}
         """
         let bars = usageBars(try JSONDecoder().decode(UsageResponse.self, from: Data(body.utf8)))
@@ -84,7 +84,7 @@ final class NewFieldsTests: XCTestCase {
         XCTAssertEqual(attachmentKind("data.csv"), .other)
         XCTAssertEqual(attachmentKind("README"), .other)
         XCTAssertEqual(attachmentExtension("회의록.pdf"), "PDF")
-        XCTAssertEqual(attachmentExtension("README"), "파일")
+        XCTAssertEqual(attachmentExtension("README"), "File")
     }
 
     func testAgentsDecodeAndCount() throws {

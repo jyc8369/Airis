@@ -24,21 +24,21 @@ struct ConversationListView: View {
                 } label: {
                     Image(systemName: "doc.text").font(.system(size: 19)).frame(width: 44, height: 44)
                 }
-                .accessibilityLabel("문서")
+                .accessibilityLabel("Docs")
                 .accessibilityIdentifier("docs")
                 Button {
                     usageOpen = true
                 } label: {
                     Image(systemName: "gauge.with.dots.needle.50percent").font(.system(size: 19)).frame(width: 44, height: 44)
                 }
-                .accessibilityLabel("사용량")
+                .accessibilityLabel("Usage")
                 .accessibilityIdentifier("usage")
                 Button {
                     model.settingsOpen = true
                 } label: {
                     Image(systemName: "gearshape").font(.system(size: 19)).frame(width: 44, height: 44)
                 }
-                .accessibilityLabel("설정")
+                .accessibilityLabel("Settings")
                 .accessibilityIdentifier("settings")
             }
             if let message = session.link.message {
@@ -57,14 +57,14 @@ struct ConversationListView: View {
                 .accessibilityIdentifier("link-banner")
             }
             List {
-                section("진행 중", active)
-                section("최근", recent)
+                section("In progress", active)
+                section("Recent", recent)
                 if !archived.isEmpty {
                     archiveHeader(archived.count)
                     if archivedOpen { rows(archived) }
                 }
                 if session.listLoaded && session.conversations.isEmpty {
-                    Text("아직 대화가 없습니다.")
+                    Text("No conversations yet.")
                         .foregroundStyle(Style.secondary)
                         .listRowBackground(Style.background)
                         .listRowSeparator(.hidden)
@@ -80,7 +80,7 @@ struct ConversationListView: View {
                 session.loadModels()
                 creating = true
             } label: {
-                Label("새 대화", systemImage: "plus")
+                Label("New chat", systemImage: "plus")
             }
             .buttonStyle(PrimaryButtonStyle())
             .accessibilityIdentifier("new-conversation")
@@ -100,7 +100,7 @@ struct ConversationListView: View {
             #endif
         }
         .sheet(isPresented: $creating) {
-            EngineSheet(title: "새 대화", confirm: "시작", engine: .claude) { engine, chosen, effort in
+            EngineSheet(title: "New chat", confirm: "Start", engine: .claude) { engine, chosen, effort in
                 session.create(engine: engine, model: chosen, effort: effort)
             }
         }
@@ -128,7 +128,7 @@ struct ConversationListView: View {
             HStack(spacing: 8) {
                 Image(systemName: archivedOpen ? "chevron.down" : "chevron.right")
                     .font(.system(size: 11, weight: .semibold))
-                Text("아카이브 · \(count)")
+                Text("Archive · \(count)")
                     .font(.footnote.weight(.semibold))
                 Spacer(minLength: 0)
             }
@@ -158,16 +158,16 @@ struct ConversationListView: View {
             .listRowInsets(EdgeInsets(top: 0, leading: 24, bottom: 0, trailing: 24))
             // Long press: the same actions as the swipe and the chat menu.
             .contextMenu {
-                Button("이름 바꾸기", systemImage: "pencil") { renaming = c }
-                Button(c.archived ? "꺼내기" : "아카이브", systemImage: "archivebox") {
+                Button("Rename", systemImage: "pencil") { renaming = c }
+                Button(c.archived ? "Unarchive" : "Archive", systemImage: "archivebox") {
                     model.session.setArchived(c.id, !c.archived)
                 }
-                Button("삭제", systemImage: "trash", role: .destructive) { deleting = c }
+                Button("Delete", systemImage: "trash", role: .destructive) { deleting = c }
             }
             // Not destructive: the row must stay until the deletion is confirmed.
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                Button("삭제") { deleting = c }.tint(.red)
-                Button(c.archived ? "꺼내기" : "아카이브") { model.session.setArchived(c.id, !c.archived) }
+                Button("Delete") { deleting = c }.tint(.red)
+                Button(c.archived ? "Unarchive" : "Archive") { model.session.setArchived(c.id, !c.archived) }
                     .tint(.gray)
             }
         }
@@ -203,19 +203,19 @@ private struct ConversationRow: View {
     /// " · sub N" (Korean UI text) while sub-agents of this conversation are working.
     private var agentText: String {
         let n = conversation.runningAgents
-        return n > 0 ? " · 하위 \(n)" : ""
+        return n > 0 ? " · \(n) sub-agents" : ""
     }
 
     private var status: String {
         switch conversation.state {
-        case .running: return "작업 중"
-        case .queued: return "대기 중"
-        case .interrupted: return "중단됨"
+        case .running: return "Running"
+        case .queued: return "Queued"
+        case .interrupted: return "Interrupted"
         case .idle:
             let date = Date(timeIntervalSince1970: Double(conversation.updated) / 1000)
-            if Date().timeIntervalSince(date) < 60 { return "방금" }
+            if Date().timeIntervalSince(date) < 60 { return "Just now" }
             let formatter = RelativeDateTimeFormatter()
-            formatter.locale = Locale(identifier: "ko_KR")
+            formatter.locale = Locale(identifier: "en_US")
             return formatter.localizedString(for: date, relativeTo: Date())
         }
     }

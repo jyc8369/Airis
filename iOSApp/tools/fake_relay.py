@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""시험용 가짜 릴레이. Relay/API.md의 모양만 흉내 낸다.
+"""Fake relay for testing. It imitates only the shape of Relay/API.md.
 
-DesktopApp/tools/fake_relay.py에 --host, /v1/health, 엔진 오류 답을 더한 것. iOS UI 시험용이다.
-메시지에 "느리게"가 있으면 멈출 때까지(최대 60초) 답을 이어 쓰고, "한도"가 있으면 한도 오류를 돌려준다.
---seed 는 화면 촬영용 대화 세 개(컨텍스트 42%, 아카이브 된 대화 등)를 미리 넣는다.
+Copy of DesktopApp/tools/fake_relay.py with --host, /v1/health, and engine error replies added. For iOS UI tests.
+If a message contains "느리게" (slow), the reply keeps streaming until stopped (up to 60 seconds). If it contains "한도" (limit), a usage-limit error is returned.
+--seed adds three conversations for screenshots (context 42%, an archived conversation, etc.).
 """
 import argparse, base64, json, queue, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -45,11 +45,11 @@ def usage_body(refresh):
     t = int(time.time() * 1000)
     return {"time": t, "providers": [
         {"engine": "claude", "ok": True, "error": None, "plan": None, "fetched": t,
-         "limits": [{"name": "5시간", "used_percent": 96.0 if refresh else 94.0, "resets_at": t + 12120000},
-                    {"name": "주간", "used_percent": 23.0, "resets_at": t + 5 * 86400000}]},
-        {"engine": "codex", "ok": False, "error": "로그인이 필요합니다.", "plan": None, "fetched": t, "limits": []},
+         "limits": [{"name": "5-hour", "used_percent": 96.0 if refresh else 94.0, "resets_at": t + 12120000},
+                    {"name": "Weekly", "used_percent": 23.0, "resets_at": t + 5 * 86400000}]},
+        {"engine": "codex", "ok": False, "error": "Sign-in required.", "plan": None, "fetched": t, "limits": []},
         {"engine": "grok", "ok": True, "error": None, "plan": "Premium", "fetched": t,
-         "limits": [{"name": "주간", "used_percent": 61.3, "resets_at": t + 2 * 86400000}]},
+         "limits": [{"name": "Weekly", "used_percent": 61.3, "resets_at": t + 2 * 86400000}]},
     ]}
 
 
@@ -95,14 +95,14 @@ def turn(cid):
     notify(cid, "turn_started")
     info["state"] = "running"
     notify(cid, "changed", info=dict(info))
-    c["status"] = "생각 중"
-    notify(cid, "status", text="생각 중")
+    c["status"] = "Thinking"
+    notify(cid, "status", text="Thinking")
     if "한도" in c["entries"][-1]["text"]:
         with lock:
             add(c, "assistant", "")
-            c["entries"][-1].update(ok=False, error="사용 한도에 도달했습니다.")
+            c["entries"][-1].update(ok=False, error="Usage limit reached.")
             notify(cid, "message", entry=c["entries"][-1])
-            notify(cid, "done", done={"ok": False, "text": "", "stopped": False, "error": "사용 한도에 도달했습니다.",
+            notify(cid, "done", done={"ok": False, "text": "", "stopped": False, "error": "Usage limit reached.",
                                       "model": None, "effort": None, "thinking": None, "context": None})
             info["state"] = "idle"
             c["status"] = None
@@ -134,8 +134,8 @@ def compact(cid):
     notify(cid, "turn_started")
     info["state"] = "running"
     notify(cid, "changed", info=dict(info))
-    c["status"] = "컨텍스트 압축 중"
-    notify(cid, "status", text="컨텍스트 압축 중")
+    c["status"] = "Compacting context"
+    notify(cid, "status", text="Compacting context")
     time.sleep(1.5)
     with lock:
         ctx = context_of(c)
@@ -143,7 +143,7 @@ def compact(cid):
         set_context(c, used)
         info["context"]["compactions"] = ctx.get("compactions", 0) + 1
         c["status"] = None
-        add(c, "assistant", "대화 내용을 줄여 컨텍스트를 압축했습니다.")
+        add(c, "assistant", "Compacted the conversation to shorten the context.")
         notify(cid, "done", done={"ok": True, "text": "", "stopped": False, "error": None,
                                   "model": None, "effort": None, "thinking": None, "context": used})
         info["state"] = "idle"
@@ -159,7 +159,7 @@ def seed_file(name, data):
     return {"id": fid, "name": name, "size": len(data)}
 
 
-AGENT_STATUSES = ["문서 3개 읽는 중", "관련 문서 찾는 중", "요약 정리 중"]
+AGENT_STATUSES = ["Reading 3 docs", "Finding related docs", "Summarizing"]
 
 
 def tick_agents(cid):
@@ -179,20 +179,20 @@ def tick_agents(cid):
 
 
 def seed_agents(cid):
-    """A nested tree: 자료 조사 has two children, one of them has a failed child and a grandchild.
+    """A nested tree: "자료 조사" (fixture title) has two children, one of them has a failed child and a grandchild.
     One agent names a parent that is not in the list and one has no model, like an older server."""
     t = now()
     convs[cid]["info"]["agents"] = [
         {"id": "a1", "title": "자료 조사", "state": "running", "started": t - 95000, "ended": None,
          "status": AGENT_STATUSES[0], "parent": None, "model": "haiku"},
         {"id": "a2", "title": "서버 기능 만들기", "state": "running", "started": t - 160000, "ended": None,
-         "status": "파일 고치는 중", "parent": "a1", "model": "sonnet"},
+         "status": "Fixing files", "parent": "a1", "model": "sonnet"},
         {"id": "a3", "title": "용어 정리", "state": "done", "started": t - 300000, "ended": t - 200000,
          "status": None, "parent": None, "model": "haiku"},
         {"id": "a4", "title": "빌드 확인", "state": "failed", "started": t - 260000, "ended": t - 230000,
-         "status": "컴파일 오류 2건", "parent": "a2", "model": None},
+         "status": "2 compile errors", "parent": "a2", "model": None},
         {"id": "a5", "title": "시험 실행", "state": "running", "started": t - 40000, "ended": None,
-         "status": "cargo test 돌리는 중", "parent": "a4", "model": "haiku"},
+         "status": "Running cargo test", "parent": "a4", "model": "haiku"},
         {"id": "a6", "title": "고아 작업", "state": "done", "started": t - 120000, "ended": t - 100000,
          "status": None, "parent": "없는 에이전트", "model": None},
     ]
@@ -269,7 +269,7 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 f = files.get(path[2])
             if not f:
-                return self.reply(404, {"error": "not_found", "message": "파일이 없습니다."})
+                return self.reply(404, {"error": "not_found", "message": "No such file."})
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Length", str(len(f["data"])))
@@ -286,14 +286,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.events()
         if path == ["v1", "push"] and self.command == "GET":
             if args.no_push:
-                return self.reply(404, {"error": "not_found", "message": "없습니다."})
+                return self.reply(404, {"error": "not_found", "message": "Not found."})
             return self.reply(200, {"fcm": False, "apns": True})
         if path == ["v1", "push", "devices"] and self.command in ("POST", "DELETE"):
             if args.no_push:
-                return self.reply(404, {"error": "not_found", "message": "없습니다."})
+                return self.reply(404, {"error": "not_found", "message": "Not found."})
             # Same body for both: platform, token, sandbox. Kept so a test can see what the app registered.
             if body.get("platform") != "apns" or not body.get("token") or not isinstance(body.get("sandbox"), bool):
-                return self.reply(400, {"error": "bad_request", "message": "잘못된 기기 정보입니다."})
+                return self.reply(400, {"error": "bad_request", "message": "Invalid device info."})
             with lock:
                 key = (body["token"], body["sandbox"])
                 if self.command == "POST":
@@ -303,11 +303,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"ok": True})
         if path == ["v1", "usage"]:
             if args.no_usage:
-                return self.reply(404, {"error": "not_found", "message": "없습니다."})
+                return self.reply(404, {"error": "not_found", "message": "Not found."})
             return self.reply(200, usage_body("refresh=1" in self.path))
         if path == ["v1", "models"]:
             if args.no_models:
-                return self.reply(404, {"error": "not_found", "message": "없습니다."})
+                return self.reply(404, {"error": "not_found", "message": "Not found."})
             return self.reply(200, MODELS)
         if path == ["v1", "conversations"]:
             with lock:
@@ -326,7 +326,7 @@ class Handler(BaseHTTPRequestHandler):
         with lock:
             c = convs.get(cid)
             if not c:
-                return self.reply(404, {"error": "not_found", "message": "대화가 없습니다."})
+                return self.reply(404, {"error": "not_found", "message": "No such conversation."})
             action = path[3] if len(path) > 3 else None
             if self.command == "DELETE":
                 c["stop"].set()
@@ -348,8 +348,8 @@ class Handler(BaseHTTPRequestHandler):
                 atts = [{"id": f, "name": files[f]["name"], "size": files[f]["size"]}
                         for f in body.get("attachments", []) if f in files]
                 if not c["info"]["title"]:
-                    first = (text or (atts[0]["name"] if atts else "새 대화")).strip().splitlines()
-                    c["info"]["title"] = (first[0] if first else "새 대화")[:40]
+                    first = (text or (atts[0]["name"] if atts else "New chat")).strip().splitlines()
+                    c["info"]["title"] = (first[0] if first else "New chat")[:40]
                 add(c, "user", text, attachments=atts)
                 if not running:
                     c["info"]["state"] = "running"
@@ -358,7 +358,7 @@ class Handler(BaseHTTPRequestHandler):
                     threading.Thread(target=turn, args=(cid,), daemon=True).start()
             elif action == "compact":
                 if c["info"]["state"] == "running":
-                    return self.reply(409, {"error": "busy", "message": "작업 중에는 압축할 수 없습니다."})
+                    return self.reply(409, {"error": "busy", "message": "Cannot compact while a task is running."})
                 threading.Thread(target=compact, args=(cid,), daemon=True).start()
             elif action == "interrupt":
                 c["stop"].set()
@@ -412,7 +412,7 @@ parser.add_argument("--no-push", action="store_true")
 # API contract version. --api 0.2 simulates a mismatch; --no-api simulates an old server (no fields).
 parser.add_argument("--api", default="0.1")
 parser.add_argument("--no-api", action="store_true")
-parser.add_argument("--seed", action="store_true", help="화면 촬영용 대화를 미리 넣는다")
+parser.add_argument("--seed", action="store_true", help="Seed conversations for screenshots")
 args = parser.parse_args()
 if args.seed:
     seed()

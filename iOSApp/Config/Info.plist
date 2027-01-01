@@ -4,9 +4,11 @@
 <dict>
 	<key>CFBundleDisplayName</key>
 	<string>Airis</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
 	<key>CFBundleLocalizations</key>
 	<array>
-		<string>ko</string>
+		<string>en</string>
 	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>

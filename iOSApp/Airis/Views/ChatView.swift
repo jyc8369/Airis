@@ -17,7 +17,7 @@ struct ChatView: View {
         let chat = session.chat?.id == id ? session.chat : nil
 
         VStack(spacing: 0) {
-            TitleBar(title: chat?.info?.displayTitle ?? "대화", subtitle: session.link.message,
+            TitleBar(title: chat?.info?.displayTitle ?? "Conversation", subtitle: session.link.message,
                      onBack: { model.path = [] }) {
                 if let chat, let info = chat.info {
                     Button {
@@ -28,17 +28,17 @@ struct ChatView: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("context-ring")
                     Menu {
-                        Button("이름 바꾸기", systemImage: "pencil") { renaming = info }
-                        Button(info.archived ? "꺼내기" : "아카이브", systemImage: "archivebox") {
+                        Button("Rename", systemImage: "pencil") { renaming = info }
+                        Button(info.archived ? "Unarchive" : "Archive", systemImage: "archivebox") {
                             session.setArchived(info.id, !info.archived)
                         }
-                        Button("삭제", systemImage: "trash", role: .destructive) { deleting = info }
+                        Button("Delete", systemImage: "trash", role: .destructive) { deleting = info }
                     } label: {
                         Image(systemName: "ellipsis")
                             .font(.system(size: 19, weight: .medium))
                             .frame(width: 44, height: 44)
                     }
-                    .accessibilityLabel("대화 메뉴")
+                    .accessibilityLabel("Conversation menu")
                     .accessibilityIdentifier("chat-menu")
                 }
             }
@@ -98,7 +98,7 @@ private struct Transcript: View {
                 // The number of rows is bounded instead.
                 VStack(alignment: .leading, spacing: 16) {
                     if chat.entries.count > shown {
-                        Button("이전 메시지 더 보기") { shown += 80 }
+                        Button("Show earlier messages") { shown += 80 }
                             .font(.footnote)
                             .foregroundStyle(Style.secondary)
                             .frame(maxWidth: .infinity)
@@ -149,7 +149,7 @@ private struct Transcript: View {
                             .frame(width: 36, height: 36)
                             .background(Color(white: 0.16), in: Circle())
                     }
-                    .accessibilityLabel("맨 아래로")
+                    .accessibilityLabel("Scroll to bottom")
                     .padding(12)
                 }
             }
@@ -188,9 +188,9 @@ private struct EntryView: View {
                 if let error = entry.error {
                     StatusChip(text: error, color: Style.error)
                 } else if entry.stopped {
-                    StatusChip(text: "멈췄습니다.")
+                    StatusChip(text: "Stopped.")
                 } else if !entry.ok {
-                    StatusChip(text: "실패했습니다.", color: Style.error)
+                    StatusChip(text: "Failed.", color: Style.error)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -242,7 +242,7 @@ private struct Working: View {
             let now = Int64(context.date.timeIntervalSince1970 * 1000)
             HStack(spacing: 6) {
                 EngineDot(engine: engine)
-                Text("작업 중 · \(max((now - (since ?? now)) / 1000, 0))초").monospacedDigit()
+                Text("Running · \(max((now - (since ?? now)) / 1000, 0))s").monospacedDigit()
             }
             .font(.caption)
             .foregroundStyle(Style.secondary)

@@ -133,12 +133,12 @@ public func pushState(hasServer: Bool, permission: PushPermission, serverApns: B
 /// The one Korean line Settings shows for push.
 public func pushStatusLine(_ state: PushState) -> String {
     switch state {
-    case .noServer: return "서버를 연결하면 푸시 알림을 켭니다."
-    case .notAsked: return "메시지를 보내면 알림 허용을 묻습니다."
-    case .denied: return "알림이 꺼져 있습니다. iOS 설정에서 허용하세요."
-    case .serverUnsupported: return "서버가 iOS 푸시 알림을 지원하지 않습니다."
-    case .waiting: return "푸시 알림을 등록하는 중입니다."
-    case .registered(let sandbox): return sandbox ? "푸시 알림 등록됨 (개발 빌드)" : "푸시 알림 등록됨"
-    case .failed(let reason): return "푸시 알림 등록 실패: \(reason)"
+    case .noServer: return "Push notifications turn on when you connect to a server."
+    case .notAsked: return "Notification permission is requested when you send a message."
+    case .denied: return "Notifications are off. Allow them in iOS Settings."
+    case .serverUnsupported: return "The server does not support iOS push notifications."
+    case .waiting: return "Registering for push notifications."
+    case .registered(let sandbox): return sandbox ? "Push notifications registered (development build)" : "Push notifications registered"
+    case .failed(let reason): return "Push notification registration failed: \(reason)"
     }
 }

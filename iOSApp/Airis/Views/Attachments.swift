@@ -43,7 +43,7 @@ struct AttachmentTile: View {
                         .background(Color.black.opacity(0.75), in: Circle())
                 }
                 .offset(x: 6, y: -6)
-                .accessibilityLabel("첨부 빼기: \(name)")
+                .accessibilityLabel("Remove attachment: \(name)")
                 .accessibilityIdentifier("attachment-remove")
             }
         }

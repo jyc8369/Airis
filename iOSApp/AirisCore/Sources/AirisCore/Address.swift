@@ -11,9 +11,9 @@ public enum ServerAddress {
 
     public static func parse(_ input: String) -> Result<URL, Rejected> {
         var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.isEmpty { return .failure(Rejected(reason: "서버 주소를 입력하세요.")) }
+        if text.isEmpty { return .failure(Rejected(reason: "Enter the server address.")) }
         if !text.contains("://") { text = "http://" + text }
-        let malformed = Rejected(reason: "주소 형식이 올바르지 않습니다.")
+        let malformed = Rejected(reason: "The address format is not valid.")
         // Backslashes and percent escapes are read differently by different parsers.
         guard !text.contains("\\"), !text.contains("%"), !text.contains(" "),
               let parts = URLComponents(string: text),
@@ -23,10 +23,10 @@ public enum ServerAddress {
         if let port = parts.port, !(1...65535).contains(port) { return .failure(malformed) }
         if parts.user != nil || parts.password != nil || !(parts.path.isEmpty || parts.path == "/")
             || parts.query != nil || parts.fragment != nil {
-            return .failure(Rejected(reason: "주소에는 호스트와 포트만 넣으세요."))
+            return .failure(Rejected(reason: "Enter only a host and port in the address."))
         }
         if scheme == "http" && !isTailscale(host) {
-            return .failure(Rejected(reason: "암호화되지 않은 http는 Tailscale 주소(100.64.0.0/10)에만 쓸 수 있습니다. 다른 주소는 https를 쓰세요."))
+            return .failure(Rejected(reason: "Unencrypted http can be used only with a Tailscale address (100.64.0.0/10). Other addresses must use https."))
         }
         var clean = URLComponents()
         clean.scheme = scheme

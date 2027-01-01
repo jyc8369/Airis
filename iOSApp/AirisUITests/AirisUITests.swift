@@ -101,7 +101,7 @@ final class AirisUITests: XCTestCase {
         element("send").tap()
         allowNotifications()
         appear(element("copy-code"), 20)
-        appear(text(containing: "컨텍스트 12.3k"))
+        appear(text(containing: "Context 12.3k"))
         XCTAssertEqual(element("message-input").value as? String, "")
         shot("02-answer")
 
@@ -109,7 +109,7 @@ final class AirisUITests: XCTestCase {
         type("느리게 해 줘")
         element("send").tap()
         appear(element("stop"))
-        appear(text(containing: "작업 중 ·"))
+        appear(text(containing: "Running ·"))
         appear(text(containing: "계속 계속"))
         type("덧붙이는 말")
         element("send").tap()
@@ -120,15 +120,15 @@ final class AirisUITests: XCTestCase {
         // Scrolling up is not fought by new text.
         app.swipeDown(velocity: .fast)
         app.swipeDown(velocity: .fast)
-        appear(app.buttons["맨 아래로"])
+        appear(app.buttons["Scroll to bottom"])
         sleep(2)
-        XCTAssertTrue(app.buttons["맨 아래로"].exists)
+        XCTAssertTrue(app.buttons["Scroll to bottom"].exists)
         shot("04-scrolled-up")
-        app.buttons["맨 아래로"].tap()
-        gone(app.buttons["맨 아래로"])
+        app.buttons["Scroll to bottom"].tap()
+        gone(app.buttons["Scroll to bottom"])
 
         element("stop").tap()
-        appear(text(containing: "멈췄습니다."))
+        appear(text(containing: "Stopped."))
         gone(element("stop"))
         shot("05-stopped")
 
@@ -151,15 +151,15 @@ final class AirisUITests: XCTestCase {
 
         // Swipe to delete, with confirmation; cancel keeps it.
         element("conversation").swipeLeft()
-        app.buttons["삭제"].firstMatch.tap()
-        appear(app.alerts["대화를 삭제할까요?"])
+        app.buttons["Delete"].firstMatch.tap()
+        appear(app.alerts["Delete conversation?"])
         shot("07-delete")
-        app.alerts.buttons["취소"].tap()
+        app.alerts.buttons["Cancel"].tap()
         appear(element("conversation"))
         element("conversation").swipeLeft()
-        app.buttons["삭제"].firstMatch.tap()
-        app.alerts.buttons["삭제"].tap()
-        appear(text(containing: "아직 대화가 없습니다."))
+        app.buttons["Delete"].firstMatch.tap()
+        app.alerts.buttons["Delete"].tap()
+        appear(text(containing: "No conversations yet."))
     }
 
     func testNotificationWhenTurnEndsInBackground() throws {
@@ -193,7 +193,7 @@ final class AirisUITests: XCTestCase {
         _ = call("POST", "/v1/conversations/\(id)/interrupt")
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let banner = springboard.descendants(matching: .any)
-            .matching(NSPredicate(format: "label CONTAINS %@", "작업을 멈췄습니다")).firstMatch
+            .matching(NSPredicate(format: "label CONTAINS %@", "Task stopped")).firstMatch
         appear(banner, 20)
         shot("08-notification")
         banner.tap()
@@ -210,7 +210,7 @@ final class AirisUITests: XCTestCase {
         type("한도 오류")
         element("send").tap()
         allowNotifications()
-        appear(text(containing: "사용 한도"))
+        appear(text(containing: "Usage limit"))
         shot("09-engine-error")
     }
 
@@ -221,7 +221,7 @@ final class AirisUITests: XCTestCase {
         if element("new-conversation").waitForExistence(timeout: 3) {
             element("settings").tap()
             element("clear").tap()
-            app.alerts.buttons["지우기"].tap()
+            app.alerts.buttons["Clear"].tap()
         }
         appear(element("server-address"))
         shot("10-settings-empty")
@@ -239,13 +239,13 @@ final class AirisUITests: XCTestCase {
             appear(text(containing: expected), 20)
         }
 
-        test("서버 주소를 입력하세요.")
+        test("Enter the server address.")
         replace(address, "http://192.0.2.1:8788")
-        test("Tailscale 주소(100.64.0.0/10)에만")
+        test("with a Tailscale address (100.64.0.0/10)")
         replace(address, "http://100.64.0.1:9")
-        test("서버에 연결할 수 없습니다.")
+        test("Cannot reach the server.")
         replace(address, server)
-        test("연결되었습니다.")
+        test("Connected.")
         shot("12-settings-ok")
         element("save").tap()
         allowNotifications()
@@ -256,9 +256,9 @@ final class AirisUITests: XCTestCase {
         app.launch()
         appear(element("new-conversation"))
         element("settings").tap()
-        appear(text(containing: "저장한 연결 정보 지우기"))
+        appear(text(containing: "Clear saved connection"))
         element("clear").tap()
-        app.alerts.buttons["지우기"].tap()
+        app.alerts.buttons["Clear"].tap()
         appear(element("server-address"))
     }
 
@@ -269,10 +269,10 @@ final class AirisUITests: XCTestCase {
 
         // (d) long press menu on the list row.
         element("conversation").press(forDuration: 1.2)
-        appear(app.buttons["이름 바꾸기"])
+        appear(app.buttons["Rename"])
         shot("d-list-long-press-menu")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.97)).tap()
-        gone(app.buttons["이름 바꾸기"])
+        gone(app.buttons["Rename"])
 
         // (e) the folded archive section.
         element("archive-section").tap()
@@ -320,10 +320,10 @@ final class AirisUITests: XCTestCase {
 
         // (f) title menu.
         element("chat-menu").tap()
-        appear(app.buttons["이름 바꾸기"])
+        appear(app.buttons["Rename"])
         shot("f-chat-menu")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.97)).tap()
-        gone(app.buttons["이름 바꾸기"])
+        gone(app.buttons["Rename"])
 
         // (g) the bubble with a picture and a file card.
         shot("g-bubble-preview")
@@ -333,6 +333,6 @@ final class AirisUITests: XCTestCase {
         sleep(5)
         print("QUICKLOOK-DUMP", app.debugDescription)
         shot("h-quicklook")
-        if app.buttons["Done"].exists { app.buttons["Done"].tap() } else if app.buttons["완료"].exists { app.buttons["완료"].tap() }
+        if app.buttons["Done"].exists { app.buttons["Done"].tap() } else if app.buttons["Done"].exists { app.buttons["Done"].tap() }
     }
 }

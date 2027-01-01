@@ -76,7 +76,7 @@ private struct CodeBlock: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(language.isEmpty ? "코드" : language).fontDesign(.monospaced)
+                Text(language.isEmpty ? "Code" : language).fontDesign(.monospaced)
                 Spacer()
                 Button {
                     UIPasteboard.general.string = code
@@ -86,7 +86,7 @@ private struct CodeBlock: View {
                         copied = false
                     }
                 } label: {
-                    Label(copied ? "복사됨" : "복사", systemImage: copied ? "checkmark" : "doc.on.doc")
+                    Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
                         .padding(.vertical, 9)
                         .padding(.leading, 16)
                         .contentShape(Rectangle())

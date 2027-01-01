@@ -83,24 +83,24 @@ public func clampPercent(_ value: Double) -> Double {
 }
 
 public func usagePercentText(_ percent: Double) -> String {
-    "\(Int(clampPercent(percent).rounded()))% 사용"
+    "\(Int(clampPercent(percent).rounded()))% used"
 }
 
-/// Based on Korea time (UTC+9). Within one day it shows a relative time (e.g. "in 3 hr 12 min", Korean UI text); otherwise the date and time.
+/// Based on Korea time (UTC+9). Within one day it shows a relative time (e.g. "Resets in 3 h 12 min"); otherwise the date and time.
 public func resetText(now: Int64, at: Int64) -> String {
     let left = at - now
     let minute: Int64 = 60_000, day: Int64 = 86_400_000
-    if left <= minute { return "곧 초기화" }
+    if left <= minute { return "Resets soon" }
     if left < day {
         let minutes = left / minute
         let hours = minutes / 60, rest = minutes % 60
-        if hours == 0 { return "\(rest)분 뒤 초기화" }
-        if rest == 0 { return "\(hours)시간 뒤 초기화" }
-        return "\(hours)시간 \(rest)분 뒤 초기화"
+        if hours == 0 { return "Resets in \(rest) min" }
+        if rest == 0 { return "Resets in \(hours) h" }
+        return "Resets in \(hours) h \(rest) min"
     }
     let t = civil(at + 9 * 3_600_000)
-    let prefix = t.year == civil(now + 9 * 3_600_000).year ? "" : "\(t.year)년 "
-    return "\(prefix)\(t.month)월 \(t.day)일 \(pad(t.hour)):\(pad(t.minute)) 초기화"
+    let year = t.year == civil(now + 9 * 3_600_000).year ? "" : "/\(t.year)"
+    return "Resets \(t.month)/\(t.day)\(year) \(pad(t.hour)):\(pad(t.minute))"
 }
 
 private func pad(_ n: Int64) -> String { n < 10 ? "0\(n)" : "\(n)" }
@@ -157,7 +157,7 @@ public func usageCards(_ response: UsageResponse, now: Int64) -> [UsageCard] {
                 reset: l.resetsAt.map { resetText(now: now, at: $0) }
             )
         } : []
-        let error: String? = p.ok ? nil : ((p.error?.isEmpty == false) ? p.error : "사용량을 가져오지 못했습니다.")
+        let error: String? = p.ok ? nil : ((p.error?.isEmpty == false) ? p.error : "Could not load usage.")
         let plan = (p.plan?.isEmpty == false) ? p.plan : nil
         return UsageCard(engine: engine, name: engine?.label ?? p.engine, plan: plan, error: error, rows: rows)
     }
@@ -186,7 +186,7 @@ public func usageFailure(_ error: Error) -> UsageState {
             return .failed(describe(error))
         }
     }
-    return .failed("사용량 응답을 읽을 수 없습니다.")
+    return .failed("Cannot read the usage response.")
 }
 
 /// One-line summary for the conversation screen: the highest usage rate among each provider's limits. nil on failure (the screen shows "–").

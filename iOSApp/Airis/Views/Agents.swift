@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Formats as "N min N sec" or "N sec" (the UI strings are in Korean).
 func durationText(_ seconds: Int64) -> String {
-    seconds >= 60 ? "\(seconds / 60)분 \(seconds % 60)초" : "\(seconds)초"
+    seconds >= 60 ? "\(seconds / 60)m \(seconds % 60)s" : "\(seconds)s"
 }
 
 /// Horizontal distance between two indent levels of the tree, in points.
@@ -67,7 +67,7 @@ struct AgentsLine: View {
                 Image(systemName: "person.2.fill")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(running > 0 ? .orange : Style.muted)
-                Text(running > 0 ? "하위 에이전트 \(running)개 작업 중" : "하위 에이전트 \(total)개")
+                Text(running > 0 ? "\(running) sub-agents running" : "\(total) sub-agents")
                     .font(.footnote.weight(.medium))
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right")
@@ -81,7 +81,7 @@ struct AgentsLine: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(running > 0 ? "하위 에이전트 \(running)개 작업 중. 자세히 보기" : "하위 에이전트 \(total)개. 자세히 보기")
+        .accessibilityLabel(running > 0 ? "\(running) sub-agents running. Show details" : "\(total) sub-agents. Show details")
         .accessibilityIdentifier("agents-line")
     }
 }
@@ -95,11 +95,11 @@ struct AgentsSheet: View {
     var body: some View {
         let info = model.session.chat?.info
         let tree = AgentTree.build(info?.agents ?? [])
-        let rootName = "\(info?.engine.label ?? "Claude") (주 대화)"
+        let rootName = "\(info?.engine.label ?? "Claude") (main chat)"
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Text("하위 에이전트").font(.title3.weight(.semibold))
+                    Text("Sub-agents").font(.title3.weight(.semibold))
                     Spacer(minLength: 8)
                     Button { dismiss() } label: {
                         Image(systemName: "xmark")
@@ -108,12 +108,12 @@ struct AgentsSheet: View {
                             .frame(width: 36, height: 36)
                             .contentShape(Rectangle())
                     }
-                    .accessibilityLabel("닫기")
+                    .accessibilityLabel("Close")
                     .accessibilityIdentifier("agents-close")
                 }
                 SummaryChips(tree: tree)
                 if tree.rows.isEmpty {
-                    Text("하위 에이전트가 없습니다.").font(.subheadline).foregroundStyle(Style.muted)
+                    Text("No sub-agents.").font(.subheadline).foregroundStyle(Style.muted)
                 } else {
                     // Elapsed times move every second while anything runs.
                     TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -159,11 +159,11 @@ private struct SummaryChips: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            chip("모두 \(tree.total)개", dot: nil)
-            chip("작업 중 \(tree.running)", dot: .orange)
-            chip("완료 \(tree.done)", dot: .green)
+            chip("All \(tree.total)", dot: nil)
+            chip("Running \(tree.running)", dot: .orange)
+            chip("Done \(tree.done)", dot: .green)
             if tree.failed > 0 {
-                chip("실패 \(tree.failed)", dot: Style.error)
+                chip("Failed \(tree.failed)", dot: Style.error)
             }
             Spacer(minLength: 0)
         }
@@ -235,7 +235,7 @@ private struct AgentCard: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 Circle().fill(dot).frame(width: 9, height: 9)
-                Text(agent.title.isEmpty ? "이름 없음" : agent.title)
+                Text(agent.title.isEmpty ? "Untitled" : agent.title)
                     .font(.body.weight(.semibold))
                     .lineLimit(1)
                 Spacer(minLength: 0)
@@ -264,9 +264,9 @@ private struct AgentCard: View {
 
     private var stateLabel: String {
         switch agent.state {
-        case .running: "작업 중"
-        case .done: "완료"
-        case .failed: "실패"
+        case .running: "Running"
+        case .done: "Done"
+        case .failed: "Failed"
         }
     }
 
@@ -295,21 +295,21 @@ struct AgentDetailSheet: View {
                     VStack(alignment: .leading, spacing: 14) {
                         HStack(spacing: 10) {
                             Circle().fill(dot(agent.state)).frame(width: 9, height: 9)
-                            Text(agent.title.isEmpty ? "이름 없음" : agent.title)
+                            Text(agent.title.isEmpty ? "Untitled" : agent.title)
                                 .font(.title3.weight(.semibold))
                                 .lineLimit(2)
                         }
                         VStack(spacing: 0) {
-                            field("맡긴 쪽", tree.parent(of: row)?.title ?? rootName)
+                            field("Assigned by", tree.parent(of: row)?.title ?? rootName)
                             if let model = agent.model, !model.isEmpty {
-                                field("모델", model)
+                                field("Model", model)
                             }
                             if let status = agent.status, !status.isEmpty {
-                                field("지금 하는 일", status)
+                                field("Current step", status)
                             }
-                            field("걸린 시간", durationText(agent.elapsed(now: now)))
+                            field("Elapsed", durationText(agent.elapsed(now: now)))
                             if !children.isEmpty {
-                                field("아래에 맡긴 것", "\(children.count)개 (\(children.map(\.title).joined(separator: ", ")))")
+                                field("Delegated below", "\(children.count) (\(children.map(\.title).joined(separator: ", ")))")
                             }
                         }
                     }

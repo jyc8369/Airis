@@ -20,7 +20,7 @@ The simulator builds without signing settings.
 
 ## Connecting
 
-When you first open the app, the settings screen appears. Enter the server address (for example `http://100.64.0.1:8788`), tap "연결 시험" (Test connection), then tap "저장하고 연결" (Save and connect). Tailscale must be running on the phone. No authentication token is used. Access is limited only by the Tailscale address.
+When you first open the app, the settings screen appears. Enter the server address (for example `http://100.64.0.1:8788`), tap "Test connection", then tap "Save and connect". Tailscale must be running on the phone. No authentication token is used. Access is limited only by the Tailscale address.
 
 - `http` can be used only with a Tailscale address (`100.64.0.0/10`, written as an IP). Any other address requires `https`. This is enforced both in the app code (`ServerAddress`) and in the ATS settings (`Config/Info.plist`).
 - Redirect responses to a different address are not followed, and the system proxy is not used.

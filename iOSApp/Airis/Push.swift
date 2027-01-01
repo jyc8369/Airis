@@ -116,7 +116,7 @@ final class Push {
                 UserDefaults.standard.removeObject(forKey: storeKey)
             }
         }
-        error = wanted != nil && kept != wanted ? "서버에 등록하지 못했습니다" : nil
+        error = wanted != nil && kept != wanted ? "Could not register with the server" : nil
         publish()
     }
 

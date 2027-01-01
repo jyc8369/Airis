@@ -55,8 +55,8 @@ struct DocsScreen: View {
         .onChange(of: phase) { _, new in
             if new == .active { Task { await model.sync() } }
         }
-        .alert("문서", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
-            Button("확인") { notice = nil }
+        .alert("Docs", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
+            Button("OK") { notice = nil }
         } message: {
             Text(notice ?? "")
         }
@@ -76,10 +76,10 @@ struct DocsHome: View {
                 Button(action: back) {
                     Image(systemName: "chevron.left").font(.system(size: 19, weight: .semibold)).frame(width: 40, height: 44)
                 }
-                .accessibilityLabel("뒤로")
+                .accessibilityLabel("Back")
                 Spacer()
                 Button { open(.graph) } label: {
-                    Label("그래프", systemImage: "point.3.connected.trianglepath.dotted").font(.callout)
+                    Label("Graph", systemImage: "point.3.connected.trianglepath.dotted").font(.callout)
                         .frame(height: 44).padding(.horizontal, 10)
                 }
                 .disabled(model.notes.isEmpty)
@@ -89,13 +89,13 @@ struct DocsHome: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text("문서").font(.system(.largeTitle, design: .default).weight(.bold))
+                    Text("Docs").font(.system(.largeTitle, design: .default).weight(.bold))
                     StatusLine(model: model)
                     if !entries.isEmpty {
                         shortcuts(entries)
                         folders(entries)
                     } else if model.status != .unsupported && model.status != .noServer {
-                        Text("받은 문서가 없습니다.").foregroundStyle(Style.secondary)
+                        Text("No docs received.").foregroundStyle(Style.secondary)
                     }
                 }
                 .padding(.horizontal, 20)
@@ -112,15 +112,15 @@ struct DocsHome: View {
         let plans = DocsListing.plans(entries)
         let hold = model.entry("00 Home/보류.md")
         HStack(spacing: 10) {
-            shortcut("진행 중", count: progress.count,
+            shortcut("In progress", count: progress.count,
                      color: Color(hex: model.shortcutColor(["진행 중"], fallback: "#E0AA1E"))) {
-                open(.list("진행 중", progress.map(\.path)))
+                open(.list("In progress", progress.map(\.path)))
             }
-            shortcut("계획", count: plans.count,
+            shortcut("Plans", count: plans.count,
                      color: Color(hex: model.shortcutColor(["계획", "40 Roadmap"], fallback: "#8B6CF6"))) {
-                open(.list("계획", plans.map(\.path)))
+                open(.list("Plans", plans.map(\.path)))
             }
-            shortcut("보류", count: hold == nil ? 0 : 1, color: .gray) {
+            shortcut("On hold", count: hold == nil ? 0 : 1, color: .gray) {
                 if let hold { open(.note(hold.path)) }
             }
         }
@@ -133,7 +133,7 @@ struct DocsHome: View {
                     Circle().fill(color).frame(width: 8, height: 8)
                     Text(title).font(.callout.weight(.semibold))
                 }
-                Text("\(count)개").font(.caption).foregroundStyle(Style.secondary)
+                Text("\(count)").font(.caption).foregroundStyle(Style.secondary)
             }
             .frame(maxWidth: .infinity, minHeight: 64)
             .background(Style.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -143,7 +143,7 @@ struct DocsHome: View {
 
     @ViewBuilder private func folders(_ entries: [DocEntry]) -> some View {
         let names = DocsListing.subfolders(entries, in: [])
-        Text("폴더").font(.footnote).foregroundStyle(Style.secondary).padding(.top, 6)
+        Text("Folders").font(.footnote).foregroundStyle(Style.secondary).padding(.top, 6)
         VStack(spacing: 0) {
             ForEach(names, id: \.self) { name in
                 Button { open(.folder([name])) } label: {
@@ -164,22 +164,22 @@ struct StatusLine: View {
     var body: some View {
         switch model.status {
         case .noServer:
-            banner("서버 주소를 먼저 설정하세요.", color: Style.secondary)
+            banner("Set the server address first.", color: Style.secondary)
         case .unsupported:
-            banner("서버가 문서 기능을 지원하지 않습니다", color: Style.error)
+            banner("The server does not support docs", color: Style.error)
         case .offline(let message):
             VStack(alignment: .leading, spacing: 8) {
-                banner("연결 안 됨, 저장된 문서를 보는 중", color: .orange)
+                banner("Offline, showing saved docs", color: .orange)
                 Text(message).font(.caption).foregroundStyle(Style.secondary)
-                if let t = model.fetchedAt { Text("마지막으로 받은 시각 \(stamp(t))").font(.caption).foregroundStyle(Style.secondary) }
+                if let t = model.fetchedAt { Text("Last received \(stamp(t))").font(.caption).foregroundStyle(Style.secondary) }
             }
         case .syncing:
-            Text("받는 중…").font(.subheadline).foregroundStyle(Style.secondary)
+            Text("Receiving…").font(.subheadline).foregroundStyle(Style.secondary)
         case .idle, .synced:
             if let t = model.fetchedAt {
                 HStack(spacing: 6) {
                     Circle().fill(.green).frame(width: 8, height: 8)
-                    Text("방금 받음 · \(stamp(t))").font(.subheadline).foregroundStyle(Style.secondary)
+                    Text("Just received · \(stamp(t))").font(.subheadline).foregroundStyle(Style.secondary)
                 }
             }
         }
@@ -196,7 +196,7 @@ struct StatusLine: View {
 }
 
 func stamp(_ date: Date) -> String {
-    date.formatted(.dateTime.year().month().day().hour().minute())
+    date.formatted(.dateTime.year().month().day().hour().minute().locale(Locale(identifier: "en_US")))
 }
 
 struct FolderRow: View {
@@ -277,7 +277,7 @@ struct NoteList: View {
 
     var body: some View {
         if notes.isEmpty {
-            Text("문서가 없습니다.").foregroundStyle(Style.secondary)
+            Text("No docs.").foregroundStyle(Style.secondary)
         } else {
             VStack(spacing: 0) {
                 ForEach(notes, id: \.path) { note in
@@ -316,7 +316,7 @@ struct DocReaderView: View {
                 Text(DocPath.folders(path).joined(separator: " / ") + (entry.map { " · \(stamp(Date(timeIntervalSince1970: TimeInterval($0.modified))))" } ?? ""))
                     .font(.caption).foregroundStyle(Style.secondary)
                 if model.body(path) == nil {
-                    Text("이 문서는 저장본에 없습니다.").foregroundStyle(Style.error)
+                    Text("This doc is not in the saved copy.").foregroundStyle(Style.error)
                 }
                 DocBlocks(model: model, blocks: parseDocMarkdown(text), open: open, notice: $notice)
             }
@@ -334,7 +334,7 @@ struct DocReaderView: View {
                 if let target = model.note(named: name) {
                     open(.note(target.path))
                 } else {
-                    notice = "‘\(name)’ 문서를 찾을 수 없습니다."
+                    notice = "Doc ‘\(name)’ not found."
                 }
                 return .handled
             }
@@ -381,7 +381,7 @@ struct DocBlocks: View {
                 .overlay(alignment: .leading) { Rectangle().fill(Style.muted).frame(width: 3) }
         case .code(let language, let code):
             VStack(alignment: .leading, spacing: 6) {
-                Text(language.isEmpty ? "코드" : language).font(.caption).foregroundStyle(Style.secondary).fontDesign(.monospaced)
+                Text(language.isEmpty ? "Code" : language).font(.caption).foregroundStyle(Style.secondary).fontDesign(.monospaced)
                 ScrollView(.horizontal) {
                     Text(code).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
                 }
@@ -428,7 +428,7 @@ struct DocImage: View {
                 .frame(maxWidth: ref.width.map { CGFloat($0) } ?? .infinity)
                 .accessibilityLabel(ref.name)
         } else {
-            Text("그림 없음: \(ref.name)").font(.caption).foregroundStyle(Style.muted)
+            Text("Image not found: \(ref.name)").font(.caption).foregroundStyle(Style.muted)
         }
     }
 }

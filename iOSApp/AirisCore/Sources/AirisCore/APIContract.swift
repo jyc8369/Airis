@@ -74,15 +74,15 @@ private func versionNumbers(_ version: String) -> [Int]? {
 public func apiBlockText(_ mismatch: ApiMismatch, app: String = apiVersion) -> String {
     let hint: String
     switch mismatch.side {
-    case .serverOlder: hint = "서버를 업데이트하세요."
-    case .appOlder: hint = "앱을 업데이트하세요."
-    case .unknown: hint = mismatch.serverApi == nil ? "구버전 서버일 수 있습니다." : ""
+    case .serverOlder: hint = "Update the server."
+    case .appOlder: hint = "Update the app."
+    case .unknown: hint = mismatch.serverApi == nil ? "The server may be an older version." : ""
     }
     return [
-        "앱과 서버의 API 버전이 맞지 않아 이 앱을 사용할 수 없습니다.",
+        "The app and server API versions do not match, so this app cannot be used.",
         "",
-        "앱 API 버전: \(app)",
-        "서버 API 버전: \(mismatch.serverApi ?? "알 수 없음")",
+        "App API version: \(app)",
+        "Server API version: \(mismatch.serverApi ?? "unknown")",
         "",
         hint,
     ].joined(separator: "\n").trimmingTrailingWhitespace()

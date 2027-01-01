@@ -131,13 +131,13 @@ public func finished(_ watched: Set<Int>, in list: [Conversation]) -> [Conversat
 public func finishedNotice(_ c: Conversation, _ done: Done?) -> (title: String, body: String) {
     let title: String
     if done?.stopped == true {
-        title = "작업을 멈췄습니다"
+        title = "Task stopped"
     } else if done?.ok == false {
-        title = "작업이 실패했습니다"
+        title = "Task failed"
     } else if done == nil && c.state == .interrupted {
-        title = "작업이 중단되었습니다"
+        title = "Task interrupted"
     } else {
-        title = "작업이 끝났습니다"
+        title = "Task finished"
     }
     let detail = String((done?.error ?? done?.text ?? "").prefix(200))
     let blank = detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

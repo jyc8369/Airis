@@ -130,7 +130,7 @@ public final class DocsStore: @unchecked Sendable {
     public func sync(_ api: DocsAPI, now: Date = Date()) async throws -> DocsDiff {
         let remote = try await api.docsManifest()
         guard remote.files.allSatisfy({ DocPath.isSafe($0.path) }) else {
-            throw DocsError.unsafePath("목록")
+            throw DocsError.unsafePath("list")
         }
         let local = saved()?.manifest.files ?? []
         let diff = DocsDiff.compute(local: local, remote: remote.files)

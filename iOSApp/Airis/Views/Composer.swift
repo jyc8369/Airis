@@ -45,7 +45,7 @@ struct Composer: View {
                 }
                 ZStack(alignment: .topLeading) {
                     if draft.isEmpty {
-                        Text(chat.running ? "진행 중인 작업에 덧붙이기" : "메시지")
+                        Text(chat.running ? "Add to the running task" : "Message Airis")
                             .foregroundStyle(Style.muted)
                             .padding(.top, 8)
                             .allowsHitTesting(false)
@@ -94,7 +94,7 @@ struct Composer: View {
                 for (index, item) in items.enumerated() {
                     guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
                     let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
-                    picked.append(OutgoingFile(name: "사진 \(index + 1).\(ext)", data: data))
+                    picked.append(OutgoingFile(name: "Photo \(index + 1).\(ext)", data: data))
                 }
                 photoItems = []
                 model.addAttachments(chat.id, picked)
@@ -113,7 +113,7 @@ struct Composer: View {
         }
         .sheet(isPresented: $choosing) {
             if let info = chat.info {
-                EngineSheet(title: "엔진 바꾸기", confirm: "바꾸기", engine: info.engine,
+                EngineSheet(title: "Change engine", confirm: "Change", engine: info.engine,
                             model: info.model, effort: info.effort) { engine, chosen, effort in
                     model.session.switchEngine(chat.id, engine: engine, model: chosen, effort: effort)
                 }
@@ -124,15 +124,15 @@ struct Composer: View {
     /// The "+" menu: photo library or files.
     private var attachButton: some View {
         Menu {
-            Button("사진 보관함", systemImage: "photo.on.rectangle") { photosOpen = true }
-            Button("파일 선택", systemImage: "folder") { filesOpen = true }
+            Button("Photo library", systemImage: "photo.on.rectangle") { photosOpen = true }
+            Button("Choose file", systemImage: "folder") { filesOpen = true }
         } label: {
             Image(systemName: "plus")
                 .font(.system(size: 15, weight: .semibold))
                 .frame(width: 32, height: 32)
                 .background(Color.white.opacity(0.12), in: Circle())
         }
-        .accessibilityLabel("첨부")
+        .accessibilityLabel("Attach")
         .accessibilityIdentifier("attach")
     }
 
@@ -171,7 +171,7 @@ struct Composer: View {
                 .frame(height: 32)
                 .background(Color.white.opacity(0.12), in: Capsule())
             }
-            .accessibilityLabel("모델과 추론 강도 바꾸기")
+            .accessibilityLabel("Change model and effort")
             .accessibilityValue([name, effort].compactMap { $0 }.joined(separator: " "))
             .accessibilityIdentifier("model-pill")
         }
@@ -188,13 +188,13 @@ struct Composer: View {
                 .background(Style.primary.opacity(stop || !blank ? 1 : 0.3), in: Circle())
         }
         .disabled(!stop && blank)
-        .accessibilityLabel(stop ? "멈춤" : "보내기")
+        .accessibilityLabel(stop ? "Stop" : "Send")
         .accessibilityIdentifier(stop ? "stop" : "send")
     }
 
     private var contextText: String? {
         guard let context = chat.context else { return nil }
-        return context < 1000 ? "컨텍스트 \(context)" : "컨텍스트 " + String(format: "%.1fk", Double(context) / 1000)
+        return context < 1000 ? "Context \(context)" : "Context " + String(format: "%.1fk", Double(context) / 1000)
     }
 
     private static func capitalized(_ word: String) -> String {
@@ -222,7 +222,7 @@ private struct MessageInput: UIViewRepresentable {
         view.textContainer.lineFragmentPadding = 0
         view.keyboardAppearance = .dark
         view.accessibilityIdentifier = "message-input"
-        view.accessibilityLabel = "메시지 입력"
+        view.accessibilityLabel = "Message input"
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return view
     }

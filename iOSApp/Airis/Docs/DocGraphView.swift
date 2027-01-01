@@ -100,7 +100,7 @@ struct DocGraphView: View {
             let view = Viewport(graph: graph, size: geo.size, zoom: zoom, pan: pan)
             ZStack {
                 if graph.nodes.isEmpty {
-                    Text("그릴 노트가 없습니다.").foregroundStyle(Style.secondary)
+                    Text("No notes to graph.").foregroundStyle(Style.secondary)
                 } else {
                     Canvas { ctx, _ in
                         draw(view, in: &ctx)
@@ -123,7 +123,7 @@ struct DocGraphView: View {
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .background(Style.background.ignoresSafeArea())
-        .navigationTitle("그래프")
+        .navigationTitle("Graph")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(.dark, for: .navigationBar)
     }

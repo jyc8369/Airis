@@ -37,9 +37,9 @@ final class APIContractTests: XCTestCase {
 
     func testPopupTextNamesBothVersionsAndTheSideToUpdate() {
         let text = apiBlockText(ApiMismatch(serverApi: "0.2", side: .appOlder))
-        XCTAssertEqual(text, "앱과 서버의 API 버전이 맞지 않아 이 앱을 사용할 수 없습니다.\n\n앱 API 버전: 0.1\n서버 API 버전: 0.2\n\n앱을 업데이트하세요.")
+        XCTAssertEqual(text, "The app and server API versions do not match, so this app cannot be used.\n\nApp API version: 0.1\nServer API version: 0.2\n\nUpdate the app.")
         let missing = apiBlockText(ApiMismatch(serverApi: nil, side: .unknown))
-        XCTAssertTrue(missing.contains("서버 API 버전: 알 수 없음"))
-        XCTAssertTrue(missing.hasSuffix("구버전 서버일 수 있습니다."))
+        XCTAssertTrue(missing.contains("Server API version: unknown"))
+        XCTAssertTrue(missing.hasSuffix("The server may be an older version."))
     }
 }

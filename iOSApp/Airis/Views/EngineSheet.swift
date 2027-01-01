@@ -34,7 +34,7 @@ struct EngineSheet: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(title).font(.title3.weight(.semibold)).padding(.bottom, 8)
 
-                section("엔진") {
+                section("Engine") {
                     ForEach(Engine.allCases) { item in
                         choice(item.label, selected: item == engine, id: "engine-\(item.rawValue)",
                                leading: { EngineDot(engine: item) }) {
@@ -47,8 +47,8 @@ struct EngineSheet: View {
                     }
                 }
 
-                section("모델") {
-                    choice("기본값", selected: model == nil, id: "model-default", leading: { EmptyView() }) {
+                section("Model") {
+                    choice("Default", selected: model == nil, id: "model-default", leading: { EmptyView() }) {
                         selectModel(nil, options: options)
                     }
                     ForEach(options) { option in
@@ -59,8 +59,8 @@ struct EngineSheet: View {
                 }
 
                 if !efforts.isEmpty {
-                    section("추론 강도") {
-                        choice("기본값", selected: effort == nil, id: "effort-default", leading: { EmptyView() }) {
+                    section("Effort") {
+                        choice("Default", selected: effort == nil, id: "effort-default", leading: { EmptyView() }) {
                             effort = nil
                         }
                         ForEach(efforts, id: \.self) { value in

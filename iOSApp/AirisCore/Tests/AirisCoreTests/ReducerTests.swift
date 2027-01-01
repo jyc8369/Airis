@@ -58,7 +58,7 @@ final class ReducerTests: XCTestCase {
 
     func testNotice() {
         let c = Conversation(id: 1, title: "제목", engine: .claude)
-        XCTAssertEqual(finishedNotice(c, Done(ok: false, error: "한도")).title, "작업이 실패했습니다")
+        XCTAssertEqual(finishedNotice(c, Done(ok: false, error: "한도")).title, "Task failed")
         XCTAssertEqual(finishedNotice(c, Done(ok: false, error: "한도")).body, "제목\n한도")
         XCTAssertEqual(finishedNotice(c, nil).body, "제목")
     }

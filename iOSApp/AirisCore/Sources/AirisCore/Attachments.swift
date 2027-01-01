@@ -7,8 +7,8 @@ public let maxAttachmentBytes = 20 * 1024 * 1024
 
 /// Why these files cannot be attached, in a sentence for the user. Nil when they can.
 public func attachmentProblem(count: Int, bytes: [Int]) -> String? {
-    if count > maxAttachments { return "파일은 한 번에 \(maxAttachments)개까지 붙일 수 있습니다." }
-    if bytes.contains(where: { $0 > maxAttachmentBytes }) { return "파일 하나는 20MB까지만 보낼 수 있습니다." }
+    if count > maxAttachments { return "You can attach up to \(maxAttachments)files at a time." }
+    if bytes.contains(where: { $0 > maxAttachmentBytes }) { return "Each file can be up to 20 MB." }
     return nil
 }
 
@@ -55,5 +55,5 @@ public func attachmentKind(_ name: String) -> AttachmentKind {
 /// Upper-case extension for the file icon, or the Korean label for "file" when there is none.
 public func attachmentExtension(_ name: String) -> String {
     let ext = (name as NSString).pathExtension
-    return ext.isEmpty ? "파일" : ext.uppercased()
+    return ext.isEmpty ? "File" : ext.uppercased()
 }

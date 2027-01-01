@@ -184,7 +184,7 @@ public final class RelaySession {
     /// Read when the usage screen opens, on refresh, and when the app comes back. Never polled.
     public func loadUsage(refresh: Bool) {
         guard let api = client else {
-            usage = .failed("서버 주소를 먼저 설정하세요.")
+            usage = .failed("Set the server address first.")
             return
         }
         if blocked { return }
@@ -338,8 +338,8 @@ public final class RelaySession {
 
     /// Bytes of a file in a message. Throws instead of showing a notice: the caller shows a plain card.
     public func attachmentData(_ id: String) async throws -> Data {
-        guard let api = client else { throw APIError(status: 0, message: "서버 주소를 먼저 설정하세요.") }
-        if blocked { throw APIError(status: 0, message: "서버와 API 버전이 맞지 않아 사용할 수 없습니다.") }
+        guard let api = client else { throw APIError(status: 0, message: "Set the server address first.") }
+        if blocked { throw APIError(status: 0, message: "The server and API version do not match, so it cannot be used.") }
         return try await api.attachment(id)
     }
 
