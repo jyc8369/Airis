@@ -2,7 +2,7 @@
 
 Airis 릴레이([Relay/API.md](../Relay/API.md))에 붙는 iPhone 앱이다. 대화 목록, 새 대화(엔진·모델·추론 강도 선택), 대화 삭제, 스트리밍 답변, 작업 중 덧붙이기, 멈춤, 엔진 바꾸기를 한다.
 
-- iOS 18 이상, iPhone 세로 화면
+- iOS 27 이상, iPhone 세로 화면 (Xcode 26만 있는 Mac에서 시험하려면 xcodebuild에 IPHONEOS_DEPLOYMENT_TARGET=26.0 을 덧붙인다)
 - 외부 라이브러리 없음
 
 ## 빌드
