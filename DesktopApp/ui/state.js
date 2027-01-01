@@ -325,9 +325,103 @@
     return clampSideWidth(Math.floor((windowWidth - 250) / 2), windowWidth);
   }
 
+  // Document pane width: at least 320px, and the main conversation keeps at least 420px (sidebar 250px).
+  const DOCS_MIN = 320;
+  const CHAT_MIN = 420;
+  function clampDocsWidth(px, windowWidth) {
+    const max = Math.max(DOCS_MIN, windowWidth - 250 - CHAT_MIN);
+    return Math.round(Math.max(DOCS_MIN, Math.min(px, max)));
+  }
+  function defaultDocsWidth(windowWidth) {
+    return clampDocsWidth(Math.floor((windowWidth - 250) * 0.5), windowWidth);
+  }
+
+  // The document pane and the side conversation share the right-hand place. Both can be open; the one opened last is shown.
+  // The usage screen hides both. Returns which of the two is on screen.
+  function rightSlot({ usage, docs, side, top }) {
+    if (usage) return { docs: false, side: false };
+    const showDocs = !!docs && (top === "docs" || !side);
+    return { docs: showDocs, side: !!side && !showDocs };
+  }
+
+  // Document tabs (memory model). A tab shows one note path and keeps its own back history of paths.
+  // `saved` is the persisted form { tabs: [{ id, path }], active }; bad entries are dropped.
+  function docTabsFrom(saved) {
+    const s = { tabs: [], active: null };
+    const list = saved && Array.isArray(saved.tabs) ? saved.tabs : [];
+    for (const t of list) {
+      if (!t || typeof t.id !== "string" || typeof t.path !== "string" || !t.path) continue;
+      if (s.tabs.some((x) => x.id === t.id)) continue;
+      s.tabs.push({ id: t.id, path: t.path, back: [] });
+    }
+    const wanted = saved && s.tabs.find((t) => t.id === saved.active);
+    s.active = wanted ? wanted.id : s.tabs.length ? s.tabs[0].id : null;
+    return s;
+  }
+  function docTabsSaved(s) {
+    return { tabs: s.tabs.map((t) => ({ id: t.id, path: t.path })), active: s.active };
+  }
+  // Selects the tab that already shows `path`, or adds one with `newId`.
+  function docTabOpen(s, path, newId) {
+    const found = s.tabs.find((t) => t.path === path);
+    if (found) {
+      s.active = found.id;
+      return found;
+    }
+    const tab = { id: newId, path, back: [] };
+    s.tabs.push(tab);
+    s.active = newId;
+    return tab;
+  }
+  // After a tab is closed, selects the next tab (or the previous one if there is none).
+  function docTabClose(s, id) {
+    const i = s.tabs.findIndex((t) => t.id === id);
+    if (i < 0) return;
+    s.tabs.splice(i, 1);
+    if (s.active === id) {
+      const next = s.tabs[i] || s.tabs[i - 1];
+      s.active = next ? next.id : null;
+    }
+  }
+  // A wikilink moves the same tab; the previous note goes on its back history.
+  function docTabNavigate(s, id, path) {
+    const tab = s.tabs.find((t) => t.id === id);
+    if (!tab || tab.path === path) return;
+    tab.back.push(tab.path);
+    tab.path = path;
+  }
+  function docTabBack(s, id) {
+    const tab = s.tabs.find((t) => t.id === id);
+    if (!tab || !tab.back.length) return false;
+    tab.path = tab.back.pop();
+    return true;
+  }
+  // Parses the saved document pane state. Anything unreadable gives the defaults.
+  function parseDocsSaved(text) {
+    let v = null;
+    try {
+      v = text ? JSON.parse(text) : null;
+    } catch (e) {
+      v = null;
+    }
+    const o = v && typeof v === "object" ? v : {};
+    const strings = (list) => (Array.isArray(list) ? list.filter((x) => typeof x === "string") : []);
+    return {
+      open: o.open === true,
+      width: Number.isFinite(o.width) ? o.width : 0,
+      tabs: Array.isArray(o.tabs) ? o.tabs : [],
+      active: typeof o.active === "string" ? o.active : null,
+      sectionOpen: o.sectionOpen !== false,
+      folders: strings(o.folders),
+      groups: strings(o.groups),
+    };
+  }
+
   root.Airis = {
     createStore, isSendKey, choices, apiBlockText, parseSlash,
     createSide, clampSideWidth, defaultSideWidth, SIDE_NARROW,
+    clampDocsWidth, defaultDocsWidth, rightSlot,
+    docTabsFrom, docTabsSaved, docTabOpen, docTabClose, docTabNavigate, docTabBack, parseDocsSaved,
     contextPercent, contextLevel, contextRows, agentElapsed, agentStateLabel, runningAgentCount,
     attachmentProblem, attachmentKind, attachmentExtension, formatBytes, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES,
   };

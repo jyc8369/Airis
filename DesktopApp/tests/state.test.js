@@ -196,3 +196,79 @@ test("곁대화 칸 너비는 본 대화 최소 너비를 남기고 정해진 �
   assert.equal(S.clampSideWidth(400, 1500), 400);
   assert.equal(S.SIDE_NARROW, 900);
 });
+
+const D = require("../ui/state.js");
+
+test("오른쪽 자리: 문서와 곁대화는 하나만 보이고, 나중에 연 쪽이 보인다", () => {
+  assert.deepStrictEqual(D.rightSlot({ usage: false, docs: true, side: true, top: "docs" }), { docs: true, side: false });
+  assert.deepStrictEqual(D.rightSlot({ usage: false, docs: true, side: true, top: "side" }), { docs: false, side: true });
+  assert.deepStrictEqual(D.rightSlot({ usage: false, docs: false, side: true, top: "side" }), { docs: false, side: true });
+  assert.deepStrictEqual(D.rightSlot({ usage: false, docs: true, side: false, top: "side" }), { docs: true, side: false });
+  assert.deepStrictEqual(D.rightSlot({ usage: false, docs: false, side: false, top: "docs" }), { docs: false, side: false });
+});
+
+test("사용량 화면에서는 둘 다 숨기고, 상태는 그대로 둔다", () => {
+  assert.deepStrictEqual(D.rightSlot({ usage: true, docs: true, side: true, top: "docs" }), { docs: false, side: false });
+  assert.deepStrictEqual(D.rightSlot({ usage: false, docs: true, side: true, top: "docs" }), { docs: true, side: false });
+});
+
+test("문서 칸 너비: 최소 320, 채팅은 420 이상 남긴다", () => {
+  assert.strictEqual(D.clampDocsWidth(100, 1200), 320);
+  assert.strictEqual(D.clampDocsWidth(2000, 1200), 1200 - 250 - 420);
+  assert.strictEqual(D.clampDocsWidth(400.4, 1200), 400);
+  assert.strictEqual(D.defaultDocsWidth(1200), Math.floor((1200 - 250) * 0.5));
+  assert.strictEqual(D.defaultDocsWidth(800), 320);
+});
+
+test("문서 탭: 같은 문서는 그 탭을 고르고, 닫으면 옆 탭을 고른다", () => {
+  const s = D.docTabsFrom(null);
+  assert.strictEqual(s.active, null);
+  D.docTabOpen(s, "00 Home/Airis.md", "a");
+  D.docTabOpen(s, "10 System/진입점.md", "b");
+  assert.strictEqual(s.active, "b");
+  assert.strictEqual(D.docTabOpen(s, "00 Home/Airis.md", "c").id, "a");
+  assert.strictEqual(s.active, "a");
+  assert.strictEqual(s.tabs.length, 2);
+  D.docTabClose(s, "a");
+  assert.deepStrictEqual(s.tabs.map((t) => t.id), ["b"]);
+  assert.strictEqual(s.active, "b");
+  D.docTabClose(s, "b");
+  assert.strictEqual(s.active, null);
+});
+
+test("문서 탭: 위키링크는 같은 탭에서 옮기고 뒤로 가면 돌아온다", () => {
+  const s = D.docTabsFrom(null);
+  D.docTabOpen(s, "A.md", "a");
+  D.docTabNavigate(s, "a", "B.md");
+  assert.strictEqual(s.tabs[0].path, "B.md");
+  assert.strictEqual(s.tabs.length, 1);
+  assert.strictEqual(D.docTabBack(s, "a"), true);
+  assert.strictEqual(s.tabs[0].path, "A.md");
+  assert.strictEqual(D.docTabBack(s, "a"), false);
+});
+
+test("문서 탭: 저장본은 다시 읽을 수 있고, 잘못된 항목은 버린다", () => {
+  const s = D.docTabsFrom(null);
+  D.docTabOpen(s, "A.md", "a");
+  D.docTabOpen(s, "B.md", "b");
+  const saved = JSON.parse(JSON.stringify(D.docTabsSaved(s)));
+  const back = D.docTabsFrom(saved);
+  assert.deepStrictEqual(back.tabs.map((t) => [t.id, t.path]), [["a", "A.md"], ["b", "B.md"]]);
+  assert.strictEqual(back.active, "b");
+  const broken = D.docTabsFrom({ tabs: [{ id: "x", path: "" }, null, { id: "y", path: "C.md" }, { id: "y", path: "D.md" }], active: "zzz" });
+  assert.deepStrictEqual(broken.tabs.map((t) => t.path), ["C.md"]);
+  assert.strictEqual(broken.active, "y");
+});
+
+test("저장된 문서 칸 상태: 깨진 값은 기본값으로 읽는다", () => {
+  const d = D.parseDocsSaved("{not json");
+  assert.strictEqual(d.open, false);
+  assert.strictEqual(d.sectionOpen, true);
+  assert.deepStrictEqual(d.folders, []);
+  const e = D.parseDocsSaved(JSON.stringify({ open: true, width: 500, tabs: [], active: "a", folders: ["10 System", 3], groups: "x" }));
+  assert.strictEqual(e.open, true);
+  assert.strictEqual(e.width, 500);
+  assert.deepStrictEqual(e.folders, ["10 System"]);
+  assert.deepStrictEqual(e.groups, []);
+  assert.strictEqual(D.parseDocsSaved(null).width, 0);
+});

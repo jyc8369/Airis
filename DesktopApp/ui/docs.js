@@ -1,25 +1,62 @@
-// Docs screen: a read-only view of the vault copy. The list and sync are done by core (Rust); this file only handles drawing and presses.
-// Bodies are not built as HTML strings; the tree (Node) is drawn with createElement and textContent.
+// Documents: a read-only view of the vault copy. The sidebar tree and the right-hand pane (tabs, note, graph) live here.
+// The list and sync are done by core (Rust); this file only draws and handles presses.
+// Bodies are not built as HTML strings; nodes are drawn with createElement and textContent.
 (function (root) {
   "use strict";
 
   const { invoke } = window.__TAURI__.core;
+  const A = root.Airis;
   const G = root.AirisGraph;
   const $ = (id) => document.getElementById(id);
   const ALLOWED = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "ol", "ul", "li",
     "em", "strong", "del", "a", "table", "tr", "th", "td", "code", "br", "hr"]);
   const MIME = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
-  const WIDE = window.matchMedia("(min-width: 700px)");
+  const STORE_KEY = "airis.docs";
+  const GROUPS = [["in_progress", "진행 중"], ["plans", "계획"], ["hold", "보류"]];
+  const MAC = navigator.platform.startsWith("Mac");
 
-  let open = false;
-  let folder = "";
+  const saved = A.parseDocsSaved(readStored());
+  let paneOpen = saved.open; // the user's choice: the pane is open (the side conversation may cover it)
+  let paneWidth = saved.width;
+  let dtabs = A.docTabsFrom(saved); // { tabs: [{ id, path, back }], active }
+  let visible = false; // whether the pane is on screen (app.js decides through rightSlot)
+  let view = "note"; // what the pane shows: "note" or "graph"
+  let sectionOpen = saved.sectionOpen;
+  const expanded = new Set(saved.folders); // expanded folder paths in the tree
+  const groupsOpen = new Set(saved.groups); // expanded shortcut groups
+  const views = new Map(); // folder path -> { listing, shortcuts } or { error }; "" is the vault root
+  const pending = new Set(); // folders being fetched
   let syncedAt = 0;
   let lastError = "";
   let syncing = false;
-  let stack = []; // Navigation history of the right-hand view: { kind: "note", path } | { kind: "graph" }
-  let shown = null; // What is currently drawn on the right
-  let graphState = null; // { graph, specs, plans, view, selected, canvas, ctx, dirty, drag }
-  let ticket = 0; // Late responses are discarded
+  let paintTicket = 0; // late note or graph responses are discarded
+  let graphState = null; // { graph, specs, plans, view, canvas, ctx, w, h, dpr, drag, raf, ... }
+
+  $("docs-toggle-kbd").textContent = MAC ? "⌘\\" : "Ctrl+\\";
+
+  function readStored() {
+    try {
+      return localStorage.getItem(STORE_KEY);
+    } catch (e) {
+      return null; // Without storage, the state lasts for this run only
+    }
+  }
+
+  function save() {
+    const data = {
+      open: paneOpen,
+      width: paneWidth,
+      ...A.docTabsSaved(dtabs),
+      sectionOpen,
+      folders: [...expanded],
+      groups: [...groupsOpen],
+    };
+    try {
+      localStorage.setItem(STORE_KEY, JSON.stringify(data));
+    } catch (e) {
+      // Even if saving fails, the state is kept for the rest of this run.
+    }
+  }
 
   function el(tag, cls, text) {
     const node = document.createElement(tag);
@@ -39,35 +76,344 @@
     return typeof e === "string" ? e : (e && e.message) || String(e);
   }
 
-  // ---- Screen switching ----
-
-  function enter() {
-    if (open) return;
-    open = true;
-    document.dispatchEvent(new CustomEvent("docs-open"));
-    $("docs").hidden = false;
-    $("docs-open").classList.add("on");
-    $("title").textContent = "문서";
-    renderStatus();
+  function stem(path) {
+    return path.split("/").pop().replace(/\.md$/i, "");
   }
 
-  function close() {
-    if (!open) return;
-    open = false;
-    ticket += 1;
-    $("docs").hidden = true;
-    $("docs-open").classList.remove("on");
+  function newId() {
+    return "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  }
+
+  function activeTab() {
+    return dtabs.tabs.find((t) => t.id === dtabs.active) || null;
+  }
+
+  // ---- Visibility (app.js decides the place; this file tells it about the user's changes) ----
+
+  function isOpen() {
+    return paneOpen;
+  }
+
+  function applyWidth() {
+    const w = A.clampDocsWidth(paneWidth || A.defaultDocsWidth(innerWidth), innerWidth);
+    $("docs-pane").style.width = w + "px";
+  }
+
+  // Called by app.js whenever the right-hand place is laid out. Draws the pane only when it appears, so an unrelated
+  // layout pass does not reload the note (and its scroll position). Callers that change the pane redraw it themselves.
+  function setVisible(show) {
+    const changed = show !== visible;
+    visible = show;
+    $("docs-pane").hidden = !show;
+    $("docs-toggle").classList.toggle("on", paneOpen);
+    $("docs-toggle").setAttribute("aria-pressed", String(paneOpen));
+    if (!show) {
+      if (changed) stopGraph();
+      return;
+    }
+    if (!changed) return;
+    applyWidth();
+    renderPane();
+  }
+
+  function notify() {
+    document.dispatchEvent(new CustomEvent("docs-change", { detail: { open: paneOpen } }));
+  }
+
+  // Shows the pane in front of the side conversation. Opening it downloads again.
+  function reveal() {
+    const was = paneOpen;
+    paneOpen = true;
+    save();
+    notify();
+    if (!was) sync();
+  }
+
+  function hidePane() {
+    if (!paneOpen) return;
+    paneOpen = false;
+    save();
+    notify();
+  }
+
+  // A pane that is on screen is closed; a pane that is open but covered by the side conversation is brought forward.
+  function toggle() {
+    if (paneOpen && visible) hidePane();
+    else reveal();
+  }
+
+  // ---- Tabs ----
+
+  // Tree presses and graph names: selects the tab that already shows the note, or adds one.
+  function openPath(path) {
+    A.docTabOpen(dtabs, path, newId());
+    view = "note";
+    save();
+    reveal();
+    if (visible) renderPane();
+  }
+
+  function selectTab(id) {
+    dtabs.active = id;
+    view = "note";
+    save();
+    renderPane();
+  }
+
+  function closeTab(id) {
+    A.docTabClose(dtabs, id);
+    save();
+    renderPane();
+  }
+
+  // A wikilink moves the current tab. Back returns to the note the tab showed before.
+  function navigate(path) {
+    const t = activeTab();
+    if (!t) return openPath(path);
+    A.docTabNavigate(dtabs, t.id, path);
+    save();
+    renderPane();
+  }
+
+  function goBack() {
+    const t = activeTab();
+    if (!t || !A.docTabBack(dtabs, t.id)) return;
+    save();
+    renderPane();
+  }
+
+  function renderTabs() {
+    const bar = $("docs-tabs");
+    bar.replaceChildren();
+    for (const t of dtabs.tabs) {
+      const on = t.id === dtabs.active;
+      const name = stem(t.path);
+      const tab = el("div", "side-tab docs-tab" + (on ? " on" : ""));
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-selected", String(on));
+      tab.title = t.path;
+      tab.append(el("span", "side-tab-name", name));
+      const x = el("button", "side-tab-x", "✕");
+      x.type = "button";
+      x.setAttribute("aria-label", `${name} 탭 닫기`);
+      x.addEventListener("click", (e) => {
+        e.stopPropagation();
+        closeTab(t.id);
+      });
+      tab.append(x);
+      tab.addEventListener("click", () => selectTab(t.id));
+      bar.append(tab);
+    }
+  }
+
+  function renderCrumb(path) {
+    const crumb = $("docs-crumb");
+    crumb.replaceChildren();
+    if (!path) return;
+    const parts = path.replace(/\.md$/i, "").split("/");
+    parts.forEach((p, i) => {
+      if (i) crumb.append(el("span", "docs-crumb-sep", "/"));
+      crumb.append(el(i === parts.length - 1 ? "b" : "span", "", p));
+    });
+  }
+
+  function setMsg(text) {
+    const line = $("docs-msg");
+    line.textContent = text || "";
+    line.classList.toggle("bad", !!text);
+  }
+
+  function showPlaceholder(text) {
+    $("docs-note").hidden = true;
+    $("docs-graph-wrap").hidden = true;
+    const box = $("docs-placeholder");
+    box.textContent = text;
+    box.hidden = false;
+  }
+
+  // Draws the pane from the state: tabs, crumb, back, and one of the note, the graph or the placeholder.
+  function renderPane() {
+    if (!visible) return;
+    renderTabs();
+    renderTree();
+    const t = activeTab();
+    const inGraph = view === "graph";
+    $("docs-graph-btn").textContent = inGraph ? "문서" : "그래프";
+    $("docs-back").hidden = inGraph || !t || !t.back.length;
+    if (inGraph) {
+      renderCrumb("");
+      $("docs-placeholder").hidden = true;
+      $("docs-note").hidden = true;
+      showGraph();
+      return;
+    }
     stopGraph();
-    stack = [];
-    shown = null;
-    document.dispatchEvent(new CustomEvent("docs-close"));
+    $("docs-graph-wrap").hidden = true;
+    if (!t) {
+      renderCrumb("");
+      return showPlaceholder("문서를 고르세요.");
+    }
+    $("docs-placeholder").hidden = true;
+    loadNote(t.path);
   }
 
-  async function show() {
-    enter();
-    await refreshList();
-    renderRight(null);
-    sync();
+  // ---- Sidebar: status, section, tree ----
+
+  function renderStatus(busy) {
+    const line = $("docs-status");
+    line.className = "docs-status";
+    let text;
+    if (busy) {
+      text = busy;
+    } else if (lastError) {
+      line.classList.add("bad");
+      const reason = lastError.includes("지원하지 않습니다") ? lastError : "연결 안 됨, 저장된 문서를 보는 중";
+      text = reason + (syncedAt ? ` · 마지막으로 받은 시각 ${when(syncedAt)}` : "") +
+        (reason === lastError ? "" : ` (${lastError})`);
+    } else {
+      text = syncedAt ? `방금 받음 · ${when(syncedAt)}` : "아직 받지 않았습니다";
+    }
+    line.textContent = text;
+    line.title = text;
+  }
+
+  function applySection() {
+    $("docs-section").classList.toggle("collapsed", !sectionOpen);
+    $("docs-fold").setAttribute("aria-expanded", String(sectionOpen));
+    $("docs-fold-caret").textContent = sectionOpen ? "⌄" : "›";
+  }
+
+  function setSection(open) {
+    sectionOpen = open;
+    applySection();
+    save();
+    if (open && !syncedAt) sync();
+  }
+
+  async function fetchListing(folder) {
+    if (pending.has(folder)) return;
+    pending.add(folder);
+    try {
+      views.set(folder, await invoke("docs_list", { folder }));
+    } catch (e) {
+      views.set(folder, { error: errorText(e) });
+    } finally {
+      pending.delete(folder);
+    }
+  }
+
+  function ensureListing(folder) {
+    if (views.has(folder) || pending.has(folder)) return;
+    fetchListing(folder).then(renderTree);
+  }
+
+  function nodeRow(o) {
+    const b = el("button", "docs-node" + (o.selected ? " on" : ""));
+    b.type = "button";
+    b.style.paddingLeft = `${8 + o.depth * 14}px`;
+    if (o.title) b.title = o.title;
+    if (o.expanded !== undefined) b.setAttribute("aria-expanded", String(o.expanded));
+    b.append(el("span", "docs-caret", o.caret || ""), el("span", "docs-node-name", o.label));
+    if (o.count !== undefined) b.append(el("span", "docs-node-count", o.count));
+    b.disabled = !!o.disabled;
+    b.addEventListener("click", o.onClick);
+    return b;
+  }
+
+  function noteRow(path, depth) {
+    const t = activeTab();
+    return nodeRow({
+      label: stem(path), depth, title: path, selected: !!t && t.path === path,
+      onClick: () => openPath(path),
+    });
+  }
+
+  function info(text, depth) {
+    const p = el("p", "docs-empty", text);
+    p.style.paddingLeft = `${8 + depth * 14}px`;
+    return p;
+  }
+
+  function renderTree() {
+    const tree = $("docs-tree");
+    tree.replaceChildren();
+    const rootView = views.get("");
+    if (!rootView) {
+      tree.append(info("불러오는 중…", 0));
+      ensureListing("");
+      return;
+    }
+    if (rootView.error) {
+      tree.append(info(rootView.error, 0));
+      return;
+    }
+    const s = rootView.shortcuts;
+    const current = activeTab();
+    for (const [key, label] of GROUPS) {
+      if (key === "hold") {
+        tree.append(nodeRow({
+          label, depth: 0, count: s.hold ? "1" : "0", disabled: !s.hold,
+          title: s.hold ? s.hold.path : "",
+          selected: !!s.hold && !!current && current.path === s.hold.path,
+          onClick: () => s.hold && openPath(s.hold.path),
+        }));
+        continue;
+      }
+      const notes = s[key] || [];
+      const open = groupsOpen.has(key);
+      tree.append(nodeRow({
+        label, depth: 0, count: String(notes.length), caret: open ? "⌄" : "›", expanded: open,
+        onClick: () => toggleGroup(key),
+      }));
+      if (open) {
+        for (const n of notes) tree.append(noteRow(n.path, 1));
+        if (!notes.length) tree.append(info("노트가 없습니다.", 1));
+      }
+    }
+    tree.append(el("div", "docs-sep"));
+    renderListing(tree, "", 0);
+    if (!rootView.listing.folders.length && !rootView.listing.notes.length) {
+      tree.append(info("아직 받은 문서가 없습니다.", 0));
+    }
+  }
+
+  // Draws the subfolders and notes of one folder. Expanded folders that are not read yet are read now.
+  function renderListing(container, folder, depth) {
+    const v = views.get(folder);
+    if (!v || v.error) return;
+    for (const f of v.listing.folders) {
+      const open = expanded.has(f.path);
+      container.append(nodeRow({
+        label: f.name, depth, count: String(f.count), caret: open ? "⌄" : "›", expanded: open,
+        title: f.path, onClick: () => toggleFolder(f.path),
+      }));
+      if (!open) continue;
+      const child = views.get(f.path);
+      if (child && child.error) container.append(info(child.error, depth + 1));
+      else if (child) renderListing(container, f.path, depth + 1);
+      else {
+        container.append(info("불러오는 중…", depth + 1));
+        ensureListing(f.path);
+      }
+    }
+    for (const n of v.listing.notes) container.append(noteRow(n.path, depth));
+  }
+
+  function toggleFolder(path) {
+    if (expanded.has(path)) expanded.delete(path);
+    else {
+      expanded.add(path);
+      ensureListing(path);
+    }
+    save();
+    renderTree();
+  }
+
+  function toggleGroup(key) {
+    if (groupsOpen.has(key)) groupsOpen.delete(key);
+    else groupsOpen.add(key);
+    save();
+    renderTree();
   }
 
   // ---- Download ----
@@ -87,180 +433,43 @@
       syncing = false;
       $("docs-refresh").disabled = false;
     }
-    await refreshList();
+    // The saved copy may have changed: read the root and the expanded folders again, then the open tab.
+    await Promise.all(["", ...expanded].map((f) => fetchListing(f)));
     renderStatus();
-    if (shown && shown.kind === "note") openNote(shown.path, false);
+    renderTree();
+    if (visible) renderPane();
   }
 
-  function renderStatus(busy) {
-    const line = $("docs-status");
-    line.className = "";
-    if (busy) {
-      line.textContent = busy;
-    } else if (lastError) {
-      line.classList.add("bad");
-      const reason = lastError.includes("지원하지 않습니다") ? lastError : "연결 안 됨, 저장된 문서를 보는 중";
-      line.textContent = reason + (syncedAt ? ` · 마지막으로 받은 시각 ${when(syncedAt)}` : "") +
-        (reason === lastError ? "" : ` (${lastError})`);
-    } else {
-      line.textContent = syncedAt ? `방금 받음 · ${when(syncedAt)}` : "아직 받지 않았습니다";
-    }
-  }
+  // ---- Right: note ----
 
-  // ---- Left: shortcuts, folders, notes ----
-
-  async function refreshList() {
-    const mine = ++ticket;
-    let view;
+  async function loadNote(path) {
+    const mine = ++paintTicket;
+    renderCrumb(path);
+    let note;
     try {
-      view = await invoke("docs_list", { folder });
+      note = await invoke("docs_note", { path });
     } catch (e) {
-      if (mine !== ticket) return;
-      $("docs-list").replaceChildren(el("p", "docs-empty", errorText(e)));
-      return;
+      if (mine !== paintTicket) return;
+      return showPlaceholder(errorText(e));
     }
-    if (mine !== ticket || !open) return;
-    renderCrumb();
-    const list = $("docs-list");
-    list.replaceChildren();
-    if (view.shortcuts) renderShortcuts(list, view.shortcuts);
-    if (view.listing.folders.length) {
-      list.append(el("div", "docs-section", "폴더"));
-      const box = el("div", "docs-rows");
-      for (const f of view.listing.folders) box.append(row(f.name, `${f.count}`, () => {
-        folder = f.path;
-        refreshList();
-      }, true));
-      list.append(box);
-    }
-    if (view.listing.notes.length) {
-      list.append(el("div", "docs-section", folder ? "노트" : "루트 노트"));
-      const box = el("div", "docs-rows");
-      for (const n of view.listing.notes) box.append(row(n.path.split("/").pop().replace(/\.md$/i, ""), "", () => openNote(n.path, true)));
-      list.append(box);
-    }
-    if (!view.listing.folders.length && !view.listing.notes.length && !view.shortcuts) {
-      list.append(el("p", "docs-empty", "아직 받은 문서가 없습니다."));
-    }
+    if (mine !== paintTicket || !visible) return;
+    setMsg("");
+    renderNote(note);
   }
 
-  function row(label, count, onClick, chevron) {
-    const b = el("button", "docs-row");
-    b.type = "button";
-    b.append(el("span", "docs-row-name", label));
-    if (count) b.append(el("span", "docs-row-count", count));
-    if (chevron) b.append(el("span", "docs-row-chev", "›"));
-    b.addEventListener("click", onClick);
-    return b;
-  }
-
-  function renderShortcuts(list, s) {
-    const cards = el("div", "docs-cards");
-    const card = (label, notes, dot) => {
-      const b = el("button", "docs-card");
-      b.type = "button";
-      b.append(el("span", "docs-card-title", label), el("span", "docs-card-count", `${notes.length}개`));
-      b.prepend(el("span", "dot " + dot));
-      b.addEventListener("click", () => showNoteList(label, notes));
-      return b;
-    };
-    cards.append(card("진행 중", s.in_progress, "claude"));
-    cards.append(card("계획", s.plans, "grok"));
-    const hold = el("button", "docs-card");
-    hold.type = "button";
-    hold.append(el("span", "docs-card-title", "보류"), el("span", "docs-card-count", s.hold ? "1개" : "0개"));
-    hold.disabled = !s.hold;
-    if (s.hold) hold.addEventListener("click", () => openNote(s.hold.path, true));
-    cards.append(hold);
-    list.append(cards);
-  }
-
-  function showNoteList(label, notes) {
-    const list = $("docs-list");
-    list.replaceChildren();
-    list.append(el("button", "docs-back-link", "‹ 폴더로"));
-    list.firstChild.addEventListener("click", () => refreshList());
-    list.append(el("div", "docs-section", `${label} (${notes.length})`));
-    const box = el("div", "docs-rows");
-    for (const n of notes) box.append(row(n.path.replace(/\.md$/i, ""), "", () => openNote(n.path, true)));
-    if (!notes.length) box.append(el("p", "docs-empty", "노트가 없습니다."));
-    list.append(box);
-  }
-
-  function renderCrumb() {
-    const crumb = $("docs-crumb");
-    crumb.replaceChildren();
-    const home = el("button", "docs-crumb-item", "볼트");
-    home.type = "button";
-    home.addEventListener("click", () => { folder = ""; refreshList(); });
-    crumb.append(home);
-    const parts = folder ? folder.split("/") : [];
-    let acc = "";
-    parts.forEach((p) => {
-      acc = acc ? `${acc}/${p}` : p;
-      const target = acc;
-      crumb.append(el("span", "docs-crumb-sep", "/"));
-      const b = el("button", "docs-crumb-item", p);
-      b.type = "button";
-      b.addEventListener("click", () => { folder = target; refreshList(); });
-      crumb.append(b);
-    });
-  }
-
-  // ---- Right: body, graph ----
-
-  function renderRight(kind) {
-    const narrowMain = !WIDE.matches;
-    $("docs-body").classList.toggle("show-main", !!kind && narrowMain);
-    $("docs-back").hidden = !kind;
-    $("docs-placeholder").hidden = !!kind;
-    $("docs-note").hidden = !kind || kind.kind !== "note";
-    $("docs-graph-wrap").hidden = !kind || kind.kind !== "graph";
-    if (!kind || kind.kind !== "graph") stopGraph();
-    shown = kind;
-  }
-
-  function goBack() {
-    stack.pop();
-    const prev = stack[stack.length - 1] || null;
-    if (!prev) return renderRight(null);
-    if (prev.kind === "note") return openNote(prev.path, false);
-    return openGraph(false);
-  }
-
-  async function openNote(path, push) {
-    const mine = ++ticket;
-    let view;
-    try {
-      view = await invoke("docs_note", { path });
-    } catch (e) {
-      showDocError(errorText(e));
-      return;
-    }
-    if (mine !== ticket || !open) return;
-    if (push) stack.push({ kind: "note", path });
-    else if (stack.length && stack[stack.length - 1].kind !== "note") stack.push({ kind: "note", path });
-    renderNote(view);
-    renderRight({ kind: "note", path });
-  }
-
-  function showDocError(message) {
-    const line = $("docs-status");
-    line.className = "bad";
-    line.textContent = message;
-  }
-
-  function renderNote(view) {
+  function renderNote(note) {
     const box = $("docs-note");
     box.replaceChildren();
     box.scrollTop = 0;
-    box.append(el("h1", "docs-title", view.title));
-    box.append(el("div", "docs-path", view.path));
-    for (const block of view.blocks) {
+    box.hidden = false;
+    $("docs-graph-wrap").hidden = true;
+    box.append(el("h1", "docs-title", note.title));
+    box.append(el("div", "docs-path", note.path));
+    for (const block of note.blocks) {
       if (block.k === "img") box.append(imageBlock(block));
       else for (const n of block.n) box.append(renderNode(n));
     }
-    if (!view.blocks.length) box.append(el("p", "docs-empty", "내용이 없습니다."));
+    if (!note.blocks.length) box.append(el("p", "docs-empty", "내용이 없습니다."));
   }
 
   // Draws one branch of the tree into the DOM. Tags that are not allowed are kept only as plain text.
@@ -298,7 +507,7 @@
       node.className = "ext";
       node.addEventListener("click", (e) => {
         e.preventDefault();
-        invoke("open_link", { url: href }).catch((err) => showDocError(errorText(err)));
+        invoke("open_link", { url: href }).catch((err) => setMsg(errorText(err)));
       });
     }
   }
@@ -306,14 +515,13 @@
   async function openTarget(target) {
     try {
       const path = await invoke("docs_resolve", { target });
-      if (!path) return showDocError(`‘${target}’ 문서를 찾을 수 없습니다.`);
-      openNote(path, true);
+      if (!path) return setMsg(`‘${target}’ 문서를 찾을 수 없습니다.`);
+      navigate(path);
     } catch (e) {
-      showDocError(errorText(e));
+      setMsg(errorText(e));
     }
   }
 
-  const IMAGE_MIME = MIME;
   function imageBlock(block) {
     const fig = el("figure", "docs-image");
     const img = el("img");
@@ -323,26 +531,27 @@
     const ext = block.name.split(".").pop().toLowerCase();
     invoke("docs_image", { name: block.name })
       .then((buf) => {
-        img.src = URL.createObjectURL(new Blob([buf], { type: IMAGE_MIME[ext] || "application/octet-stream" }));
+        img.src = URL.createObjectURL(new Blob([buf], { type: MIME[ext] || "application/octet-stream" }));
       })
       .catch(() => fig.append(el("div", "docs-missing", `그림을 찾을 수 없습니다: ${block.name}`)));
     return fig;
   }
 
-  // ---- Graph ----
+  // ---- Right: graph ----
 
-  async function openGraph(push) {
-    const mine = ++ticket;
+  async function showGraph() {
+    const mine = ++paintTicket;
     let graph;
     try {
       graph = await invoke("docs_graph");
     } catch (e) {
-      showDocError(errorText(e));
-      return;
+      if (mine !== paintTicket) return;
+      return setMsg(errorText(e));
     }
-    if (mine !== ticket || !open) return;
-    if (push) stack.push({ kind: "graph" });
-    renderRight({ kind: "graph" });
+    if (mine !== paintTicket || !visible || view !== "graph") return;
+    $("docs-note").hidden = true;
+    $("docs-placeholder").hidden = true;
+    $("docs-graph-wrap").hidden = false;
     startGraph(graph);
   }
 
@@ -364,16 +573,12 @@
     graphState = {
       graph: stretched, specs, plans, canvas, ctx: canvas.getContext("2d"), w, h, dpr,
       view: { scale: fit.scale, panX: w / 2 - fit.centreX, panY: h / 2 - fit.centreY },
-      selected: -1, dirty: true, drag: null, raf: 0,
+      selected: -1, drag: null, raf: 0, empty: !graph.nodes.length, source: graph,
     };
-    if (!graph.nodes.length) {
-      graphState.empty = true;
-    }
-    // When the window size changes (maximize, etc.), redraws at the new size. The canvas stays fixed at the size it was created with.
-    graphState.source = graph;
+    // When the pane size changes, redraw at the new size. The canvas stays fixed at the size it was created with.
     if (!canvas.dataset.bound && typeof ResizeObserver !== "undefined") {
       new ResizeObserver(() => {
-        if (!graphState) return;
+        if (!graphState || !visible || view !== "graph") return;
         const r = wrap.getBoundingClientRect();
         if (r.width < 1 || r.height < 1) return;
         if (Math.abs(Math.max(200, r.width) - graphState.w) < 1 && Math.abs(Math.max(200, r.height) - graphState.h) < 1) return;
@@ -438,7 +643,8 @@
     if (moved) return;
     const [x, y] = pointIn(e);
     const li = G.hitLabel(g.specs, g.plans, g.view, x, y);
-    if (li >= 0) return openNote(g.graph.nodes[li].path, true);
+    // A name opens the note in a tab; the pane then shows the note.
+    if (li >= 0) return openPath(g.graph.nodes[li].path);
     g.selected = G.hitNode(g.graph, g.view, x, y);
     scheduleDraw();
   }
@@ -462,7 +668,7 @@
   }
 
   function draw(g) {
-    const { ctx, view, dpr, graph, specs, plans } = g;
+    const { ctx, view: v, dpr, graph, specs, plans } = g;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, g.w, g.h);
     if (g.empty || !graph.nodes.length) {
@@ -476,14 +682,14 @@
     ctx.strokeStyle = "rgba(232,232,234,0.22)";
     ctx.beginPath();
     for (const e of graph.edges) {
-      const [ax, ay] = G.nodeScreen(graph.nodes[e.from], view);
-      const [bx, by] = G.nodeScreen(graph.nodes[e.to], view);
+      const [ax, ay] = G.nodeScreen(graph.nodes[e.from], v);
+      const [bx, by] = G.nodeScreen(graph.nodes[e.to], v);
       ctx.moveTo(ax, ay);
       ctx.lineTo(bx, by);
     }
     ctx.stroke();
     graph.nodes.forEach((n, i) => {
-      const [sx, sy] = G.nodeScreen(n, view);
+      const [sx, sy] = G.nodeScreen(n, v);
       ctx.beginPath();
       ctx.arc(sx, sy, n.radius, 0, Math.PI * 2);
       ctx.fillStyle = n.color;
@@ -499,10 +705,10 @@
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     specs.forEach((spec, i) => {
-      if (plans[i].zoom > view.scale && i !== g.selected) return;
-      const [cx, cy] = G.labelCentre(spec, plans[i].placement, view.scale);
-      const x = cx + view.panX;
-      const y = cy + view.panY;
+      if (plans[i].zoom > v.scale && i !== g.selected) return;
+      const [cx, cy] = G.labelCentre(spec, plans[i].placement, v.scale);
+      const x = cx + v.panX;
+      const y = cy + v.panY;
       const w = spec.width;
       const h = G.LABEL_HEIGHT + 6;
       ctx.fillStyle = i === g.selected ? "#f4f4f5" : "rgba(42,42,42,0.92)";
@@ -525,25 +731,56 @@
 
   // ---- Presses ----
 
-  $("docs-open").addEventListener("click", () => (open ? close() : show()));
-  $("docs-back").addEventListener("click", () => goBack());
+  $("docs-toggle").addEventListener("click", toggle);
+  $("docs-pane-close").addEventListener("click", hidePane);
+  $("docs-back").addEventListener("click", goBack);
   $("docs-refresh").addEventListener("click", () => sync());
-  $("docs-graph-btn").addEventListener("click", () => openGraph(true));
-  // Moving to a conversation closes the docs screen.
-  $("sidebar").addEventListener("click", (e) => {
-    if (open && e.target.closest("#new-chat, #sessions button")) close();
-  }, true);
-
-  // Coming back to the front re-downloads only while the docs screen is open.
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && open) sync();
+  $("docs-fold").addEventListener("click", () => setSection(!sectionOpen));
+  $("docs-graph-btn").addEventListener("click", () => {
+    view = view === "graph" ? "note" : "graph";
+    renderPane();
   });
-  WIDE.addEventListener("change", () => renderRight(shown));
+  // ＋ brings the tree forward: it opens the section if it is folded, and focuses the tree.
+  $("docs-new").addEventListener("click", () => {
+    if (!sectionOpen) setSection(true);
+    const tree = $("docs-tree");
+    tree.focus({ preventScroll: true });
+    tree.scrollIntoView({ block: "nearest" });
+  });
+  $("docs-split").addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    const move = (ev) => {
+      paneWidth = A.clampDocsWidth(innerWidth - ev.clientX, innerWidth);
+      $("docs-pane").style.width = paneWidth + "px";
+    };
+    const up = () => {
+      document.removeEventListener("pointermove", move);
+      document.removeEventListener("pointerup", up);
+      save();
+    };
+    document.addEventListener("pointermove", move);
+    document.addEventListener("pointerup", up);
+  });
+  window.addEventListener("resize", () => {
+    if (visible) applyWidth();
+  });
+
+  // Coming back to the front downloads again while the pane or the tree is open.
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && (paneOpen || sectionOpen)) sync();
+  });
+
+  // Start: the saved copy is read right away; a download runs only if the tree or the pane is open.
+  applySection();
+  renderStatus();
+  fetchListing("").then(renderTree);
+  if (sectionOpen || paneOpen) sync();
 
   root.AirisDocs = {
-    isOpen: () => open,
-    close,
-    show,
+    isOpen,
+    setVisible,
+    toggle,
+    sync,
     _internal: { linkInto, renderNode, when, errorText },
   };
   if (typeof module !== "undefined") module.exports = root.AirisDocs;

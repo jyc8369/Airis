@@ -25,6 +25,7 @@ On first launch, enter the relay server address in the settings window (for exam
 | Enter / Shift+Enter | Send (if a task is running, add to that task) / new line |
 | Ctrl+N (macOS ⌘N) | New conversation |
 | Esc or Ctrl+. (⌘.) | Stop |
+| `Ctrl+\` (⌘`\`) | Open or close the document pane |
 
 When a task finishes while the window is not in front, an OS notification appears.
 

@@ -6,7 +6,7 @@
 import base64, json, os, pathlib, subprocess, sys, tempfile, time, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-APP = ROOT / "target" / "debug" / "Airis"
+APP = pathlib.Path(os.environ.get("AIRIS_APP") or ROOT / "target" / "debug" / "Airis")  # AIRIS_APP: a binary built elsewhere
 SHOTS = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp())
 DRIVER = "http://127.0.0.1:4555"
 home = tempfile.mkdtemp()
@@ -91,7 +91,7 @@ try:
        "document.getElementById('settings-form').requestSubmit()", server)
     wait("document.getElementById('conn').textContent.includes('연결됨')", "저장 후 연결")
     # Update banner: downloads and verifies the new version 9.9.9 and shows the "restart" button. On Linux the files are not actually replaced, so a notice appears.
-    wait("document.getElementById('update-current').textContent === '0.1.10'", "설정용 현재 버전 0.1.10")
+    wait("document.getElementById('update-current').textContent === '0.1.11'", "설정용 현재 버전 0.1.11")
     wait("!document.getElementById('update-band').hidden && document.getElementById('update-apply').textContent === '새 버전 9.9.9로 다시 시작'", "업데이트 띠: 새 버전 다시 시작 단추")
     js("document.getElementById('update-apply').click()")
     wait("document.getElementById('update-band-text').textContent.includes('이 운영체제에서는 자동으로 바꾸지 않습니다')", "다시 시작 실패는 띠에 안내")
@@ -332,27 +332,44 @@ try:
     wait("document.getElementById('title').textContent === '분기 원본 (분기) (분기)' && document.querySelectorAll('.user').length === 2", "대화 메뉴의 분기")
     print("ok   곁질문과 분기 확인 끝")
 
-    # Docs: download, folders, reading, wikilinks, images, graph (fake_relay's vault copy)
-    def click_row(text):
-        js(f"[...document.querySelectorAll('#docs-list .docs-row')].find(b=>b.textContent.includes({json.dumps(text)})).click()")
-    js("document.getElementById('docs-open').click()")
-    wait("document.getElementById('docs-status').textContent.includes('방금 받음') && document.querySelector('#docs-list .docs-cards')", "문서: 받고 첫 화면")
-    wait("document.querySelector('#docs-list .docs-cards').textContent.includes('진행 중') && [...document.querySelectorAll('#docs-list .docs-row-name')].some(x=>x.textContent==='10 System')", "문서: 바로가기와 폴더")
+    # Documents: sidebar tree, tabs in the right pane, wikilinks, graph, alternation with the side conversation,
+    # usage screen, narrow window (fake_relay's vault copy)
+    def tree(text):
+        # Folder contents are read asynchronously, so wait until the row is drawn before pressing it
+        found = f"[...document.querySelectorAll('#docs-tree .docs-node')].find(b=>b.querySelector('.docs-node-name').textContent==={json.dumps(text)})"
+        end = time.time() + 20
+        while time.time() < end and not js(f"return !!({found})"):
+            time.sleep(.2)
+        js(f"{found}.click()")
+    pane_shown = "!document.getElementById('docs-pane').hidden"
+    title = "(document.querySelector('#docs-note .docs-title') || {}).textContent"
+    js("document.getElementById('docs-toggle').click()")
+    wait(pane_shown + " && document.getElementById('docs-status').textContent.includes('방금 받음')", "문서 칸 열기: 받고 나서 상태 표시")
+    wait("[...document.querySelectorAll('#docs-tree .docs-node-name')].map(x=>x.textContent).join().includes('진행 중')"
+         " && [...document.querySelectorAll('#docs-tree .docs-node-name')].some(x=>x.textContent==='10 System')", "트리: 바로가기와 폴더")
     shot("docs-home")
-    click_row("00 Home")
-    click_row("Airis")
-    wait("document.querySelector('#docs-note .docs-title').textContent === 'Airis'", "문서: 노트 열기")
+    tree("00 Home")
+    tree("Airis")
+    wait(f"{title} === 'Airis' && document.querySelectorAll('#docs-tabs .side-tab').length === 1", "트리에서 노트 열기: 탭 하나")
     wait("document.querySelector('#docs-note .docs-table table') && document.querySelector('#docs-note pre')", "문서: 표와 코드 블록")
     wait("!document.getElementById('docs-note').textContent.includes('node_size') && !document.getElementById('docs-note').textContent.includes('parent:')", "문서: 머리말 숨김")
     wait("document.querySelector('#docs-note .docs-image img') && document.querySelector('#docs-note .docs-image img').src.startsWith('blob:')", "문서: 그림")
+    wait("document.querySelector('#docs-tree .docs-node.on .docs-node-name').textContent === 'Airis'", "트리: 열린 노트 표시")
     js("[...document.querySelectorAll('#docs-note a.wiki')].find(a=>a.textContent==='없는 문서').click()")
-    wait("document.getElementById('docs-status').textContent.includes('찾을 수 없습니다')", "문서: 없는 위키링크는 알림")
+    wait("document.getElementById('docs-msg').textContent.includes('찾을 수 없습니다')", "문서: 없는 위키링크는 알림")
     js("[...document.querySelectorAll('#docs-note a.wiki')].find(a=>a.textContent==='보류 문서').click()")
-    wait("document.querySelector('#docs-note .docs-title').textContent === '보류' && document.querySelectorAll('#docs-note img').length === 0", "문서: 위키링크로 이동")
-    wait("document.querySelector('#docs-note').textContent.includes('<img src=x onerror=alert(1)>')", "문서: HTML은 글자로")
+    wait(f"{title} === '보류' && document.querySelectorAll('#docs-tabs .side-tab').length === 1", "문서: 위키링크는 현재 탭에서 이동")
+    wait("document.querySelector('#docs-note').textContent.includes('<img src=x onerror=alert(1)>') && document.querySelectorAll('#docs-note img').length === 0", "문서: HTML은 글자로")
     js("document.getElementById('docs-back').click()")
-    wait("document.querySelector('#docs-note .docs-title').textContent === 'Airis'", "문서: 뒤로 가기")
-    shot("docs-note")
+    wait(f"{title} === 'Airis'", "문서: 뒤로 가기")
+    # Second tab from another folder; a note that is already open selects its tab
+    tree("10 System")
+    tree("진입점")
+    wait(f"{title} === '진입점' && document.querySelectorAll('#docs-tabs .side-tab').length === 2", "두 번째 탭")
+    wait("JSON.parse(localStorage.getItem('airis.docs')).folders.includes('10 System')", "트리: 펼침 상태를 저장")
+    tree("Airis")
+    wait(f"{title} === 'Airis' && document.querySelectorAll('#docs-tabs .side-tab').length === 2", "이미 열린 문서는 그 탭을 고름")
+    shot("docs-tabs")
     js("document.getElementById('docs-graph-btn').click()")
     wait("!document.getElementById('docs-graph-wrap').hidden && document.getElementById('docs-canvas').width > 0", "문서: 그래프 그리기")
     shot("docs-graph")
@@ -366,19 +383,63 @@ try:
     shot("docs-graph-wide")
     wd("POST", f"/session/{sid}/window/rect", {"width": 1100, "height": 760})
     wait(fits, "문서: 창을 줄이면 그래프도 작아짐")
-    js("document.getElementById('docs-open').click()")
-    wait("document.getElementById('docs').hidden && !document.getElementById('scroll').hidden", "문서를 닫으면 대화 화면")
+    js("document.getElementById('docs-graph-btn').click()")
+    wait(f"{title} === 'Airis' && document.getElementById('docs-graph-wrap').hidden", "그래프에서 문서로 돌아옴")
+    # Closing a tab selects the next one; + brings the tree forward
+    js("[...document.querySelectorAll('#docs-tabs .side-tab')].find(t=>t.textContent.includes('진입점')).querySelector('.side-tab-x').click()")
+    wait("document.querySelectorAll('#docs-tabs .side-tab').length === 1 && document.querySelector('#docs-tabs .side-tab.on').textContent.includes('Airis')", "탭 닫기: 남은 탭을 고름")
+    js("document.getElementById('docs-new').click()")
+    wait("document.activeElement && document.activeElement.id === 'docs-tree'", "＋: 트리로 포커스")
+    # Folding the section hides the tree; the pane's close keeps the tabs
+    js("document.getElementById('docs-fold').click()")
+    wait("document.getElementById('docs-section').classList.contains('collapsed')", "구역 접기")
+    js("document.getElementById('docs-fold').click()")
+    wait("!document.getElementById('docs-section').classList.contains('collapsed')", "구역 펴기")
+    js("document.getElementById('docs-pane-close').click()")
+    wait("document.getElementById('docs-pane').hidden && !document.getElementById('scroll').hidden", "닫기: 대화 화면은 그대로")
+    js("document.getElementById('docs-toggle').click()")
+    wait(pane_shown + " && document.querySelectorAll('#docs-tabs .side-tab').length === 1", "다시 열면 탭이 남아 있음")
+    # The side conversation and the document pane share the right-hand place
+    js("document.getElementById('side-new').click()")
+    wait("!document.getElementById('side').hidden && document.getElementById('docs-pane').hidden", "곁대화를 열면 문서 칸이 가려짐")
+    key("Backslash", ctrlKey=True)
+    wait(pane_shown + " && document.getElementById('side').hidden", "Ctrl+\\ 로 문서 칸을 열면 곁대화가 가려짐")
+    shot("docs-ctrl")
+    key("Backslash", ctrlKey=True)
+    wait("document.getElementById('docs-pane').hidden && !document.getElementById('side').hidden", "Ctrl+\\ 다시: 곁대화가 나옴")
+    js("document.getElementById('side-close').click()")
+    wait("document.getElementById('side').hidden", "곁대화 칸 닫기")
+    js("document.getElementById('docs-toggle').click()")
+    wait(pane_shown, "문서 칸 다시 열기")
+    # Usage screen hides the document pane
+    js("document.getElementById('open-usage').click()")
+    wait("document.getElementById('docs-pane').hidden && !document.getElementById('usage').hidden", "사용량 화면에서는 문서 칸을 숨김")
+    js("document.getElementById('open-usage').click()")
+    wait(pane_shown + " && document.querySelectorAll('#docs-tabs .side-tab').length === 1", "사용량에서 돌아오면 문서 칸이 다시 보임")
+    # Narrow window: the pane overlays the conversation and can be closed
+    wd("POST", f"/session/{sid}/window/rect", {"width": 800, "height": 760})
+    wait("getComputedStyle(document.getElementById('docs-pane')).position === 'fixed' && document.getElementById('docs-pane').getBoundingClientRect().right <= innerWidth", "좁은 창: 문서 칸이 채팅 위에 덮임")
+    shot("docs-narrow")
+    js("document.getElementById('docs-pane-close').click()")
+    wait("document.getElementById('docs-pane').hidden", "좁은 창: 문서 칸을 닫을 수 있음")
+    wd("POST", f"/session/{sid}/window/rect", {"width": 1100, "height": 760})
+    wait("getComputedStyle(document.getElementById('docs-pane')).position === 'relative'", "넓은 창으로 돌아오면 나란히")
+    js("document.getElementById('docs-toggle').click()")
+    wait(pane_shown, "문서 칸 다시 열기")
 
     relay.kill(); relay.wait()
     wait("document.getElementById('conn').textContent.includes('다시 연결')", "서버가 죽으면 표시")
-    js("document.getElementById('docs-open').click()")
+    js("document.getElementById('docs-refresh').click()")
     wait("document.getElementById('docs-status').textContent.includes('연결 안 됨, 저장된 문서를 보는 중')"
-         " && [...document.querySelectorAll('#docs-list .docs-row-name')].some(x=>x.textContent==='Airis')", "문서: 연결이 끊기면 저장본을 보임")
-    js("document.getElementById('docs-open').click()")
+         " && [...document.querySelectorAll('#docs-tree .docs-node-name')].some(x=>x.textContent==='10 System')"
+         " && document.querySelectorAll('#docs-tabs .side-tab').length === 1", "문서: 연결이 끊기면 저장본을 보임")
+    shot("docs-offline")
     relay = subprocess.Popen([sys.executable, str(ROOT / "tools/fake_relay.py"), "--port", server.rsplit(":", 1)[1]],
                              stdout=subprocess.PIPE, text=True)
     relay.stdout.readline()
     wait("document.getElementById('conn').textContent.includes('연결됨') && !document.querySelector('#sessions .session')", "다시 연결하고 목록을 새로 읽음", 45)
+    js("document.getElementById('docs-refresh').click()")
+    wait("document.getElementById('docs-status').textContent.includes('방금 받음')", "다시 연결하면 새로 받음")
     csp = js("try { eval('1'); return 'eval-allowed' } catch (e) { return 'blocked' }")
     print("CSP eval:", csp)
     print("screenshots:", SHOTS)

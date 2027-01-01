@@ -10,7 +10,16 @@
 <aside id="sidebar">
   <button id="new-chat" type="button">＋ 새 대화 <kbd id="new-kbd">Ctrl N</kbd></button>
   <nav id="sessions" aria-label="대화 목록"></nav>
-  <button id="docs-open" class="docs-open" type="button">문서</button>
+  <section id="docs-section" class="docs-section" aria-label="문서">
+    <div class="docs-section-head">
+      <button id="docs-fold" class="docs-fold" type="button" aria-expanded="true"><span id="docs-fold-caret" class="docs-fold-caret">⌄</span><span>문서</span></button>
+      <span id="docs-status" class="docs-status" role="status"></span>
+      <button id="docs-refresh" class="docs-refresh" type="button" aria-label="문서 새로고침" title="새로고침">⟳</button>
+    </div>
+    <div class="docs-section-body">
+      <div id="docs-tree" class="docs-tree" role="tree" aria-label="문서 트리" tabindex="-1"></div>
+    </div>
+  </section>
   <div id="side-foot">
     <span id="conn">연결 안 됨</span>
     <span>
@@ -23,6 +32,7 @@
   <header>
     <h1 id="title">새 대화</h1>
     <div class="head-tools">
+      <button id="docs-toggle" class="docs-toggle" type="button" aria-pressed="false" title="문서 칸 열기/닫기">문서 <kbd id="docs-toggle-kbd">Ctrl+\</kbd></button>
       <button id="chat-more" class="more" type="button" aria-label="대화 메뉴" aria-haspopup="menu" hidden>⋯</button>
     </div>
   </header>
@@ -41,26 +51,6 @@
       <button id="usage-refresh" type="button">새로고침</button>
     </div>
     <div id="usage-body"></div>
-  </section>
-  <section id="docs" aria-label="문서" hidden>
-    <div id="docs-bar">
-      <button id="docs-back" type="button" hidden>‹ 뒤로</button>
-      <span id="docs-status" role="status"></span>
-      <span class="spacer"></span>
-      <button id="docs-graph-btn" type="button">그래프</button>
-      <button id="docs-refresh" type="button">새로고침</button>
-    </div>
-    <div id="docs-body">
-      <div id="docs-side">
-        <div id="docs-crumb"></div>
-        <div id="docs-list"></div>
-      </div>
-      <div id="docs-main">
-        <article id="docs-note" hidden></article>
-        <div id="docs-graph-wrap" hidden><canvas id="docs-canvas"></canvas></div>
-        <div id="docs-placeholder" class="docs-empty">문서를 고르세요.</div>
-      </div>
-    </div>
   </section>
   <div id="bottom">
     <div id="error" role="alert" hidden></div>
@@ -126,6 +116,27 @@
   <form id="side-form" class="side-form">
     <textarea id="side-input" rows="1" placeholder="간단히 물어보기" spellcheck="false" aria-label="곁대화 질문"></textarea>
   </form>
+</aside>
+
+<aside id="docs-pane" class="side docs-pane" aria-label="문서" hidden>
+  <div id="docs-split" class="side-split" role="separator" aria-orientation="vertical" aria-label="문서 칸 너비 조절"></div>
+  <div class="side-head">
+    <div id="docs-tabs" class="side-tabs" role="tablist" aria-label="문서 탭"></div>
+    <button id="docs-new" type="button" aria-label="트리에서 문서 고르기" title="트리에서 고르기">＋</button>
+    <button id="docs-pane-close" class="docs-close" type="button" aria-label="문서 칸 닫기">닫기</button>
+  </div>
+  <div class="docs-bar">
+    <button id="docs-back" type="button" hidden>‹ 뒤로</button>
+    <span id="docs-crumb" class="docs-crumb"></span>
+    <span class="spacer"></span>
+    <span id="docs-msg" class="docs-msg" role="status"></span>
+    <button id="docs-graph-btn" type="button">그래프</button>
+  </div>
+  <div id="docs-main" class="docs-main">
+    <article id="docs-note" hidden></article>
+    <div id="docs-graph-wrap" hidden><canvas id="docs-canvas"></canvas></div>
+    <div id="docs-placeholder" class="docs-empty">문서를 고르세요.</div>
+  </div>
 </aside>
 
 <div id="menu" class="menu" role="menu" hidden></div>

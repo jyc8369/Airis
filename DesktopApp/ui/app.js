@@ -25,7 +25,7 @@
   let tab = "claude"; // engine being viewed in the model picker (only pressing it does not apply it)
   let sending = false;
   let usageOpen = false; // whether the usage screen is open
-  let docsOpen = false; // whether the docs screen is open (docs.js notifies)
+  let rightTop = "docs"; // which right-hand panel (document pane or side conversation) was opened last; it is shown when both are open
   let usageTicket = 0; // late usage responses are discarded
   let usageProviders = null; // usage line above the conversation screen
   let blocked = null; // value the server sent when the API contract version does not match
@@ -360,7 +360,7 @@
     const ctx = c && c.context;
     const pct = ctx ? Airis.contextPercent(ctx) : null;
     const meter = $("ctx-meter");
-    meter.hidden = usageOpen || docsOpen;
+    meter.hidden = usageOpen;
     meter.className = "ctx-meter " + Airis.contextLevel(pct);
     meter.firstElementChild.style.width = (pct || 0).toFixed(1) + "%";
     const tip = pct != null
@@ -433,7 +433,7 @@
     const c = current();
     const engine = c ? c.engine : draft.engine;
     const running = !!c && store.isRunning(c.id);
-    if (!usageOpen && !docsOpen) $("title").textContent = c ? c.title || "새 대화" : "새 대화";
+    if (!usageOpen) $("title").textContent = c ? c.title || "새 대화" : "새 대화";
     $("send").textContent = running ? "■" : "↑";
     $("send").classList.toggle("stop", running);
     $("send").setAttribute("aria-label", running ? "중지" : "보내기");
@@ -448,7 +448,8 @@
     $("effort-name").textContent = effortId || "기본";
     $("engine-chip").title = `${ENGINES[engine]} · ${model} · 추론 ${effortId || "기본"}`;
     renderMeter();
-    $("chat-more").hidden = !c || usageOpen || docsOpen;
+    $("chat-more").hidden = !c || usageOpen;
+    $("docs-toggle").hidden = usageOpen;
     renderAgentsLine();
     renderUsageLine();
   }
@@ -456,7 +457,7 @@
   // ---- Sub-agent line and panel ----
   function renderAgentsLine() {
     const c = current();
-    const agents = c && !usageOpen && !docsOpen ? c.agents || [] : [];
+    const agents = c && !usageOpen ? c.agents || [] : [];
     const line = $("agents-line");
     line.hidden = !agents.length;
     if (!agents.length) return;
@@ -509,7 +510,7 @@
 
   function renderUsageLine() {
     const line = $("usage-line");
-    const show = !usageOpen && !docsOpen && !!usageProviders;
+    const show = !usageOpen && !!usageProviders;
     line.hidden = !show;
     if (!show) return;
     line.replaceChildren();
@@ -673,10 +674,12 @@
     return store.open ? store.open.id : null;
   }
 
+  // Lays out the right-hand place: the document pane and the side conversation share it (see Airis.rightSlot).
   function renderSide() {
-    const show = sideOpen && !usageOpen && !docsOpen;
-    $("side").hidden = !show;
-    if (!show) return;
+    const slot = Airis.rightSlot({ usage: usageOpen, docs: AirisDocs.isOpen(), side: sideOpen, top: rightTop });
+    AirisDocs.setVisible(slot.docs);
+    $("side").hidden = !slot.side;
+    if (!slot.side) return;
     applySideWidth(sideWidth());
     const id = sideConv();
     const tabs = $("side-tabs");
@@ -724,6 +727,7 @@
 
   function openSide() {
     sideOpen = true;
+    rightTop = "side";
     renderSide();
   }
 
@@ -1219,6 +1223,9 @@
     } else if (mod && e.code === "Period") {
       e.preventDefault();
       if (!dialogOpen()) stop();
+    } else if (mod && e.code === "Backslash") {
+      e.preventDefault();
+      if (!usageOpen && !dialogOpen()) AirisDocs.toggle();
     } else if (e.key === "Escape" && !dialogOpen()) {
       if (!$("engine-menu").hidden) closePicker(true);
       else if (!$("context-pop").hidden) closeContext(true);
@@ -1425,7 +1432,6 @@
   }
 
   function openUsage() {
-    if (window.AirisDocs && AirisDocs.isOpen()) AirisDocs.close();
     showError("");
     usageOpen = true;
     renderSide();
@@ -1452,23 +1458,11 @@
 
   $("open-usage").addEventListener("click", () => (usageOpen ? leaveUsage() : openUsage()));
 
-  // When the docs screen appears, it covers the conversation screen; it is restored when closed (docs.js notifies).
-  document.addEventListener("docs-open", () => {
-    docsOpen = true;
+  // The document pane and the side conversation share the right-hand place. docs.js notifies when the user opens or closes the pane.
+  document.addEventListener("docs-change", ({ detail }) => {
+    if (detail.open) rightTop = "docs";
     renderSide();
-    $("scroll").hidden = true;
-    $("bottom").hidden = true;
-    $("usage").hidden = true;
     renderControls();
-    renderUsageLine();
-  });
-  document.addEventListener("docs-close", () => {
-    docsOpen = false;
-    renderSide();
-    $("scroll").hidden = false;
-    $("bottom").hidden = false;
-    renderControls();
-    renderUsageLine();
   });
   $("usage-refresh").addEventListener("click", () => loadUsage(true));
   // Reloads only when the app comes back to the front. It does not ask periodically.
@@ -1563,6 +1557,7 @@
   async function start() {
     await listen("relay", onRelay);
     render();
+    renderSide();
     const s = await invoke("get_settings");
     hasServer = !!s.server;
     invoke("update_status").then(renderUpdate, () => {});
