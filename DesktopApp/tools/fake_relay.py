@@ -12,19 +12,19 @@ convs, streams = {}, []
 files = {}  # attachment number -> {"name", "data"}
 counter = {"n": 0, "id": 100, "events": 0}
 
-REPLY = """## 답
+REPLY = """## Answer
 
-**굵게** 와 `code` <img src=x onerror=alert(1)>
+**Bold** and `code` <img src=x onerror=alert(1)>
 
 ```sh
 echo "<hi>"
 ```
 
-| 항목 | 값 |
+| Item | Value |
 |---|--:|
-| 하나 | 1 |
+| One | 1 |
 
-[링크](https://example.com)
+[Link](https://example.com)
 """
 
 # Test file for desktop update. The sha256 and size in /v1/updates must match this, or the app will not use it.
@@ -43,11 +43,11 @@ def usage_body(refresh):
     now = now_ms()
     return {"time": now, "providers": [
         {"engine": "claude", "ok": True, "error": None, "plan": None, "fetched": now,
-         "limits": [{"name": "5시간", "used_percent": 96.0 if refresh else 94.0, "resets_at": now + 12120000},
-                    {"name": "주간", "used_percent": 23.0, "resets_at": now + 5 * 86400000}]},
-        {"engine": "codex", "ok": False, "error": "로그인이 필요합니다.", "plan": None, "fetched": now, "limits": []},
+         "limits": [{"name": "5-hour", "used_percent": 96.0 if refresh else 94.0, "resets_at": now + 12120000},
+                    {"name": "Weekly", "used_percent": 23.0, "resets_at": now + 5 * 86400000}]},
+        {"engine": "codex", "ok": False, "error": "Login required.", "plan": None, "fetched": now, "limits": []},
         {"engine": "grok", "ok": True, "error": None, "plan": "Premium", "fetched": now,
-         "limits": [{"name": "주간", "used_percent": 61.3, "resets_at": now + 2 * 86400000}]},
+         "limits": [{"name": "Weekly", "used_percent": 61.3, "resets_at": now + 2 * 86400000}]},
     ]}
 
 
@@ -56,7 +56,7 @@ def now_ms():
 
 
 MODELS = {
-    "claude": [{"id": "opus", "label": "Opus", "description": "가장 강한 모델", "efforts": ["low", "high", "max"]},
+    "claude": [{"id": "opus", "label": "Opus", "description": "The strongest model", "efforts": ["low", "high", "max"]},
                {"id": "haiku", "label": "Haiku", "efforts": []}],
     "codex": [{"id": "gpt", "label": "GPT", "efforts": ["medium"]}],
     "grok": [{"id": "grok-x", "label": "Grok X", "efforts": ["low", "high"]}],
@@ -71,22 +71,22 @@ btw_active = {"n": 0}  # number of side questions running. Over 2 returns 429 fu
 
 
 def branch(cid, action, body):
-    """POST /v1/conversations/{id}/fork 와 /btw. (상태, 답) 을 돌려준다."""
+    """POST /v1/conversations/{id}/fork and /btw. Returns (status, answer)."""
     with lock:
         c = convs.get(cid)
         if not c:
-            return 404, {"error": "not_found", "message": "대화가 없습니다."}
+            return 404, {"error": "not_found", "message": "No such conversation."}
         if action == "fork":
             entries = list(c["entries"])
             if c["info"]["state"] == "running":
                 # Splits off the replies that have finished, leaving out the one still running.
                 last = max((i for i, e in enumerate(entries) if e["role"] == "assistant"), default=None)
                 if last is None:
-                    return 409, {"error": "busy", "message": "끝난 답이 없어 나눌 수 없습니다."}
+                    return 409, {"error": "busy", "message": "Nothing to fork until an answer has finished."}
                 entries = entries[: last + 1]
             counter["id"] += 1
             nid = counter["id"]
-            title = str(body.get("title") or "").strip() or ((c["info"]["title"] + " (분기)") if c["info"]["title"] else "")
+            title = str(body.get("title") or "").strip() or ((c["info"]["title"] + " (fork)") if c["info"]["title"] else "")
             info = copy.deepcopy(c["info"])
             info.update(id=nid, title=title, state="idle", updated=now(), archived=False, agents=[])
             convs[nid] = {"info": info, "entries": copy.deepcopy(entries), "partial": "", "status": None,
@@ -95,19 +95,19 @@ def branch(cid, action, body):
             return 201, info
         text = str(body.get("text") or "").strip()
         if not text:
-            return 400, {"error": "invalid", "message": "질문이 비어 있습니다."}
+            return 400, {"error": "invalid", "message": "The question is empty."}
         history = body.get("history", [])
         if not isinstance(history, list) or not all(
                 isinstance(h, dict) and isinstance(h.get("question"), str) and isinstance(h.get("answer"), str) for h in history):
-            return 400, {"error": "invalid", "message": "앞선 문답의 모양이 올바르지 않습니다."}
+            return 400, {"error": "invalid", "message": "The earlier Q&A has the wrong shape."}
         if btw_active["n"] >= 2:
-            return 429, {"error": "full", "message": "곁질문이 너무 많습니다. 잠시 뒤에 다시 해 주세요."}
+            return 429, {"error": "full", "message": "Too many side questions. Try again in a moment."}
         btw_active["n"] += 1
         seen = len(c["entries"])
     try:
         time.sleep(0.5)  # a short pause so the screen can be seen while waiting for the reply
-        answer = (f"**곁답**: `{text[:30]}` 에 대한 답입니다. 앞선 {len(history)}개 문답을 이어 답했습니다.\n\n"
-                  f"- 지금까지 메시지 {seen}개를 보고 답했습니다.\n- 이 답은 기록에 남지 않습니다.")
+        answer = (f"**Side answer**: about `{text[:30]}`. Answered using {len(history)} earlier Q&A.\n\n"
+                  f"- Answered after seeing {seen} messages so far.\n- This answer is not saved to the conversation.")
         return 200, {"answer": answer}
     finally:
         with lock:
@@ -136,19 +136,19 @@ def turn(cid):
     notify(cid, "turn_started")
     info["state"] = "running"
     notify(cid, "changed", info=dict(info))
-    c["status"] = "생각 중"
-    notify(cid, "status", text="생각 중")
+    c["status"] = "Thinking"
+    notify(cid, "status", text="Thinking")
     last = c["entries"][-1]["text"] if c["entries"] else ""
     agents = "에이전트" in last and info["engine"] == "claude"
     if agents:
         info["agents"] = [
-            {"id": "a1", "title": "자료 조사", "state": "running", "started": now(), "ended": None, "status": "문서 3개 읽는 중"},
-            {"id": "a2", "title": "테스트 작성", "state": "running", "started": now(), "ended": None, "status": "관련 문서 찾는 중"},
+            {"id": "a1", "title": "Research", "state": "running", "started": now(), "ended": None, "status": "Reading 3 docs"},
+            {"id": "a2", "title": "Write tests", "state": "running", "started": now(), "ended": None, "status": "Finding related docs"},
         ]
         notify(cid, "changed", info=dict(info))
         c["stop"].wait(3)  # so the subagent keeps working for 3 seconds
     slow = any("느리게" in e["text"] for e in c["entries"][-1:])
-    pieces = ["계속 "] * 600 if slow else [REPLY[i:i + 7] for i in range(0, len(REPLY), 7)]
+    pieces = ["more "] * 600 if slow else [REPLY[i:i + 7] for i in range(0, len(REPLY), 7)]
     for piece in pieces:
         if c["stop"].wait(0.1 if slow else 0.01):
             break
@@ -196,9 +196,9 @@ class Handler(BaseHTTPRequestHandler):
         body = json.loads(raw or b"{}") if is_json else {}
         if path == ["v1", "attachments"] and self.command == "POST":
             if self.headers.get("Content-Type") != "application/octet-stream":
-                return self.reply(415, {"error": "unsupported_media", "message": "형식"})
+                return self.reply(415, {"error": "unsupported_media", "message": "Unsupported file type."})
             if len(raw) > 20 * 1024 * 1024:
-                return self.reply(413, {"error": "too_large", "message": "20MB를 넘는 파일입니다."})
+                return self.reply(413, {"error": "too_large", "message": "The file is larger than 20 MB."})
             name = unquote(self.path.split("name=", 1)[1]) if "name=" in self.path else "data"
             fid = secrets.token_hex(16)
             with lock:
@@ -208,7 +208,7 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 f = files.get(path[2])
             if not f:
-                return self.reply(404, {"error": "not_found", "message": "파일이 없습니다."})
+                return self.reply(404, {"error": "not_found", "message": "File not found."})
             from urllib.parse import quote
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
@@ -218,7 +218,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(f["data"])
             return
         if args.refuse:
-            return self.reply(401, {"error": "unauthorized", "message": "거부"})
+            return self.reply(401, {"error": "unauthorized", "message": "Refused"})
         if path == ["v1", "health"]:
             body = {"ok": True, "version": "0.1.0"}
             if not args.no_api:
@@ -228,12 +228,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.events()
         if path[:2] == ["v1", "updates"] and self.command == "GET":
             if args.no_updates:
-                return self.reply(404, {"error": "not_found", "message": "없습니다."})
+                return self.reply(404, {"error": "not_found", "message": "Not found."})
             if len(path) == 2:
                 return self.reply(200, update_manifest())
             data = UPDATE_FILES.get(path[2])
             if data is None:
-                return self.reply(404, {"error": "not_found", "message": "없습니다."})
+                return self.reply(404, {"error": "not_found", "message": "Not found."})
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Length", str(len(data)))
@@ -248,7 +248,7 @@ class Handler(BaseHTTPRequestHandler):
             rel = unquote(self.path.split("path=", 1)[1]) if "path=" in self.path else ""
             target = vault_index()[1].get(rel)
             if target is None:
-                return self.reply(404, {"error": "not_found", "message": "없습니다."})
+                return self.reply(404, {"error": "not_found", "message": "Not found."})
             data = target.read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", DOC_TYPES.get(target.suffix.lower(), "application/octet-stream"))
@@ -259,11 +259,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == ["v1", "usage"]:
             if args.no_usage:
-                return self.reply(404, {"error": "not_found", "message": "없습니다."})
+                return self.reply(404, {"error": "not_found", "message": "Not found."})
             return self.reply(200, usage_body("refresh=1" in self.path))
         if path == ["v1", "models"]:
             if args.no_models:
-                return self.reply(404, {"error": "not_found", "message": "없습니다."})
+                return self.reply(404, {"error": "not_found", "message": "Not found."})
             return self.reply(200, MODELS)
         if path == ["v1", "conversations"]:
             with lock:
@@ -280,14 +280,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, info)
         if len(path) == 4 and path[:2] == ["v1", "conversations"] and path[3] in ("fork", "btw") and self.command == "POST":
             if args.no_branch:
-                return self.reply(404, {"error": "not_found", "message": "없습니다."})
+                return self.reply(404, {"error": "not_found", "message": "Not found."})
             status, value = branch(int(path[2]), path[3], body)
             return self.reply(status, value)
         cid = int(path[2])
         with lock:
             c = convs.get(cid)
             if not c:
-                return self.reply(404, {"error": "not_found", "message": "대화가 없습니다."})
+                return self.reply(404, {"error": "not_found", "message": "No such conversation."})
             action = path[3] if len(path) > 3 else None
             if self.command == "DELETE":
                 c["stop"].set()
@@ -299,7 +299,7 @@ class Handler(BaseHTTPRequestHandler):
             elif self.command == "PATCH":
                 if "title" in body:
                     if not str(body["title"]).strip():
-                        return self.reply(400, {"error": "invalid", "message": "이름이 비어 있습니다."})
+                        return self.reply(400, {"error": "invalid", "message": "The name is empty."})
                     c["info"]["title"] = str(body["title"]).strip()
                 if "archived" in body:
                     c["info"]["archived"] = bool(body["archived"])
@@ -307,11 +307,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, c["info"])
             elif action == "compact":
                 if c["info"]["state"] in ("running", "queued"):
-                    return self.reply(409, {"error": "busy", "message": "작업 중에는 압축할 수 없습니다."})
+                    return self.reply(409, {"error": "busy", "message": "Can't compact while a task is running."})
                 if c["info"]["engine"] != "claude":
-                    return self.reply(400, {"error": "unsupported", "message": "이 엔진은 압축을 지원하지 않습니다."})
+                    return self.reply(400, {"error": "unsupported", "message": "This engine does not support compacting."})
                 c["compactions"] = c.get("compactions", 0) + 1
-                add(c, "assistant", "대화를 압축했습니다.")
+                add(c, "assistant", "Conversation compacted.")
                 ctx = c["info"].get("context") or {"used": 0, "window": 200000, "model": None, "updated": now()}
                 c["info"]["context"] = {**ctx, "compactions": c["compactions"], "used": 20000, "updated": now()}
                 notify(cid, "changed", info=dict(c["info"]))
@@ -320,14 +320,14 @@ class Handler(BaseHTTPRequestHandler):
                 running = c["info"]["state"] == "running"
                 attached = body.get("attachments") or []
                 if len(attached) > 10:
-                    return self.reply(400, {"error": "invalid", "message": "첨부는 10개까지입니다."})
+                    return self.reply(400, {"error": "invalid", "message": "Up to 10 attachments."})
                 if not body.get("text") and not attached:
-                    return self.reply(400, {"error": "invalid", "message": "글이나 첨부가 필요합니다."})
+                    return self.reply(400, {"error": "invalid", "message": "Text or an attachment is required."})
                 infos = []
                 for fid in attached:
                     f = files.get(fid)
                     if not f:
-                        return self.reply(400, {"error": "invalid", "message": "첨부 번호가 없습니다."})
+                        return self.reply(400, {"error": "invalid", "message": "No such attachment number."})
                     infos.append({"id": fid, "name": f["name"], "size": len(f["data"])})
                 text = body.get("text") or ""
                 if not c["info"]["title"]:

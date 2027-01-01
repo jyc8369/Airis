@@ -94,7 +94,7 @@ fn limit(row: &Value, now_ms: i64) -> Option<Limit> {
     Some(Limit {
         name,
         percent,
-        percent_text: format!("{}% 사용", percent.round() as i64),
+        percent_text: format!("{}% used", percent.round() as i64),
         level: level(percent),
         reset,
     })
@@ -104,21 +104,26 @@ fn limit(row: &Value, now_ms: i64) -> Option<Limit> {
 pub fn reset_text(now_ms: i64, at_ms: i64) -> String {
     let left = at_ms - now_ms;
     if left <= MINUTE_MS {
-        return "곧 초기화".into();
+        return "Resets soon".into();
     }
     if left < DAY_MS {
         let minutes = left / MINUTE_MS;
         let (hours, mins) = (minutes / 60, minutes % 60);
         return match (hours, mins) {
-            (0, m) => format!("{m}분 뒤 초기화"),
-            (h, 0) => format!("{h}시간 뒤 초기화"),
-            (h, m) => format!("{h}시간 {m}분 뒤 초기화"),
+            (0, m) => format!("Resets in {m}m"),
+            (h, 0) => format!("Resets in {h}h"),
+            (h, m) => format!("Resets in {h}h {m}m"),
         };
     }
     let (y, mo, d, h, mi) = civil(at_ms + ZONE_MS);
     let (now_y, ..) = civil(now_ms + ZONE_MS);
-    let year = if y == now_y { String::new() } else { format!("{y}년 ") };
-    format!("{year}{mo}월 {d}일 {h:02}:{mi:02} 초기화")
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let mon = MONTHS[(mo - 1) as usize];
+    if y == now_y {
+        format!("Resets {mon} {d} at {h:02}:{mi:02}")
+    } else {
+        format!("Resets {mon} {d}, {y} at {h:02}:{mi:02}")
+    }
 }
 
 /// Milliseconds → (year, month, day, hour, minute). Date math uses the inverse of days-from-civil.
@@ -145,13 +150,13 @@ pub fn view(result: Result<Value, Error>, now_ms: i64) -> View {
             Some(providers) => View { status: "ready", message: None, providers },
             None => View {
                 status: "error",
-                message: Some("사용량 응답을 읽을 수 없습니다.".into()),
+                message: Some("Can't read the usage reply.".into()),
                 providers: vec![],
             },
         },
         Err(Error::Missing) => View {
             status: "old",
-            message: Some("이 서버는 사용량 기능이 없습니다. 서버를 업데이트해 주세요.".into()),
+            message: Some("This server has no usage feature. Update the server.".into()),
             providers: vec![],
         },
         Err(Error::Offline) => View {

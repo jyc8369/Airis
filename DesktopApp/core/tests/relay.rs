@@ -73,7 +73,7 @@ async fn calls_and_errors() {
     api.delete(id).await.unwrap();
     assert_eq!(
         api.history(id).await.unwrap_err(),
-        Error::Refused("대화가 없습니다.".into())
+        Error::Refused("No such conversation.".into())
     );
     let refusing = fake(&["--refuse"]);
     let refused = Api::new(&refusing.1).unwrap();
@@ -122,14 +122,14 @@ async fn fork_and_btw_or_unsupported() {
     assert_eq!(api.history(new_id).await.unwrap()["entries"].as_array().unwrap().len(), 3);
     // A side question returns only the answer and is not kept in the history.
     let answer = api.btw(id, "이건 무슨 뜻?", &[]).await.unwrap();
-    assert!(answer.contains("곁답"));
+    assert!(answer.contains("Side answer"));
     let earlier = [airis_core::api::Turn { question: "첫".into(), answer: "답".into() }];
-    assert!(api.btw(id, "이어서", &earlier).await.unwrap().contains("앞선 1개"));
+    assert!(api.btw(id, "이어서", &earlier).await.unwrap().contains("using 1 earlier"));
     let before = api.history(id).await.unwrap()["entries"].as_array().unwrap().len();
     assert_eq!(api.history(id).await.unwrap()["entries"].as_array().unwrap().len(), before);
-    assert_eq!(api.btw(id, "  ", &[]).await.unwrap_err(), Error::Refused("질문이 비어 있습니다.".into()));
+    assert_eq!(api.btw(id, "  ", &[]).await.unwrap_err(), Error::Refused("The question is empty.".into()));
     // 404 is used uniformly to mean "no such feature" (a missing conversation is also 404).
-    let unsupported = Error::Refused("서버가 이 기능을 지원하지 않습니다.".into());
+    let unsupported = Error::Refused("The server does not support this feature.".into());
     assert_eq!(api.fork(9999, None).await.unwrap_err(), unsupported);
     let old = fake(&["--no-branch"]);
     let old = Api::new(&old.1).unwrap();

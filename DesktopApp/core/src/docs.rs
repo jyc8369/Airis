@@ -130,7 +130,7 @@ impl Store {
 
     fn resolve(&self, rel: &str) -> io::Result<PathBuf> {
         if !is_safe(rel) {
-            return Err(io::Error::new(ErrorKind::InvalidInput, "문서 경로가 올바르지 않습니다."));
+            return Err(io::Error::new(ErrorKind::InvalidInput, "The doc path is not valid."));
         }
         Ok(rel.split('/').fold(self.root.clone(), |p, part| p.join(part)))
     }
@@ -295,7 +295,7 @@ pub struct Shortcuts {
     pub hold: Option<Entry>,
 }
 
-/// Home screen shortcuts: notes in the "진행 중" (in progress) folder, notes in the "계획" (plan) or "40 Roadmap" folder, and `00 Home/보류.md`.
+/// Home screen shortcuts: notes in the "진행 중" (in progress) folder, notes in the "계획" (plan) or "40 Roadmap" folder, and `00 Home/보류.md` (on hold).
 pub fn shortcuts(entries: &[Entry]) -> Shortcuts {
     let mut notes: Vec<Entry> = entries.iter().filter(|e| is_note(&e.path)).cloned().collect();
     notes.sort_by(|a, b| a.path.cmp(&b.path));

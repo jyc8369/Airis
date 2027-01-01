@@ -6,11 +6,11 @@
   const $ = (id) => document.getElementById(id);
   const ENGINES = { claude: "Claude", codex: "Codex", grok: "Grok" };
   const STATES = {
-    connected: "● 연결됨",
-    offline: "○ 다시 연결 중…",
-    unauthorized: "○ 서버가 거부함",
-    mismatch: "○ API 버전 불일치",
-    none: "○ 설정 필요",
+    connected: "● Connected",
+    offline: "○ Reconnecting…",
+    unauthorized: "○ Server refused",
+    mismatch: "○ API version mismatch",
+    none: "○ Setup needed",
   };
   const MIME = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
   const NS = "http://www.w3.org/2000/svg";
@@ -89,9 +89,9 @@
     const source = node.c.join("");
     const pre = el("pre");
     const bar = el("div", "bar");
-    const copy = el("button", "", "복사");
+    const copy = el("button", "", "Copy");
     copy.type = "button";
-    copy.addEventListener("click", () => navigator.clipboard.writeText(source).then(() => (copy.textContent = "복사됨")));
+    copy.addEventListener("click", () => navigator.clipboard.writeText(source).then(() => (copy.textContent = "Copied")));
     bar.append(el("span", "", node.a || ""), copy);
     pre.append(bar, el("code", "", source));
     return pre;
@@ -164,23 +164,23 @@
 
   function conversationItems(c) {
     return [
-      { label: "이름 바꾸기", run: () => askRename(c.id) },
-      { label: "분기", run: () => fork(c.id, "") },
-      { label: c.archived ? "아카이브 해제" : "아카이브", run: () => setArchived(c.id, !c.archived) },
+      { label: "Rename", run: () => askRename(c.id) },
+      { label: "Fork", run: () => fork(c.id, "") },
+      { label: c.archived ? "Unarchive" : "Archive", run: () => setArchived(c.id, !c.archived) },
       { separator: true },
-      { label: "삭제", danger: true, run: () => askDelete(c.id) },
+      { label: "Delete", danger: true, run: () => askDelete(c.id) },
     ];
   }
 
   function chatItems(c) {
-    const items = [{ label: "이름 바꾸기", run: () => askRename(c.id) }, { label: "분기", run: () => fork(c.id, "") }];
+    const items = [{ label: "Rename", run: () => askRename(c.id) }, { label: "Fork", run: () => fork(c.id, "") }];
     if (c.engine === "claude") {
-      items.push({ label: "컨텍스트 압축", disabled: store.isRunning(c.id), run: () => compact(c.id) });
+      items.push({ label: "Compact context", disabled: store.isRunning(c.id), run: () => compact(c.id) });
     }
     items.push(
-      { label: c.archived ? "아카이브 해제" : "아카이브", run: () => setArchived(c.id, !c.archived) },
+      { label: c.archived ? "Unarchive" : "Archive", run: () => setArchived(c.id, !c.archived) },
       { separator: true },
-      { label: "삭제", danger: true, run: () => askDelete(c.id) },
+      { label: "Delete", danger: true, run: () => askDelete(c.id) },
     );
     return items;
   }
@@ -200,16 +200,16 @@
       const card = el("button", "attach-card");
       card.type = "button";
       const meta = el("span", "meta");
-      meta.append(el("span", "fname", a.name || "파일"), el("span", "fsize", Airis.formatBytes(a.size || 0)));
+      meta.append(el("span", "fname", a.name || "File"), el("span", "fsize", Airis.formatBytes(a.size || 0)));
       card.append(el("span", "ext-tile", Airis.attachmentExtension(a.name)), meta);
       if (!a.id) {
         card.disabled = true;
-        card.title = "이 서버는 파일을 다시 받을 수 없습니다.";
+        card.title = "This server can't send the file again.";
       } else if (Airis.attachmentKind(a.name) === "image") {
-        card.title = "크게 보기";
+        card.title = "View larger";
         card.addEventListener("click", () => quicklookServer(a));
       } else {
-        card.title = "받아서 열기";
+        card.title = "Download and open";
         card.addEventListener("click", () => saveAndOpen(a));
       }
       box.append(card);
@@ -227,8 +227,8 @@
     const body = el("div", "md assistant");
     wrap.append(body);
     renderMarkdown(body, entry.text);
-    if (entry.stopped) wrap.append(el("div", "row", "■ 중지됨"));
-    if (!entry.ok && !entry.stopped) wrap.append(el("div", "row bad", "✕ " + (entry.error || "작업에 실패했습니다.")));
+    if (entry.stopped) wrap.append(el("div", "row", "■ Stopped"));
+    if (!entry.ok && !entry.stopped) wrap.append(el("div", "row bad", "✕ " + (entry.error || "The task failed.")));
     return wrap;
   }
 
@@ -269,7 +269,7 @@
     }
     streamLater();
     const running = !!open && store.isRunning(open.id);
-    const status = open && (open.status || (running && !open.partial ? "준비 중" : null));
+    const status = open && (open.status || (running && !open.partial ? "Preparing" : null));
     $("status").hidden = !status;
     $("status-text").textContent = status || "";
     $("empty").hidden = !!open && (entries.length > 0 || !!open.partial || open.loading);
@@ -301,15 +301,15 @@
     if (group === "running") classes.push("running");
     if (c.archived) classes.push("archived");
     const row = el("div", classes.join(" "));
-    const title = c.title || "새 대화";
+    const title = c.title || "New chat";
     const openButton = el("button", "open");
     openButton.type = "button";
-    openButton.title = ENGINES[c.engine] + " · " + title + (c.state === "interrupted" ? " (중단됨)" : "");
+    openButton.title = ENGINES[c.engine] + " · " + title + (c.state === "interrupted" ? " (interrupted)" : "");
     openButton.append(el("span", "dot " + c.engine), el("span", "name", (c.state === "interrupted" ? "⚠ " : "") + title));
     openButton.addEventListener("click", () => openConversation(c.id));
     const more = el("button", "more", "⋯");
     more.type = "button";
-    more.setAttribute("aria-label", "대화 메뉴");
+    more.setAttribute("aria-label", "Conversation menu");
     more.setAttribute("aria-haspopup", "menu");
     more.setAttribute("aria-expanded", "false");
     more.addEventListener("click", (e) => {
@@ -329,18 +329,18 @@
     const nav = $("sessions");
     nav.replaceChildren();
     if (running.length) {
-      nav.append(el("h2", "", "진행 중"));
+      nav.append(el("h2", "", "In progress"));
       for (const c of running) nav.append(sessionRow(c, "running"));
     }
     if (recent.length) {
-      nav.append(el("h2", "", "최근"));
+      nav.append(el("h2", "", "Recent"));
       for (const c of recent) nav.append(sessionRow(c, "recent"));
     }
     if (archived.length) {
       const fold = el("button", "fold");
       fold.type = "button";
       fold.setAttribute("aria-expanded", String(archiveOpen));
-      fold.append(el("span", "", archiveOpen ? "⌄" : "›"), el("span", "", "아카이브 · "), el("b", "", String(archived.length)));
+      fold.append(el("span", "", archiveOpen ? "⌄" : "›"), el("span", "", "Archive · "), el("b", "", String(archived.length)));
       fold.addEventListener("click", () => {
         archiveOpen = !archiveOpen;
         renderSidebar();
@@ -364,8 +364,8 @@
     meter.className = "ctx-meter " + Airis.contextLevel(pct);
     meter.firstElementChild.style.width = (pct || 0).toFixed(1) + "%";
     const tip = pct != null
-      ? `컨텍스트 ${Math.round(pct)}% 사용`
-      : ctx ? "컨텍스트 사용량 (비율 없음)" : "아직 정보가 없습니다";
+      ? `Context ${Math.round(pct)}% used`
+      : ctx ? "Context usage (no percentage)" : "No information yet";
     meter.dataset.tip = tip;
     meter.setAttribute("aria-label", tip);
   }
@@ -386,7 +386,7 @@
     body.replaceChildren();
     const compactButton = $("context-compact");
     if (!ctx) {
-      body.append(el("div", "ctx-note", "아직 정보가 없습니다."));
+      body.append(el("div", "ctx-note", "No information yet."));
       compactButton.hidden = true;
     } else {
       const pct = Airis.contextPercent(ctx);
@@ -394,9 +394,9 @@
       const hero = el("div", "ctx-hero");
       const big = el("div", "big");
       if (pct == null) {
-        big.append(el("strong", "", ctx.used.toLocaleString("en-US")), el("span", "sub", "토큰 사용 중"));
+        big.append(el("strong", "", ctx.used.toLocaleString("en-US")), el("span", "sub", "tokens used"));
       } else {
-        big.append(el("strong", "", Math.round(pct) + "%"), el("span", "sub", `사용 ${ctx.used.toLocaleString("en-US")} / 전체 ${ctx.window.toLocaleString("en-US")}`));
+        big.append(el("strong", "", Math.round(pct) + "%"), el("span", "sub", `${ctx.used.toLocaleString("en-US")} used / ${ctx.window.toLocaleString("en-US")} total`));
       }
       hero.append(big);
       if (pct != null) {
@@ -404,9 +404,9 @@
         const fill = el("div", "ctx-fill" + (level === "normal" ? "" : " " + level));
         fill.style.width = pct + "%";
         track.append(fill);
-        hero.append(track, el("div", "sub", `남은 토큰 ${Math.max(ctx.window - ctx.used, 0).toLocaleString("en-US")}`));
+        hero.append(track, el("div", "sub", `${Math.max(ctx.window - ctx.used, 0).toLocaleString("en-US")} tokens left`));
       } else {
-        hero.append(el("div", "ctx-note", "이 엔진은 창 크기를 알려 주지 않아 비율은 없습니다."));
+        hero.append(el("div", "ctx-note", "This engine does not report its context window, so there is no percentage."));
       }
       body.append(hero);
       const list = el("div", "ctx-list");
@@ -418,7 +418,7 @@
       body.append(list);
       compactButton.hidden = c.engine !== "claude";
       compactButton.disabled = store.isRunning(c.id);
-      compactButton.title = compactButton.disabled ? "작업이 끝난 뒤에 압축할 수 있습니다." : "";
+      compactButton.title = compactButton.disabled ? "You can compact after the task finishes." : "";
     }
     $("context-pop").hidden = false;
     $("ctx-meter").setAttribute("aria-expanded", "true");
@@ -433,20 +433,20 @@
     const c = current();
     const engine = c ? c.engine : draft.engine;
     const running = !!c && store.isRunning(c.id);
-    if (!usageOpen) $("title").textContent = c ? c.title || "새 대화" : "새 대화";
+    if (!usageOpen) $("title").textContent = c ? c.title || "New chat" : "New chat";
     $("send").textContent = running ? "■" : "↑";
     $("send").classList.toggle("stop", running);
-    $("send").setAttribute("aria-label", running ? "중지" : "보내기");
-    $("send").title = running ? "중지 (Esc)" : "보내기 (Enter)";
+    $("send").setAttribute("aria-label", running ? "Stop" : "Send");
+    $("send").title = running ? "Stop (Esc)" : "Send (Enter)";
     const known = (c && store.meta.get(c.id)) || {};
     const modelId = known.model || (c ? c.model : draft.model) || "";
     const effortId = known.effort || (c ? c.effort : draft.effort) || "";
     const shown = Airis.choices(catalog, engine, modelId, effortId);
-    const model = modelId ? (shown.models.find((m) => m.value === modelId) || {}).label || modelId : "기본 모델";
+    const model = modelId ? (shown.models.find((m) => m.value === modelId) || {}).label || modelId : "Default model";
     $("engine-dot").className = "dot " + engine;
     $("engine-name").textContent = model;
-    $("effort-name").textContent = effortId || "기본";
-    $("engine-chip").title = `${ENGINES[engine]} · ${model} · 추론 ${effortId || "기본"}`;
+    $("effort-name").textContent = effortId || "Default";
+    $("engine-chip").title = `${ENGINES[engine]} · ${model} · Effort ${effortId || "Default"}`;
     renderMeter();
     $("chat-more").hidden = !c || usageOpen;
     $("docs-toggle").hidden = usageOpen;
@@ -464,7 +464,7 @@
     const working = Airis.runningAgentCount(c);
     line.classList.toggle("working", working > 0);
     const left = el("span", "l");
-    left.append(el("span", "ac-dot"), el("span", "", working > 0 ? `하위 에이전트 ${working}개 작업 중` : `하위 에이전트 ${agents.length}개`));
+    left.append(el("span", "ac-dot"), el("span", "", working > 0 ? `${working} subagent${working === 1 ? "" : "s"} running` : `${agents.length} subagent${agents.length === 1 ? "" : "s"}`));
     line.replaceChildren(left, el("span", "", "›"));
   }
 
@@ -474,14 +474,14 @@
     body.replaceChildren();
     const list = (c && c.agents) || [];
     if (!list.length) {
-      body.append(el("div", "state-line", "하위 에이전트가 없습니다."));
+      body.append(el("div", "state-line", "No subagents."));
       return;
     }
     const now = Date.now();
     for (const a of list) {
       const card = el("div", "agent-card");
       const top = el("div", "top");
-      top.append(el("span", "title", a.title || "하위 에이전트"), el("span", "chip " + a.state, Airis.agentStateLabel(a.state)));
+      top.append(el("span", "title", a.title || "Subagent"), el("span", "chip " + a.state, Airis.agentStateLabel(a.state)));
       const sub = el("div", "sub", [Airis.agentElapsed(a, now), a.status].filter(Boolean).join(" · "));
       card.append(top, sub);
       body.append(card);
@@ -612,8 +612,8 @@
     const message = $("input").value;
     const slash = Airis.parseSlash(message);
     if (slash) return runSlash(slash, message);
-    if (files.some((f) => f.uploading)) return showError("파일을 다 올린 뒤에 보내 주세요.");
-    if (files.some((f) => f.error)) return showError("올리지 못한 파일을 빼고 보내 주세요.");
+    if (files.some((f) => f.uploading)) return showError("Send after all files finish uploading.");
+    if (files.some((f) => f.error)) return showError("Remove the files that failed to upload, then send.");
     if (!message.trim() && !files.length) return;
     sending = true;
     showError("");
@@ -688,7 +688,7 @@
     list.replaceChildren();
     $("side-input").disabled = !id;
     if (!id) {
-      list.append(el("p", "side-hint", "대화를 먼저 시작하세요."));
+      list.append(el("p", "side-hint", "Start a conversation first."));
       return;
     }
     const active = side.activeTab(id);
@@ -701,7 +701,7 @@
       b.append(el("span", "side-tab-name", side.title(tab)));
       const x = el("span", "side-tab-x", "✕");
       x.setAttribute("role", "button");
-      x.setAttribute("aria-label", "곁대화 닫기");
+      x.setAttribute("aria-label", "Close side chat");
       x.addEventListener("click", (e) => {
         e.stopPropagation();
         side.closeTab(id, tab.id);
@@ -714,11 +714,11 @@
       });
       tabs.append(b);
     }
-    if (!active) list.append(el("p", "side-hint", "새 곁대화를 열거나 아래에 질문을 적으세요."));
+    if (!active) list.append(el("p", "side-hint", "Open a new side chat or type a question below."));
     for (const turn of active ? active.turns : []) {
       const answer = el("div", "side-a md");
       list.append(el("div", "side-q", turn.question), answer);
-      if (turn.pending) answer.append(el("p", "side-wait", "답을 기다리는 중…"));
+      if (turn.pending) answer.append(el("p", "side-wait", "Waiting for an answer…"));
       else if (turn.error) answer.append(el("p", "bad", turn.error));
       else renderMarkdown(answer, turn.answer);
     }
@@ -734,7 +734,7 @@
   // Sends the earlier Q&A of the same tab along to continue the question. The panel is redrawn even before the answer arrives.
   async function askSide(question) {
     const id = sideConv();
-    if (!id) return showError("대화를 먼저 시작하세요.");
+    if (!id) return showError("Start a conversation first.");
     openSide();
     const tab = side.activeTab(id) || side.newTab(id);
     const history = side.history(tab);
@@ -770,7 +770,7 @@
 
   async function runSlash(slash, typed) {
     if (slash.name === "btw") {
-      if (!store.open) return showError("대화를 먼저 시작하세요.");
+      if (!store.open) return showError("Start a conversation first.");
       $("input").value = "";
       grow();
         if (!slash.arg) {
@@ -782,7 +782,7 @@
       }
       return askSide(slash.arg);
     }
-    if (!store.open) return showError("대화를 먼저 시작하세요.");
+    if (!store.open) return showError("Start a conversation first.");
     $("input").value = "";
     grow();
     if (!(await fork(store.open.id, slash.arg))) {
@@ -815,7 +815,7 @@
     e.preventDefault();
     const title = $("rename-input").value.trim();
     if (!title) {
-      $("rename-error").textContent = "이름을 입력해 주세요.";
+      $("rename-error").textContent = "Enter a name.";
       $("rename-error").hidden = false;
       return;
     }
@@ -846,7 +846,7 @@
     showError("");
     try {
       await invoke("compact_conversation", { id });
-      showNotice("컨텍스트 압축을 요청했습니다.");
+      showNotice("Compaction requested.");
     } catch (e) {
       showError(e);
     }
@@ -868,7 +868,7 @@
   $("confirm-cancel").addEventListener("click", () => $("confirm-dialog").close());
 
   function askDelete(id) {
-    confirmDialog("이 대화를 삭제할까요? 되돌릴 수 없습니다.", "삭제", () => remove(id));
+    confirmDialog("Delete this conversation? This can't be undone.", "Delete", () => remove(id));
   }
 
   async function remove(id) {
@@ -933,7 +933,7 @@
         refreshList();
         loadModels();
         loadUsageLine();
-      } else if (payload.state === "unauthorized") openSettings("서버가 요청을 거부했습니다. 서버 주소를 확인해 주세요.");
+      } else if (payload.state === "unauthorized") openSettings("The server refused the request. Check the server address.");
       return;
     }
     const ev = payload.event;
@@ -952,7 +952,7 @@
 
   // ---- Attachments ----
   function basename(path) {
-    return String(path).split(/[\\/]/).pop() || "파일";
+    return String(path).split(/[\\/]/).pop() || "File";
   }
 
   function renderFiles() {
@@ -972,11 +972,11 @@
       const meta = el("span", "meta");
       meta.append(el("span", "fname", f.name));
       if (f.error) meta.append(el("span", "fstate bad", f.error));
-      else if (f.uploading) meta.append(el("span", "fstate", "올리는 중…"));
+      else if (f.uploading) meta.append(el("span", "fstate", "Uploading…"));
       else meta.append(el("span", "fsize", Airis.formatBytes(f.size)));
       const x = el("button", "x", "✕");
       x.type = "button";
-      x.setAttribute("aria-label", `${f.name} 빼기`);
+      x.setAttribute("aria-label", `Remove ${f.name}`);
       x.addEventListener("click", () => removeFile(f));
       chip.append(meta, x);
       box.append(chip);
@@ -999,7 +999,7 @@
     item.id = result.id || null;
     item.name = result.name || item.name;
     item.size = result.size || item.size;
-    if (!item.id) item.error = "올리지 못했습니다.";
+    if (!item.id) item.error = "Couldn't upload.";
   }
 
   // Uploads files that come in through the file picker or drag-and-drop. The chip shows the status while it uploads.
@@ -1017,7 +1017,7 @@
       const item = { name: file.name, size: file.size, id: null, error: null, uploading: true, url: null };
       if (file.size > Airis.MAX_ATTACHMENT_BYTES) {
         item.uploading = false;
-        item.error = "파일 하나는 20MB까지만 보낼 수 있습니다.";
+        item.error = "Each file must be 20 MB or smaller.";
       } else if (Airis.attachmentKind(file.name) === "image") {
         item.url = URL.createObjectURL(file);
       }
@@ -1047,7 +1047,7 @@
     renderFiles();
     try {
       const results = await invoke("upload_paths", { paths });
-      items.forEach((item, i) => applyResult(item, results[i] || { error: "올리지 못했습니다." }));
+      items.forEach((item, i) => applyResult(item, results[i] || { error: "Couldn't upload." }));
     } catch (e) {
       for (const item of items) {
         item.uploading = false;
@@ -1093,7 +1093,7 @@
     if (!quick || !quick.id) return;
     try {
       const saved = await invoke("save_attachment", { id: quick.id, name: quick.name });
-      showNotice(`저장했습니다: ${basename(saved.path)}`, saved.path, saved.openable);
+      showNotice(`Saved: ${basename(saved.path)}`, saved.path, saved.openable);
     } catch (e) {
       showError(String(e));
     }
@@ -1105,9 +1105,9 @@
       const saved = await invoke("save_attachment", { id: a.id, name: a.name });
       if (saved.openable) {
         await invoke("open_saved", { path: saved.path, reveal: false });
-        showNotice(`받아서 열었습니다: ${basename(saved.path)}`, saved.path, true);
+        showNotice(`Downloaded and opened: ${basename(saved.path)}`, saved.path, true);
       } else {
-        showNotice("받았습니다. 이 종류의 파일은 앱에서 열지 않습니다.", saved.path, false);
+        showNotice("Downloaded. The app does not open this kind of file.", saved.path, false);
       }
     } catch (e) {
       showError(String(e));
@@ -1153,7 +1153,7 @@
   $("new-chat").addEventListener("click", newChat);
   $("side-new").addEventListener("click", () => {
     const id = sideConv();
-    if (!id) return showError("대화를 먼저 시작하세요.");
+    if (!id) return showError("Start a conversation first.");
     openSide();
     side.newTab(id);
     renderSide();
@@ -1371,10 +1371,10 @@
     if (provider.plan) head.append(el("span", "plan", provider.plan));
     card.append(head);
     if (!provider.ok) {
-      card.append(el("div", "bad", provider.error || "사용량을 가져오지 못했습니다."));
+      card.append(el("div", "bad", provider.error || "Couldn't load usage."));
       return card;
     }
-    if (!provider.limits.length) card.append(el("div", "usage-reset", "표시할 한도가 없습니다."));
+    if (!provider.limits.length) card.append(el("div", "usage-reset", "No limits to show."));
     for (const limit of provider.limits) {
       const row = el("div", "usage-limit");
       const label = el("div", "usage-label");
@@ -1398,14 +1398,14 @@
     const body = $("usage-body");
     body.replaceChildren();
     if (view.status === "ready") {
-      if (!view.providers.length) body.append(el("div", "state", "사용량 정보가 없습니다."));
+      if (!view.providers.length) body.append(el("div", "state", "No usage information."));
       for (const p of view.providers) body.append(usageCard(p));
       return;
     }
     const text = {
-      old: "이 서버는 사용량 기능이 없습니다. 서버를 업데이트해 주세요.",
-      offline: "서버에 연결할 수 없습니다. 연결을 확인한 뒤 새로고침을 눌러 주세요.",
-      error: "사용량을 가져오지 못했습니다.",
+      old: "This server has no usage feature. Update the server.",
+      offline: "Can't reach the server. Check the connection, then press Refresh.",
+      error: "Couldn't load usage.",
     }[view.status];
     body.append(el("div", "state bad", view.message || text));
   }
@@ -1415,13 +1415,13 @@
     const body = $("usage-body");
     const button = $("usage-refresh");
     button.disabled = true;
-    $("usage-time").textContent = "불러오는 중…";
-    if (!body.childElementCount) body.replaceChildren(el("div", "state", "불러오는 중…"));
+    $("usage-time").textContent = "Loading…";
+    if (!body.childElementCount) body.replaceChildren(el("div", "state", "Loading…"));
     try {
       const view = await invoke("usage", { refresh });
       if (ticket !== usageTicket || !usageOpen) return;
       renderUsage(view);
-      $("usage-time").textContent = "방금 확인";
+      $("usage-time").textContent = "Checked just now";
     } catch (e) {
       if (ticket !== usageTicket || !usageOpen) return;
       body.replaceChildren(el("div", "state bad", String(e)));
@@ -1440,7 +1440,7 @@
     $("scroll").hidden = true;
     $("bottom").hidden = true;
     $("usage").hidden = false;
-    $("title").textContent = "사용량";
+    $("title").textContent = "Usage";
     renderControls();
     loadUsage(false);
   }
@@ -1477,11 +1477,11 @@
 
   // ---- Auto-update (Windows, macOS): banner and settings screen ----
   const UPDATE_TEXT = {
-    none: "최신 버전을 쓰고 있습니다.",
-    downloading: "새 버전을 받는 중입니다.",
-    ready: "새 버전을 준비했습니다. 다시 시작하면 바뀝니다.",
-    manual: "자동으로 바꿀 수 없습니다.",
-    failed: "업데이트를 받지 못했습니다.",
+    none: "You have the latest version.",
+    downloading: "Downloading the new version.",
+    ready: "The new version is ready. Restart to apply it.",
+    manual: "This can't be updated automatically.",
+    failed: "Couldn't download the update.",
   };
   function renderUpdate(u) {
     if (!u) return;
@@ -1493,12 +1493,12 @@
     const apply = $("update-apply");
     apply.hidden = u.state !== "ready";
     if (u.state === "ready") {
-      apply.textContent = `새 버전 ${u.version}로 다시 시작`;
+      apply.textContent = `Restart to update to ${u.version}`;
       $("update-band-text").textContent = u.message || "";
     } else if (show) {
       $("update-band-text").textContent = u.state === "downloading"
-        ? `새 버전 ${u.version} 받는 중`
-        : `새 버전 ${u.version}: ${u.message || ""}`;
+        ? `Downloading ${u.version}`
+        : `Version ${u.version}: ${u.message || ""}`;
     }
   }
   async function checkUpdate(force) {
@@ -1564,7 +1564,7 @@
     if (s.server) await connect();
     else {
       $("conn").textContent = STATES.none;
-      openSettings(s.server ? "" : "서버 주소를 입력해 주세요.");
+      openSettings(s.server ? "" : "Enter the server address.");
     }
     $("input").focus();
   }

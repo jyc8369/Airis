@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""앱 아이콘을 만든다: 검은 둥근 사각형, 흰 A 모양, 주황 점."""
+"""Makes the app icon: a black rounded square, a white A shape, and an orange dot."""
 import pathlib, struct, zlib
 
 OUT = pathlib.Path(__file__).resolve().parent.parent / "src-tauri" / "icons"

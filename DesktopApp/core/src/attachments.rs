@@ -11,12 +11,12 @@ pub const MAX_BYTES: u64 = 20 * 1024 * 1024;
 
 /// Message to show the user when the count is exceeded.
 pub fn count_problem(count: usize) -> Option<String> {
-    (count > MAX_COUNT).then(|| format!("파일은 한 번에 {MAX_COUNT}개까지 붙일 수 있습니다."))
+    (count > MAX_COUNT).then(|| format!("You can attach up to {MAX_COUNT} files at a time."))
 }
 
 /// Message to show the user when the size is exceeded.
 pub fn size_problem(bytes: u64) -> Option<String> {
-    (bytes > MAX_BYTES).then(|| "파일 하나는 20MB까지만 보낼 수 있습니다.".to_string())
+    (bytes > MAX_BYTES).then(|| "Each file must be 20 MB or smaller.".to_string())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,7 +83,7 @@ pub fn sanitize_name(name: &str) -> String {
         Some(e) => format!("{stem}.{e}"),
         None => stem,
     };
-    if text.trim().is_empty() { "파일".to_string() } else { text }
+    if text.trim().is_empty() { "file".to_string() } else { text }
 }
 
 /// Percent-encoding for the server's `name` query value. Only alphanumerics and `-._~` are kept as they are.
@@ -169,8 +169,8 @@ mod tests {
         assert_eq!(sanitize_name("a<b>:c|d?.pdf"), "abcd.pdf");
         assert_eq!(sanitize_name("CON.txt"), "_CON.txt");
         assert_eq!(sanitize_name("trail. "), "trail");
-        assert_eq!(sanitize_name(".."), "파일");
-        assert_eq!(sanitize_name("\u{0007}\u{0000}"), "파일");
+        assert_eq!(sanitize_name(".."), "file");
+        assert_eq!(sanitize_name("\u{0007}\u{0000}"), "file");
         let long = format!("{}.pdf", "가".repeat(300));
         assert_eq!(sanitize_name(&long).chars().count(), 104);
     }

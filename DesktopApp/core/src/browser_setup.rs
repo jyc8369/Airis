@@ -23,13 +23,13 @@ pub fn browser_dir(local_data: &Path) -> PathBuf {
 pub fn extension_id(file: &str) -> Result<String, String> {
     let id = file.trim();
     let valid = id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b));
-    if valid { Ok(id.to_string()) } else { Err("확장 ID 형식이 맞지 않습니다.".into()) }
+    if valid { Ok(id.to_string()) } else { Err("The extension ID format is not valid.".into()) }
 }
 
 /// Builds the browser host address (`ws://100.64.0.1:8790/host`) from the relay server address (`http://100.64.0.1:8788`).
 pub fn host_ws_url(server: &str) -> Result<String, String> {
-    let url = Url::parse(server.trim()).map_err(|_| "서버 주소를 해석하지 못했습니다.".to_string())?;
-    let host = url.host_str().filter(|h| !h.is_empty()).ok_or("서버 주소에 호스트가 없습니다.")?;
+    let url = Url::parse(server.trim()).map_err(|_| "Couldn't parse the server address.".to_string())?;
+    let host = url.host_str().filter(|h| !h.is_empty()).ok_or("The server address has no host.")?;
     Ok(format!("ws://{host}:{BROWSER_PORT}/host"))
 }
 

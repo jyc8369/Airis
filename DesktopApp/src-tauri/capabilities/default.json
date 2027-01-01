@@ -1,6 +1,6 @@
 {
   "identifier": "default",
-  "description": "본 창은 이벤트 듣기만 더 쓴다. 나머지는 앱 명령으로만 한다.",
+  "description": "This window only adds event listening. Everything else goes through app commands.",
   "windows": ["main"],
   "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
 }

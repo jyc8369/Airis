@@ -12,7 +12,7 @@
     "em", "strong", "del", "a", "table", "tr", "th", "td", "code", "br", "hr"]);
   const MIME = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
   const STORE_KEY = "airis.docs";
-  const GROUPS = [["in_progress", "진행 중"], ["plans", "계획"], ["hold", "보류"]];
+  const GROUPS = [["in_progress", "In progress"], ["plans", "Plans"], ["hold", "On hold"]];
   const MAC = navigator.platform.startsWith("Mac");
 
   const saved = A.parseDocsSaved(readStored());
@@ -195,7 +195,7 @@
       tab.append(el("span", "side-tab-name", name));
       const x = el("button", "side-tab-x", "✕");
       x.type = "button";
-      x.setAttribute("aria-label", `${name} 탭 닫기`);
+      x.setAttribute("aria-label", `Close ${name} tab`);
       x.addEventListener("click", (e) => {
         e.stopPropagation();
         closeTab(t.id);
@@ -238,7 +238,7 @@
     renderTree();
     const t = activeTab();
     const inGraph = view === "graph";
-    $("docs-graph-btn").textContent = inGraph ? "문서" : "그래프";
+    $("docs-graph-btn").textContent = inGraph ? "Docs" : "Graph";
     $("docs-back").hidden = inGraph || !t || !t.back.length;
     if (inGraph) {
       renderCrumb("");
@@ -251,7 +251,7 @@
     $("docs-graph-wrap").hidden = true;
     if (!t) {
       renderCrumb("");
-      return showPlaceholder("문서를 고르세요.");
+      return showPlaceholder("Pick a doc.");
     }
     $("docs-placeholder").hidden = true;
     loadNote(t.path);
@@ -267,11 +267,11 @@
       text = busy;
     } else if (lastError) {
       line.classList.add("bad");
-      const reason = lastError.includes("지원하지 않습니다") ? lastError : "연결 안 됨, 저장된 문서를 보는 중";
-      text = reason + (syncedAt ? ` · 마지막으로 받은 시각 ${when(syncedAt)}` : "") +
+      const reason = /does not support|지원하지 않습니다/.test(lastError) ? lastError : "Offline, showing saved docs";
+      text = reason + (syncedAt ? ` · last synced ${when(syncedAt)}` : "") +
         (reason === lastError ? "" : ` (${lastError})`);
     } else {
-      text = syncedAt ? `방금 받음 · ${when(syncedAt)}` : "아직 받지 않았습니다";
+      text = syncedAt ? `Synced just now · ${when(syncedAt)}` : "Not synced yet";
     }
     line.textContent = text;
     line.title = text;
@@ -339,7 +339,7 @@
     tree.replaceChildren();
     const rootView = views.get("");
     if (!rootView) {
-      tree.append(info("불러오는 중…", 0));
+      tree.append(info("Loading…", 0));
       ensureListing("");
       return;
     }
@@ -367,13 +367,13 @@
       }));
       if (open) {
         for (const n of notes) tree.append(noteRow(n.path, 1));
-        if (!notes.length) tree.append(info("노트가 없습니다.", 1));
+        if (!notes.length) tree.append(info("No notes.", 1));
       }
     }
     tree.append(el("div", "docs-sep"));
     renderListing(tree, "", 0);
     if (!rootView.listing.folders.length && !rootView.listing.notes.length) {
-      tree.append(info("아직 받은 문서가 없습니다.", 0));
+      tree.append(info("No docs received yet.", 0));
     }
   }
 
@@ -392,7 +392,7 @@
       if (child && child.error) container.append(info(child.error, depth + 1));
       else if (child) renderListing(container, f.path, depth + 1);
       else {
-        container.append(info("불러오는 중…", depth + 1));
+        container.append(info("Loading…", depth + 1));
         ensureListing(f.path);
       }
     }
@@ -422,7 +422,7 @@
     if (syncing) return;
     syncing = true;
     $("docs-refresh").disabled = true;
-    renderStatus("받는 중…");
+    renderStatus("Fetching…");
     try {
       const report = await invoke("docs_sync");
       syncedAt = report.synced_at;
@@ -469,7 +469,7 @@
       if (block.k === "img") box.append(imageBlock(block));
       else for (const n of block.n) box.append(renderNode(n));
     }
-    if (!note.blocks.length) box.append(el("p", "docs-empty", "내용이 없습니다."));
+    if (!note.blocks.length) box.append(el("p", "docs-empty", "No content."));
   }
 
   // Draws one branch of the tree into the DOM. Tags that are not allowed are kept only as plain text.
@@ -515,7 +515,7 @@
   async function openTarget(target) {
     try {
       const path = await invoke("docs_resolve", { target });
-      if (!path) return setMsg(`‘${target}’ 문서를 찾을 수 없습니다.`);
+      if (!path) return setMsg(`Can't find doc ‘${target}’.`);
       navigate(path);
     } catch (e) {
       setMsg(errorText(e));
@@ -533,7 +533,7 @@
       .then((buf) => {
         img.src = URL.createObjectURL(new Blob([buf], { type: MIME[ext] || "application/octet-stream" }));
       })
-      .catch(() => fig.append(el("div", "docs-missing", `그림을 찾을 수 없습니다: ${block.name}`)));
+      .catch(() => fig.append(el("div", "docs-missing", `Image not found: ${block.name}`)));
     return fig;
   }
 
@@ -675,7 +675,7 @@
       ctx.fillStyle = "#8b8b93";
       ctx.font = "13px sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText("그릴 노트가 없습니다.", g.w / 2, g.h / 2);
+      ctx.fillText("No notes to draw.", g.w / 2, g.h / 2);
       return;
     }
     ctx.lineWidth = 1;

@@ -115,7 +115,7 @@
     const list = catalog && Array.isArray(catalog[engine]) ? catalog[engine] : [];
     const picked = list.find((m) => m.id === model);
     const efforts = (picked && picked.efforts) || [];
-    const base = { value: "", label: "기본값" };
+    const base = { value: "", label: "Default" };
     return {
       models: [base, ...list.map((m) => ({ value: m.id, label: m.label || m.id, description: m.description || "" }))],
       efforts: [base, ...efforts.map((e) => ({ value: e, label: e }))],
@@ -126,16 +126,16 @@
 
   // Message to show when the API contract version does not match. info is the value the server sent (server is null if absent).
   function apiBlockText(info) {
-    const server = info.server || "알 수 없음";
+    const server = info.server || "unknown";
     const hint = {
-      server_older: "서버를 업데이트해 주세요.",
-      app_older: "앱을 업데이트해 주세요.",
-    }[info.side] || (info.server ? "" : "구버전 서버일 수 있습니다.");
+      server_older: "Update the server.",
+      app_older: "Update the app.",
+    }[info.side] || (info.server ? "" : "This may be an older server.");
     return [
-      "앱과 서버의 API 버전이 맞지 않아 이 앱을 사용할 수 없습니다.",
+      "The app and server API versions do not match, so this app cannot be used.",
       "",
-      `앱 API 버전: ${info.app}`,
-      `서버 API 버전: ${server}`,
+      `App API version: ${info.app}`,
+      `Server API version: ${server}`,
       "",
       hint,
     ].join("\n").trimEnd();
@@ -160,15 +160,15 @@
     if (!c) return [];
     const rows = [];
     const add = (label, value) => { if (value !== undefined && value !== null && value !== "") rows.push([label, value]); };
-    add("사용 토큰", fmtNumber(c.used));
+    add("Tokens used", fmtNumber(c.used));
     if (c.window) {
-      add("전체 창", fmtNumber(c.window));
-      add("남은 토큰", fmtNumber(Math.max(c.window - c.used, 0)));
+      add("Context window", fmtNumber(c.window));
+      add("Tokens left", fmtNumber(Math.max(c.window - c.used, 0)));
     }
-    add("엔진", ENGINE_LABEL[info.engine] || info.engine);
-    add("모델", (meta && meta.model) || c.model || info.model || "기본 모델");
-    add("압축 횟수", c.compactions != null ? c.compactions + "번" : null);
-    if (c.updated) add("마지막 갱신", fmtDateTime(c.updated));
+    add("Engine", ENGINE_LABEL[info.engine] || info.engine);
+    add("Model", (meta && meta.model) || c.model || info.model || "Default model");
+    add("Compactions", c.compactions != null ? String(c.compactions) : null);
+    if (c.updated) add("Last updated", fmtDateTime(c.updated));
     return rows;
   }
 
@@ -182,9 +182,9 @@
     const d = new Date(ms);
     const p = (x) => String(x).padStart(2, "0");
     const h = d.getHours();
-    const ampm = h < 12 ? "오전" : "오후";
+    const ampm = h < 12 ? "AM" : "PM";
     const h12 = h % 12 === 0 ? 12 : h % 12;
-    return `${d.getFullYear()}년 ${d.getMonth() + 1}월 ${d.getDate()}일 ${ampm} ${h12}:${p(d.getMinutes())}`;
+    return `${d.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" })} ${h12}:${p(d.getMinutes())} ${ampm}`;
   }
 
   // Sub-agent time: "4m 48s"; one hour or more: "1h 2m".
@@ -194,15 +194,15 @@
     const h = Math.floor(total / 3600);
     const m = Math.floor((total % 3600) / 60);
     const s = total % 60;
-    if (h > 0) return m > 0 ? `${h}시간 ${m}분` : `${h}시간`;
-    if (m > 0) return `${m}분 ${s}초`;
-    return `${s}초`;
+    if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
+    if (m > 0) return `${m}m ${s}s`;
+    return `${s}s`;
   }
 
-  const AGENT_LABEL = { running: "작업 중", done: "완료", failed: "실패" };
+  const AGENT_LABEL = { running: "In progress", done: "Done", failed: "Failed" };
 
   function agentStateLabel(state) {
-    return AGENT_LABEL[state] || "완료";
+    return AGENT_LABEL[state] || "Done";
   }
 
   // Sub-agent line in the list: the number working.
@@ -215,8 +215,8 @@
   const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 
   function attachmentProblem(count, sizes) {
-    if (count > MAX_ATTACHMENTS) return `파일은 한 번에 ${MAX_ATTACHMENTS}개까지 붙일 수 있습니다.`;
-    if (sizes.some((b) => b > MAX_ATTACHMENT_BYTES)) return "파일 하나는 20MB까지만 보낼 수 있습니다.";
+    if (count > MAX_ATTACHMENTS) return `You can attach up to ${MAX_ATTACHMENTS} files at a time.`;
+    if (sizes.some((b) => b > MAX_ATTACHMENT_BYTES)) return "Each file must be 20 MB or smaller.";
     return null;
   }
 
@@ -236,11 +236,11 @@
   // Extension letters shown on the card. "file" if there is none.
   function attachmentExtension(name) {
     const ext = extOf(name);
-    return ext ? ext.toUpperCase() : "파일";
+    return ext ? ext.toUpperCase() : "FILE";
   }
 
   function formatBytes(n) {
-    if (n < 1024) return `${n}바이트`;
+    if (n < 1024) return `${n} B`;
     if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)}KB`;
     return `${(n / 1024 / 1024).toFixed(1)}MB`;
   }
@@ -307,7 +307,7 @@
     }
     function title(tab) {
       const first = tab.turns[0];
-      if (!first) return "새 곁대화";
+      if (!first) return "New side chat";
       const text = first.question.replace(/\s+/g, " ").trim();
       return text.length > 16 ? text.slice(0, 16) + "…" : text;
     }

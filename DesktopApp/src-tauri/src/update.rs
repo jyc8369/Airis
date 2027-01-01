@@ -75,12 +75,12 @@ pub enum Failure {
 }
 
 fn manual_message(what: &str) -> String {
-    format!("{what} 새 버전을 직접 설치해 주세요.")
+    format!("{what} Please install the new version yourself.")
 }
 
 fn io_failure(e: io::Error, what: &str) -> Failure {
     if e.kind() == io::ErrorKind::PermissionDenied {
-        Failure::Manual(manual_message("실행 파일 폴더에 쓸 수 없어 자동으로 바꾸지 못했습니다."))
+        Failure::Manual(manual_message("Couldn't update automatically because the app folder is not writable."))
     } else {
         Failure::Failed(format!("{what}: {e}"))
     }
@@ -105,14 +105,14 @@ fn updates_dir(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_config_dir()
         .map(|d| d.join("updates"))
-        .map_err(|_| "설정 폴더를 찾을 수 없습니다.".to_string())
+        .map_err(|_| "Can't find the settings folder.".to_string())
 }
 
 fn attempts_path(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_config_dir()
         .map(|d| d.join("update-attempts.json"))
-        .map_err(|_| "설정 폴더를 찾을 수 없습니다.".to_string())
+        .map_err(|_| "Can't find the settings folder.".to_string())
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -136,14 +136,14 @@ fn install_dir() -> Result<PathBuf, String> {
     std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
-        .ok_or_else(|| "실행 파일 폴더를 찾을 수 없습니다.".to_string())
+        .ok_or_else(|| "Can't find the app folder.".to_string())
 }
 
 /// Puts the new file in the same folder as the exe being replaced (renaming only works within one folder).
 #[cfg(windows)]
 fn stage(_app: &AppHandle, bytes: &[u8]) -> Result<PathBuf, Failure> {
     let path = install_dir().map_err(Failure::Failed)?.join("Airis.new.exe");
-    write_new(&path, bytes).map_err(|e| io_failure(e, "새 파일을 쓰지 못했습니다."))?;
+    write_new(&path, bytes).map_err(|e| io_failure(e, "Couldn't write the new file."))?;
     Ok(path)
 }
 
@@ -152,7 +152,7 @@ fn stage(_app: &AppHandle, bytes: &[u8]) -> Result<PathBuf, Failure> {
 fn manual_reason() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     on_network(&exe).then(|| {
-        manual_message("네트워크 드라이브에서 실행 중이라 자동으로 바꾸지 않습니다. Airis.exe를 PC의 폴더로 복사해 실행하세요.")
+        manual_message("Running from a network drive, so the app does not update automatically. Copy Airis.exe to a folder on this PC and run it there.")
     })
 }
 
@@ -190,16 +190,16 @@ fn apply(staged: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const NO_WINDOW: u32 = 0x0800_0000;
 
-    let exe = std::env::current_exe().map_err(|_| "실행 파일 위치를 알 수 없습니다.".to_string())?;
+    let exe = std::env::current_exe().map_err(|_| "Can't find where the app is.".to_string())?;
     let backup = install_dir()?.join("Airis.old.exe");
     let _ = fs::remove_file(&backup);
-    update::swap(&exe, staged, &backup).map_err(|e| format!("실행 파일을 바꾸지 못했습니다: {e}"))?;
+    update::swap(&exe, staged, &backup).map_err(|e| format!("Couldn't replace the app file: {e}"))?;
     // Starts the new one after the current process ends (waits a moment so the single-instance window does not see the old process).
     let line = format!("/C ping -n 3 127.0.0.1 >nul & start \"\" \"{}\"", exe.display());
     let launched = Command::new("cmd").raw_arg(line).creation_flags(NO_WINDOW).spawn();
     if launched.is_err() {
         let _ = update::reverse(&exe, staged, &backup);
-        return Err("새 버전을 실행하지 못해 되돌렸습니다.".into());
+        return Err("The new version didn't start, so it was rolled back.".into());
     }
     Ok(())
 }
@@ -208,11 +208,11 @@ fn apply(staged: &Path) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 fn bundle_path() -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|_| "실행 위치를 알 수 없습니다.".to_string())?;
+    let exe = std::env::current_exe().map_err(|_| "Can't find where the app is.".to_string())?;
     exe.ancestors()
         .find(|p| p.extension().is_some_and(|e| e == "app"))
         .map(Path::to_path_buf)
-        .ok_or_else(|| "앱 묶음 위치를 찾을 수 없습니다.".to_string())
+        .ok_or_else(|| "Can't find the app bundle.".to_string())
 }
 
 /// If running outside /Applications (such as a read-only dmg), does not replace and only notifies.
@@ -220,14 +220,14 @@ fn bundle_path() -> Result<PathBuf, String> {
 fn manual_reason() -> Option<String> {
     match bundle_path() {
         Ok(b) if b.parent() == Some(Path::new("/Applications")) => None,
-        _ => Some(manual_message("Airis를 /Applications에서 실행할 때만 자동으로 바꿉니다.")),
+        _ => Some(manual_message("Airis updates automatically only when it runs from /Applications.")),
     }
 }
 
 #[cfg(target_os = "macos")]
 fn team_of(path: &Path) -> Result<Option<String>, Failure> {
     let text = run(Command::new("codesign").args(["-dv", "--verbose=4"]).arg(path))
-        .map_err(|_| Failure::Failed("서명 정보를 읽지 못했습니다.".into()))?;
+        .map_err(|_| Failure::Failed("Couldn't read the signature information.".into()))?;
     Ok(update::team_id(&text))
 }
 
@@ -239,16 +239,16 @@ fn copy_from_dmg(dmg: &Path, mnt: &Path, bundle: &Path, staged: &Path) -> Result
         .args(["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"])
         .arg(mnt)
         .arg(dmg))
-    .map_err(|_| Failure::Failed("설치 파일을 열지 못했습니다.".into()))?;
+    .map_err(|_| Failure::Failed("Couldn't open the installer.".into()))?;
     let copied = (|| -> Result<(), Failure> {
         let _ = fs::remove_dir_all(staged);
         run(Command::new("ditto").arg(mnt.join("Airis.app")).arg(staged))
-            .map_err(|e| io_failure(io::Error::other(e), "복사하지 못했습니다."))?;
+            .map_err(|e| io_failure(io::Error::other(e), "Couldn't copy the file."))?;
         run(Command::new("codesign").args(["--verify", "--deep", "--strict"]).arg(staged))
-            .map_err(|_| Failure::Failed("새 앱의 서명이 맞지 않습니다.".into()))?;
+            .map_err(|_| Failure::Failed("The new app's signature does not match.".into()))?;
         let (current, new) = (team_of(bundle)?, team_of(staged)?);
         if !update::same_team(current.as_deref(), new.as_deref()) {
-            return Err(Failure::Failed("새 앱의 서명 팀이 지금 앱과 달라 바꾸지 않았습니다.".into()));
+            return Err(Failure::Failed("The new app's signing team differs from this app, so it was not replaced.".into()));
         }
         Ok(())
     })();
@@ -263,11 +263,11 @@ fn copy_from_dmg(dmg: &Path, mnt: &Path, bundle: &Path, staged: &Path) -> Result
 #[cfg(target_os = "macos")]
 fn stage(app: &AppHandle, bytes: &[u8]) -> Result<PathBuf, Failure> {
     let bundle = bundle_path().map_err(Failure::Manual)?;
-    let parent = bundle.parent().ok_or_else(|| Failure::Manual(manual_message("설치 폴더를 찾지 못했습니다.")))?;
+    let parent = bundle.parent().ok_or_else(|| Failure::Manual(manual_message("Couldn't find the install folder.")))?;
     let work = updates_dir(app).map_err(Failure::Failed)?;
     fs::create_dir_all(&work).map_err(|e| Failure::Failed(e.to_string()))?;
     let dmg = work.join("update.dmg");
-    write_new(&dmg, bytes).map_err(|e| Failure::Failed(format!("설치 파일을 쓰지 못했습니다: {e}")))?;
+    write_new(&dmg, bytes).map_err(|e| Failure::Failed(format!("Couldn't write the installer: {e}")))?;
     let staged = parent.join(".Airis-update.app");
     let result = copy_from_dmg(&dmg, &work.join("mount"), &bundle, &staged);
     let _ = fs::remove_file(&dmg);
@@ -287,9 +287,9 @@ fn leftovers() {
 #[cfg(target_os = "macos")]
 fn apply(staged: &Path) -> Result<(), String> {
     let bundle = bundle_path()?;
-    let backup = bundle.parent().ok_or("설치 폴더를 찾지 못했습니다.")?.join(".Airis-old.app");
+    let backup = bundle.parent().ok_or("Couldn't find the install folder.")?.join(".Airis-old.app");
     let _ = fs::remove_dir_all(&backup);
-    update::swap(&bundle, staged, &backup).map_err(|e| format!("앱을 바꾸지 못했습니다: {e}"))?;
+    update::swap(&bundle, staged, &backup).map_err(|e| format!("Couldn't replace the app: {e}"))?;
     let launched = Command::new("/bin/sh")
         .arg("-c")
         .arg("sleep 2; open -n \"$0\"")
@@ -297,7 +297,7 @@ fn apply(staged: &Path) -> Result<(), String> {
         .spawn();
     if launched.is_err() {
         let _ = update::reverse(&bundle, staged, &backup);
-        return Err("새 버전을 실행하지 못해 되돌렸습니다.".into());
+        return Err("The new version didn't start, so it was rolled back.".into());
     }
     Ok(())
 }
@@ -307,9 +307,9 @@ fn apply(staged: &Path) -> Result<(), String> {
 #[cfg(not(any(windows, target_os = "macos")))]
 fn stage(app: &AppHandle, bytes: &[u8]) -> Result<PathBuf, Failure> {
     let dir = updates_dir(app).map_err(Failure::Failed)?;
-    fs::create_dir_all(&dir).map_err(|e| io_failure(e, "폴더를 만들지 못했습니다."))?;
+    fs::create_dir_all(&dir).map_err(|e| io_failure(e, "Couldn't create the folder."))?;
     let path = dir.join("Airis.new.exe");
-    write_new(&path, bytes).map_err(|e| io_failure(e, "새 파일을 쓰지 못했습니다."))?;
+    write_new(&path, bytes).map_err(|e| io_failure(e, "Couldn't write the new file."))?;
     Ok(path)
 }
 
@@ -323,7 +323,7 @@ fn leftovers() {}
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn apply(_staged: &Path) -> Result<(), String> {
-    Err("이 운영체제에서는 자동으로 바꾸지 않습니다.".into())
+    Err("This operating system does not update automatically.".into())
 }
 
 // ---- Flow ----
@@ -454,7 +454,7 @@ async fn download(app: &AppHandle, key: &str, entry: &airis_core::update::Entry)
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || stage(&handle, &bytes))
         .await
-        .map_err(|_| Failure::Failed("업데이트 준비가 중단되었습니다.".into()))?
+        .map_err(|_| Failure::Failed("Update preparation was interrupted.".into()))?
 }
 
 /// Replaces with the downloaded new version and starts it again. On success this process ends.
@@ -465,12 +465,12 @@ pub async fn apply_now(app: &AppHandle) -> Result<(), String> {
         (inner.version.clone(), inner.staged.clone())
     };
     let (Some(version), Some(staged)) = (version, staged) else {
-        return Err("준비된 업데이트가 없습니다.".into());
+        return Err("No update is ready.".into());
     };
     let path = attempts_path(app)?;
     let mut attempts = Attempts::parse(&fs::read_to_string(&path).unwrap_or_default());
     if !attempts.may_try(&version) {
-        let m = "같은 업데이트를 여러 번 시도했지만 실패해 멈췄습니다. 새 버전을 직접 설치해 주세요.".to_string();
+        let m = "The same update failed several times, so it was stopped. Please install the new version yourself.".to_string();
         set_phase(app, "ready", Some(m.clone()));
         return Err(m);
     }

@@ -75,10 +75,10 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// Downloaded content is used only if it matches the item's size and sha256.
 pub fn check_bytes(bytes: &[u8], entry: &Entry) -> Result<(), String> {
     if bytes.len() as u64 != entry.size {
-        return Err("받은 파일 크기가 서버 정보와 다릅니다.".into());
+        return Err("The downloaded file size does not match the server's information.".into());
     }
     if sha256_hex(bytes) != entry.sha256.trim().to_ascii_lowercase() {
-        return Err("받은 파일의 검증값이 맞지 않습니다.".into());
+        return Err("The downloaded file failed verification.".into());
     }
     Ok(())
 }

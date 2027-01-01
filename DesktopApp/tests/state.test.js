@@ -35,7 +35,7 @@ test("늦게 끝난 옛 읽기는 버린다", () => {
 
 test("답 기록이 오면 흘러온 글을 지우고 중복 기록은 넣지 않는다", () => {
   const s = createStore();
-  s.finishLoad(s.beginLoad(1), snap({ entries: [entry(1, "user")], partial: "abc", status: "생각 중" }));
+  s.finishLoad(s.beginLoad(1), snap({ entries: [entry(1, "user")], partial: "abc", status: "Thinking" }));
   s.apply({ n: 11, id: 1, type: "message", entry: entry(2, "assistant") });
   s.apply({ n: 12, id: 1, type: "message", entry: entry(2, "assistant") });
   assert.deepEqual([s.open.entries.length, s.open.partial, s.open.status], [2, "", null]);
@@ -80,15 +80,15 @@ test("모델과 추론은 목록에서만 고른다", () => {
 
 test("API 버전이 맞지 않으면 어느 쪽을 고칠지 말한다", () => {
   const info = (over) => ({ app: "0.1", server: "0.2", side: "app_older", ...over });
-  assert.match(apiBlockText(info()), /앱 API 버전: 0\.1\n서버 API 버전: 0\.2\n\n앱을 업데이트해 주세요\.$/);
-  assert.match(apiBlockText(info({ server: "0.0", side: "server_older" })), /서버를 업데이트해 주세요\./);
-  assert.doesNotMatch(apiBlockText(info({ server: "beta", side: "unknown" })), /업데이트/);
+  assert.match(apiBlockText(info()), /App API version: 0\.1\nServer API version: 0\.2\n\nUpdate the app\.$/);
+  assert.match(apiBlockText(info({ server: "0.0", side: "server_older" })), /Update the server\./);
+  assert.doesNotMatch(apiBlockText(info({ server: "beta", side: "unknown" })), /[Uu]pdate/);
 });
 
 test("서버가 api 값을 보내지 않으면 알 수 없음이라고 쓴다", () => {
   const text = apiBlockText({ app: "0.1", server: null, side: "unknown" });
-  assert.match(text, /서버 API 버전: 알 수 없음/);
-  assert.match(text, /구버전 서버일 수 있습니다\./);
+  assert.match(text, /Server API version: unknown/);
+  assert.match(text, /may be an older server\./);
 });
 
 const S = require("../ui/state.js");
@@ -113,32 +113,32 @@ test("컨텍스트 비율은 창 크기가 있을 때만 있고 70%와 90%에서
 
 test("컨텍스트 상세는 서버가 준 값만 보인다", () => {
   const withWindow = S.contextRows({ engine: "claude", context: { used: 84000, window: 200000, compactions: 1, updated: 0 } }, {});
-  assert.deepEqual(withWindow.map((r) => r[0]), ["사용 토큰", "전체 창", "남은 토큰", "엔진", "모델", "압축 횟수"]);
-  assert.equal(withWindow.find((r) => r[0] === "남은 토큰")[1], "116,000");
+  assert.deepEqual(withWindow.map((r) => r[0]), ["Tokens used", "Context window", "Tokens left", "Engine", "Model", "Compactions"]);
+  assert.equal(withWindow.find((r) => r[0] === "Tokens left")[1], "116,000");
   const bare = S.contextRows({ engine: "grok", context: { used: 5, window: null, compactions: 0, updated: 0 } }, {});
-  assert.deepEqual(bare.map((r) => r[0]), ["사용 토큰", "엔진", "모델", "압축 횟수"]);
+  assert.deepEqual(bare.map((r) => r[0]), ["Tokens used", "Engine", "Model", "Compactions"]);
   assert.deepEqual(S.contextRows({ engine: "claude", context: null }, {}), []);
 });
 
 test("하위 에이전트 시간과 상태 글", () => {
-  assert.equal(S.agentElapsed({ started: 0, ended: 288000 }, 999999), "4분 48초");
-  assert.equal(S.agentElapsed({ started: 0, ended: null }, 30000), "30초");
-  assert.equal(S.agentElapsed({ started: 0, ended: null }, 3_900_000), "1시간 5분");
-  assert.equal(S.agentStateLabel("running"), "작업 중");
-  assert.equal(S.agentStateLabel("weird"), "완료");
+  assert.equal(S.agentElapsed({ started: 0, ended: 288000 }, 999999), "4m 48s");
+  assert.equal(S.agentElapsed({ started: 0, ended: null }, 30000), "30s");
+  assert.equal(S.agentElapsed({ started: 0, ended: null }, 3_900_000), "1h 5m");
+  assert.equal(S.agentStateLabel("running"), "In progress");
+  assert.equal(S.agentStateLabel("weird"), "Done");
   assert.equal(S.runningAgentCount({ agents: [{ state: "running" }, { state: "done" }] }), 1);
 });
 
 test("첨부 한도와 종류와 이름", () => {
   assert.equal(S.attachmentProblem(10, [1]), null);
-  assert.match(S.attachmentProblem(11, []), /10개/);
-  assert.match(S.attachmentProblem(1, [20 * 1024 * 1024 + 1]), /20MB/);
+  assert.match(S.attachmentProblem(11, []), /10 files/);
+  assert.match(S.attachmentProblem(1, [20 * 1024 * 1024 + 1]), /20 MB/);
   assert.equal(S.attachmentKind("a.PNG"), "image");
   assert.equal(S.attachmentKind("회의록.pdf"), "pdf");
   assert.equal(S.attachmentKind("run.sh"), "other");
   assert.equal(S.attachmentExtension("C:\\x\\메모.txt"), "TXT");
-  assert.equal(S.attachmentExtension("README"), "파일");
-  assert.equal(S.formatBytes(587), "587바이트");
+  assert.equal(S.attachmentExtension("README"), "FILE");
+  assert.equal(S.formatBytes(587), "587 B");
   assert.equal(S.formatBytes(2 * 1024 * 1024), "2.0MB");
 });
 
@@ -163,7 +163,7 @@ test("곁대화 탭은 원본 대화별로 나뉘고 이어 묻기 문답은 끝
   assert.deepEqual(side.tabsFor(1), []);
   const a = side.newTab(1);
   assert.equal(side.activeTab(1), a);
-  assert.equal(side.title(a), "새 곁대화");
+  assert.equal(side.title(a), "New side chat");
   const t1 = side.ask(a, "이건   무슨 뜻이고 정말 긴 질문일까요?");
   assert.equal(side.title(a), "이건 무슨 뜻이고 정말 긴 질문일까요?".slice(0, 16) + "…");
   assert.deepEqual(side.history(a), []);

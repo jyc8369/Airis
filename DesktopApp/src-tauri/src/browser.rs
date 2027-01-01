@@ -35,28 +35,28 @@ fn write_if_changed(path: &Path, wanted: &[u8], dir: &Path) {
         return;
     }
     if let Err(e) = fs::write(path, wanted) {
-        log(dir, &format!("{} 을(를) 쓰지 못했습니다: {e}", path.display()));
+        log(dir, &format!("Couldn't write {}: {e}", path.display()));
     }
 }
 
 /// Puts the host exe bundled in the app at the install location. If the content is the same, leaves it alone; if Chrome has it locked, keeps the previous file.
 fn install_host(bundled: Option<&[u8]>, dst: &Path, dir: &Path) {
     let Some(wanted) = bundled else {
-        return log(dir, "이 빌드에는 호스트(airis-browser-host.exe)가 들어 있지 않습니다.");
+        return log(dir, "This build does not include the host (airis-browser-host.exe).");
     };
     let current = fs::read(dst).ok();
     if !bs::needs_write(wanted, current.as_deref()) {
         return;
     }
     if let Err(e) = fs::write(dst, wanted) {
-        log(dir, &format!("호스트를 교체하지 못해 이전 파일을 유지합니다: {e}"));
+        log(dir, &format!("Couldn't replace the host, keeping the previous file: {e}"));
     }
 }
 
 /// Matches the host files and, if there is a server address, writes the host settings.
 fn install(dir: &Path, host: Option<&[u8]>, server: &str) {
     if let Err(e) = fs::create_dir_all(dir) {
-        return log(dir, &format!("설정 폴더를 만들지 못했습니다: {e}"));
+        return log(dir, &format!("Couldn't create the settings folder: {e}"));
     }
     install_host(host, &dir.join(bs::HOST_EXE), dir);
     if server.trim().is_empty() {
@@ -85,7 +85,7 @@ pub fn sync(app: &AppHandle, server: &str) {
             let text = bs::native_manifest_json(&dir.join(bs::HOST_EXE), &id);
             write_if_changed(&manifest, text.as_bytes(), &dir);
             if let Err(e) = register(&manifest) {
-                log(&dir, &format!("Chrome 등록을 하지 못했습니다: {e}"));
+                log(&dir, &format!("Couldn't register with Chrome: {e}"));
             }
         }
         Err(e) => log(&dir, &e),
@@ -167,7 +167,7 @@ mod tests {
         install(&dir, None, "http://100.64.0.1:8788");
         assert!(!dir.join(bs::HOST_EXE).exists());
         let log = fs::read_to_string(dir.join("setup.log")).unwrap();
-        assert!(log.contains("호스트(airis-browser-host.exe)가 들어 있지 않습니다"));
+        assert!(log.contains("does not include the host (airis-browser-host.exe)"));
     }
 
     #[test]

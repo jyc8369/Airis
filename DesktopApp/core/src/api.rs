@@ -39,17 +39,17 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Error::Unauthorized => f.write_str("서버가 요청을 거부했습니다. 서버 주소를 확인해 주세요."),
+            Error::Unauthorized => f.write_str("The server refused the request. Check the server address."),
             Error::Refused(m) => f.write_str(m),
-            Error::Offline => f.write_str("서버에 연결할 수 없습니다."),
-            Error::Missing => f.write_str("이 서버는 사용량 기능을 지원하지 않습니다."),
+            Error::Offline => f.write_str("Can't reach the server."),
+            Error::Missing => f.write_str("This server does not support usage."),
         }
     }
 }
 
 /// Trims the address into the form `scheme://host[:port]`.
 pub fn normalize_server(input: &str) -> Result<String, Error> {
-    let bad = || Error::Refused("서버 주소는 http://호스트:포트 형식이어야 합니다.".into());
+    let bad = || Error::Refused("The server address must be in the form http://host:port.".into());
     let url = Url::parse(input.trim()).map_err(|_| bad())?;
     if !matches!(url.scheme(), "http" | "https")
         || url.host_str().is_none()
@@ -112,7 +112,7 @@ impl Api {
         response
             .json()
             .await
-            .map_err(|_| Error::Refused("서버의 답을 읽을 수 없습니다.".into()))
+            .map_err(|_| Error::Refused("Can't read the server's reply.".into()))
     }
 
     /// API contract version (GET /v1/health). A 404 or a non-JSON reply is treated as an older server without `api`.
@@ -163,7 +163,7 @@ impl Api {
             .await?
             .json()
             .await
-            .map_err(|_| Error::Refused("서버의 답을 읽을 수 없습니다.".into()))
+            .map_err(|_| Error::Refused("Can't read the server's reply.".into()))
     }
 
     /// Update list (GET /v1/updates). A 404 means the server has no update feature, so None.
@@ -183,13 +183,13 @@ impl Api {
             .json()
             .await
             .map(Some)
-            .map_err(|_| Error::Refused("서버의 답을 읽을 수 없습니다.".into()))
+            .map_err(|_| Error::Refused("Can't read the server's reply.".into()))
     }
 
     /// Update file content (GET /v1/updates/{platform}). Rejected if larger than the limit.
     pub async fn update_file(&self, platform: &str) -> Result<Vec<u8>, Error> {
         if !matches!(platform, "android" | "windows" | "macos") {
-            return Err(Error::Refused("업데이트 종류가 올바르지 않습니다.".into()));
+            return Err(Error::Refused("The update type is not valid.".into()));
         }
         let response = self
             .http
@@ -200,11 +200,11 @@ impl Api {
             .map_err(|_| Error::Offline)?;
         let response = check(response).await?;
         if response.content_length().is_some_and(|n| n > crate::update::MAX_BYTES) {
-            return Err(Error::Refused("업데이트 파일이 너무 큽니다.".into()));
+            return Err(Error::Refused("The update file is too large.".into()));
         }
         let bytes = response.bytes().await.map_err(|_| Error::Offline)?;
         if bytes.len() as u64 > crate::update::MAX_BYTES {
-            return Err(Error::Refused("업데이트 파일이 너무 큽니다.".into()));
+            return Err(Error::Refused("The update file is too large.".into()));
         }
         Ok(bytes.to_vec())
     }
@@ -280,7 +280,7 @@ impl Api {
             .await?
             .json()
             .await
-            .map_err(|_| Error::Refused("서버의 답을 읽을 수 없습니다.".into()))
+            .map_err(|_| Error::Refused("Can't read the server's reply.".into()))
     }
 
     /// Document list (GET /v1/docs). A 404 means the server has no document feature.
@@ -296,7 +296,7 @@ impl Api {
             return Err(Error::Missing);
         }
         let text = check(response).await?.text().await.map_err(|_| Error::Offline)?;
-        serde_json::from_str(&text).map_err(|_| Error::Refused("문서 목록을 읽을 수 없습니다.".into()))
+        serde_json::from_str(&text).map_err(|_| Error::Refused("Can't read the doc list.".into()))
     }
 
     /// One document file (GET /v1/docs/file). The path is percent-encoded in the query.
@@ -311,11 +311,11 @@ impl Api {
             .map_err(|_| Error::Offline)?;
         let response = check(response).await?;
         if response.content_length().is_some_and(|n| n > MAX_DOC_BYTES) {
-            return Err(Error::Refused("문서 파일이 너무 큽니다.".into()));
+            return Err(Error::Refused("The doc file is too large.".into()));
         }
         let bytes = response.bytes().await.map_err(|_| Error::Offline)?;
         if bytes.len() as u64 > MAX_DOC_BYTES {
-            return Err(Error::Refused("문서 파일이 너무 큽니다.".into()));
+            return Err(Error::Refused("The doc file is too large.".into()));
         }
         Ok(bytes.to_vec())
     }
@@ -323,7 +323,7 @@ impl Api {
     /// Downloads an uploaded file. Rejected if larger than the limit.
     pub async fn download(&self, id: &str) -> Result<Vec<u8>, Error> {
         if !id.chars().all(|c| c.is_ascii_hexdigit()) || id.is_empty() {
-            return Err(Error::Refused("첨부 파일 번호가 올바르지 않습니다.".into()));
+            return Err(Error::Refused("The attachment number is not valid.".into()));
         }
         let response = self
             .http
@@ -334,11 +334,11 @@ impl Api {
             .map_err(|_| Error::Offline)?;
         let response = check(response).await?;
         if response.content_length().is_some_and(|n| n > crate::attachments::MAX_BYTES) {
-            return Err(Error::Refused("파일이 너무 커서 받을 수 없습니다.".into()));
+            return Err(Error::Refused("The file is too large to download.".into()));
         }
         let bytes = response.bytes().await.map_err(|_| Error::Offline)?;
         if bytes.len() as u64 > crate::attachments::MAX_BYTES {
-            return Err(Error::Refused("파일이 너무 커서 받을 수 없습니다.".into()));
+            return Err(Error::Refused("The file is too large to download.".into()));
         }
         Ok(bytes.to_vec())
     }
@@ -390,7 +390,7 @@ impl Api {
         body["answer"]
             .as_str()
             .map(str::to_string)
-            .ok_or_else(|| Error::Refused("서버의 답을 읽을 수 없습니다.".into()))
+            .ok_or_else(|| Error::Refused("Can't read the server's reply.".into()))
     }
 
     /// Calls a new feature path. A 404 means the server does not know the feature.
@@ -404,13 +404,13 @@ impl Api {
             .await
             .map_err(|_| Error::Offline)?;
         if response.status() == StatusCode::NOT_FOUND {
-            return Err(Error::Refused("서버가 이 기능을 지원하지 않습니다.".into()));
+            return Err(Error::Refused("The server does not support this feature.".into()));
         }
         check(response)
             .await?
             .json()
             .await
-            .map_err(|_| Error::Refused("서버의 답을 읽을 수 없습니다.".into()))
+            .map_err(|_| Error::Refused("Can't read the server's reply.".into()))
     }
 
     pub async fn delete(&self, id: u64) -> Result<Value, Error> {
@@ -451,6 +451,6 @@ async fn check(response: reqwest::Response) -> Result<reqwest::Response, Error> 
     let message = body["message"]
         .as_str()
         .map(|m| m.chars().take(300).collect())
-        .unwrap_or_else(|| format!("서버 오류 ({})", status.as_u16()));
+        .unwrap_or_else(|| format!("Server error ({})", status.as_u16()));
     Err(Error::Refused(message))
 }

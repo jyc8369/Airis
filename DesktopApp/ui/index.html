@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ko">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,47 +8,47 @@
 </head>
 <body>
 <aside id="sidebar">
-  <button id="new-chat" type="button">＋ 새 대화 <kbd id="new-kbd">Ctrl N</kbd></button>
-  <nav id="sessions" aria-label="대화 목록"></nav>
-  <section id="docs-section" class="docs-section" aria-label="문서">
+  <button id="new-chat" type="button">＋ New chat <kbd id="new-kbd">Ctrl N</kbd></button>
+  <nav id="sessions" aria-label="Conversations"></nav>
+  <section id="docs-section" class="docs-section" aria-label="Docs">
     <div class="docs-section-head">
-      <button id="docs-fold" class="docs-fold" type="button" aria-expanded="true"><span id="docs-fold-caret" class="docs-fold-caret">⌄</span><span>문서</span></button>
+      <button id="docs-fold" class="docs-fold" type="button" aria-expanded="true"><span id="docs-fold-caret" class="docs-fold-caret">⌄</span><span>Docs</span></button>
       <span id="docs-status" class="docs-status" role="status"></span>
-      <button id="docs-refresh" class="docs-refresh" type="button" aria-label="문서 새로고침" title="새로고침">⟳</button>
+      <button id="docs-refresh" class="docs-refresh" type="button" aria-label="Refresh docs" title="Refresh">⟳</button>
     </div>
     <div class="docs-section-body">
-      <div id="docs-tree" class="docs-tree" role="tree" aria-label="문서 트리" tabindex="-1"></div>
+      <div id="docs-tree" class="docs-tree" role="tree" aria-label="Docs tree" tabindex="-1"></div>
     </div>
   </section>
   <div id="side-foot">
-    <span id="conn">연결 안 됨</span>
+    <span id="conn">Offline</span>
     <span>
-      <button id="open-usage" type="button">사용량</button>
-      <button id="open-settings" type="button">설정</button>
+      <button id="open-usage" type="button">Usage</button>
+      <button id="open-settings" type="button">Settings</button>
     </span>
   </div>
 </aside>
 <main id="main">
   <header>
-    <h1 id="title">새 대화</h1>
+    <h1 id="title">New chat</h1>
     <div class="head-tools">
-      <button id="docs-toggle" class="docs-toggle" type="button" aria-pressed="false" title="문서 칸 열기/닫기">문서 <kbd id="docs-toggle-kbd">Ctrl+\</kbd></button>
-      <button id="chat-more" class="more" type="button" aria-label="대화 메뉴" aria-haspopup="menu" hidden>⋯</button>
+      <button id="docs-toggle" class="docs-toggle" type="button" aria-pressed="false" title="Open or close the docs pane">Docs <kbd id="docs-toggle-kbd">Ctrl+\</kbd></button>
+      <button id="chat-more" class="more" type="button" aria-label="Conversation menu" aria-haspopup="menu" hidden>⋯</button>
     </div>
   </header>
-  <button id="usage-line" class="usage-line" type="button" hidden aria-label="사용량 자세히 보기"></button>
+  <button id="usage-line" class="usage-line" type="button" hidden aria-label="Show usage details"></button>
   <div id="scroll">
     <div id="chat">
-      <div id="empty">무엇을 도와드릴까요?</div>
+      <div id="empty">What can I help with?</div>
       <div id="entries"></div>
       <div id="streaming" class="md assistant" hidden></div>
       <div id="status" class="row" hidden><span class="pulse"></span><span id="status-text"></span></div>
     </div>
   </div>
-  <section id="usage" aria-label="사용량" hidden>
+  <section id="usage" aria-label="Usage" hidden>
     <div id="usage-bar">
       <span id="usage-time" class="hint"></span>
-      <button id="usage-refresh" type="button">새로고침</button>
+      <button id="usage-refresh" type="button">Refresh</button>
     </div>
     <div id="usage-body"></div>
   </section>
@@ -57,9 +57,9 @@
     <div id="notice" role="status" hidden>
       <span id="notice-text"></span>
       <span class="notice-actions">
-        <button id="notice-open" type="button" hidden>열기</button>
-        <button id="notice-reveal" type="button">폴더에서 보기</button>
-        <button id="notice-close" type="button" aria-label="알림 닫기">✕</button>
+        <button id="notice-open" type="button" hidden>Open</button>
+        <button id="notice-reveal" type="button">Show in folder</button>
+        <button id="notice-close" type="button" aria-label="Dismiss notification">✕</button>
       </span>
     </div>
     <button id="agents-line" class="agents-line" type="button" hidden></button>
@@ -69,126 +69,126 @@
     </div>
     <div id="composer">
       <div id="files" class="files" hidden></div>
-      <div id="drop-hint" class="drop-hint" hidden>여기에 놓아서 첨부</div>
-      <textarea id="input" rows="1" placeholder="Airis에게 메시지 보내기" spellcheck="false"></textarea>
+      <div id="drop-hint" class="drop-hint" hidden>Drop to attach</div>
+      <textarea id="input" rows="1" placeholder="Message Airis" spellcheck="false"></textarea>
       <input id="file-input" type="file" multiple hidden>
       <div id="composer-row">
         <span class="left">
-          <button id="attach" class="round" type="button" aria-label="파일 첨부" title="파일 첨부">＋</button>
+          <button id="attach" class="round" type="button" aria-label="Attach file" title="Attach file">＋</button>
         </span>
-        <button id="send" type="button" aria-label="보내기">↑</button>
+        <button id="send" type="button" aria-label="Send">↑</button>
       </div>
     </div>
     <div id="composer-foot">
-      <div id="engine-menu" class="picker" role="dialog" aria-label="모델 선택" hidden>
-        <div class="seg" role="group" aria-label="엔진">
+      <div id="engine-menu" class="picker" role="dialog" aria-label="Choose model" hidden>
+        <div class="seg" role="group" aria-label="Engine">
           <button type="button" class="item" data-engine="claude" aria-pressed="false"><span class="dot claude"></span>Claude</button>
           <button type="button" class="item" data-engine="codex" aria-pressed="false"><span class="dot codex"></span>Codex</button>
           <button type="button" class="item" data-engine="grok" aria-pressed="false"><span class="dot grok"></span>Grok</button>
         </div>
-        <div class="plabel">모델</div>
-        <div id="model-list" class="plist" role="group" aria-label="모델"></div>
-        <div class="plabel">추론</div>
-        <div id="effort-list" class="effort-row" role="group" aria-label="추론"></div>
+        <div class="plabel">Model</div>
+        <div id="model-list" class="plist" role="group" aria-label="Model"></div>
+        <div class="plabel">Effort</div>
+        <div id="effort-list" class="effort-row" role="group" aria-label="Effort"></div>
       </div>
-      <button id="engine-chip" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="모델과 추론 고르기">
-        <span class="dot" id="engine-dot"></span><span id="engine-name">기본 모델</span><span id="effort-name" class="effort"></span>
+      <button id="engine-chip" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="Choose model and effort">
+        <span class="dot" id="engine-dot"></span><span id="engine-name">Default model</span><span id="effort-name" class="effort"></span>
       </button>
       <button id="ctx-meter" class="ctx-meter" type="button" aria-haspopup="dialog" aria-expanded="false" hidden><span class="fill"></span></button>
-      <div id="context-pop" class="ctx-pop" role="dialog" aria-label="컨텍스트 사용량" hidden>
+      <div id="context-pop" class="ctx-pop" role="dialog" aria-label="Context usage" hidden>
         <div id="context-body"></div>
         <div class="ctx-actions">
-          <button type="button" id="context-compact" class="primary" hidden>컨텍스트 압축</button>
+          <button type="button" id="context-compact" class="primary" hidden>Compact context</button>
         </div>
       </div>
     </div>
   </div>
 </main>
 
-<aside id="side" class="side" aria-label="곁대화" hidden>
-  <div id="side-split" class="side-split" role="separator" aria-orientation="vertical" aria-label="곁대화 너비 조절"></div>
+<aside id="side" class="side" aria-label="Side chat" hidden>
+  <div id="side-split" class="side-split" role="separator" aria-orientation="vertical" aria-label="Resize side chat"></div>
   <div class="side-head">
-    <div id="side-tabs" class="side-tabs" role="tablist" aria-label="곁대화 탭"></div>
-    <button id="side-new" type="button" aria-label="새 곁대화">＋</button>
-    <button id="side-close" type="button" aria-label="곁대화 칸 닫기">✕</button>
+    <div id="side-tabs" class="side-tabs" role="tablist" aria-label="Side chat tabs"></div>
+    <button id="side-new" type="button" aria-label="New side chat">＋</button>
+    <button id="side-close" type="button" aria-label="Close side chat pane">✕</button>
   </div>
   <div id="side-list" class="side-list" aria-live="polite"></div>
   <form id="side-form" class="side-form">
-    <textarea id="side-input" rows="1" placeholder="간단히 물어보기" spellcheck="false" aria-label="곁대화 질문"></textarea>
+    <textarea id="side-input" rows="1" placeholder="Ask a quick question" spellcheck="false" aria-label="Side chat question"></textarea>
   </form>
 </aside>
 
-<aside id="docs-pane" class="side docs-pane" aria-label="문서" hidden>
-  <div id="docs-split" class="side-split" role="separator" aria-orientation="vertical" aria-label="문서 칸 너비 조절"></div>
+<aside id="docs-pane" class="side docs-pane" aria-label="Docs" hidden>
+  <div id="docs-split" class="side-split" role="separator" aria-orientation="vertical" aria-label="Resize docs pane"></div>
   <div class="side-head">
-    <div id="docs-tabs" class="side-tabs" role="tablist" aria-label="문서 탭"></div>
-    <button id="docs-new" type="button" aria-label="트리에서 문서 고르기" title="트리에서 고르기">＋</button>
-    <button id="docs-pane-close" class="docs-close" type="button" aria-label="문서 칸 닫기">닫기</button>
+    <div id="docs-tabs" class="side-tabs" role="tablist" aria-label="Docs tabs"></div>
+    <button id="docs-new" type="button" aria-label="Pick a doc from the tree" title="Pick from the tree">＋</button>
+    <button id="docs-pane-close" class="docs-close" type="button" aria-label="Close docs pane">Close</button>
   </div>
   <div class="docs-bar">
-    <button id="docs-back" type="button" hidden>‹ 뒤로</button>
+    <button id="docs-back" type="button" hidden>‹ Back</button>
     <span id="docs-crumb" class="docs-crumb"></span>
     <span class="spacer"></span>
     <span id="docs-msg" class="docs-msg" role="status"></span>
-    <button id="docs-graph-btn" type="button">그래프</button>
+    <button id="docs-graph-btn" type="button">Graph</button>
   </div>
   <div id="docs-main" class="docs-main">
     <article id="docs-note" hidden></article>
     <div id="docs-graph-wrap" hidden><canvas id="docs-canvas"></canvas></div>
-    <div id="docs-placeholder" class="docs-empty">문서를 고르세요.</div>
+    <div id="docs-placeholder" class="docs-empty">Pick a doc.</div>
   </div>
 </aside>
 
 <div id="menu" class="menu" role="menu" hidden></div>
 
 <dialog id="api-block" role="alertdialog" aria-labelledby="api-block-title">
-  <h2 id="api-block-title">사용할 수 없습니다</h2>
+  <h2 id="api-block-title">Unavailable</h2>
   <p id="api-block-text" class="api-block-text"></p>
   <div class="actions">
-    <button type="button" id="api-block-settings">설정 열기</button>
-    <button type="button" id="api-block-retry" class="primary">다시 확인</button>
+    <button type="button" id="api-block-settings">Open settings</button>
+    <button type="button" id="api-block-retry" class="primary">Retry</button>
   </div>
 </dialog>
 
 <dialog id="settings">
   <form id="settings-form">
-    <h2>설정</h2>
-    <label class="field">서버 주소 <input id="server" type="text" placeholder="http://100.64.0.1:8788" autocomplete="off" spellcheck="false" required></label>
+    <h2>Settings</h2>
+    <label class="field">Server address <input id="server" type="text" placeholder="http://100.64.0.1:8788" autocomplete="off" spellcheck="false" required></label>
     <p id="settings-error" class="bad" hidden></p>
     <section id="update-section" class="update-section">
-      <h3>업데이트</h3>
-      <p class="hint">현재 버전 <span id="update-current"></span></p>
+      <h3>Updates</h3>
+      <p class="hint">Current version <span id="update-current"></span></p>
       <p id="update-text" class="hint"></p>
       <div class="actions">
-        <button type="button" id="update-check">업데이트 확인</button>
+        <button type="button" id="update-check">Check for updates</button>
       </div>
     </section>
     <div class="actions">
-      <button type="button" id="settings-cancel">닫기</button>
-      <button type="submit" class="primary">저장</button>
+      <button type="button" id="settings-cancel">Close</button>
+      <button type="submit" class="primary">Save</button>
     </div>
   </form>
 </dialog>
 
 <dialog id="rename-dialog" aria-labelledby="rename-title">
   <form id="rename-form">
-    <h2 id="rename-title">이름 바꾸기</h2>
-    <label class="field">대화 이름 <input id="rename-input" type="text" maxlength="200" autocomplete="off" spellcheck="false"></label>
+    <h2 id="rename-title">Rename</h2>
+    <label class="field">Conversation name <input id="rename-input" type="text" maxlength="200" autocomplete="off" spellcheck="false"></label>
     <p id="rename-error" class="bad" hidden></p>
     <div class="actions">
-      <button type="button" id="rename-cancel">취소</button>
-      <button type="submit" class="primary">저장</button>
+      <button type="button" id="rename-cancel">Cancel</button>
+      <button type="submit" class="primary">Save</button>
     </div>
   </form>
 </dialog>
 
 <dialog id="confirm-dialog" role="alertdialog" aria-labelledby="confirm-title">
   <div class="confirm">
-    <h2 id="confirm-title">확인</h2>
+    <h2 id="confirm-title">Confirm</h2>
     <p id="confirm-text"></p>
     <div class="actions">
-      <button type="button" id="confirm-cancel">취소</button>
-      <button type="button" id="confirm-ok" class="danger">삭제</button>
+      <button type="button" id="confirm-cancel">Cancel</button>
+      <button type="button" id="confirm-ok" class="danger">Delete</button>
     </div>
   </div>
 </dialog>
@@ -196,8 +196,8 @@
 <dialog id="agents-dialog" aria-labelledby="agents-title">
   <div class="sheet">
     <div class="sheet-head">
-      <h2 id="agents-title">하위 에이전트</h2>
-      <button type="button" id="agents-close" aria-label="닫기">✕</button>
+      <h2 id="agents-title">Subagents</h2>
+      <button type="button" id="agents-close" aria-label="Close">✕</button>
     </div>
     <div id="agents-body"></div>
   </div>
@@ -207,11 +207,11 @@
   <div class="sheet">
     <div class="sheet-head">
       <h2 id="quicklook-title"></h2>
-      <button type="button" id="quicklook-close" aria-label="닫기">✕</button>
+      <button type="button" id="quicklook-close" aria-label="Close">✕</button>
     </div>
     <div class="quicklook-frame"><img id="quicklook-img" alt=""></div>
     <div class="actions">
-      <button type="button" id="quicklook-save">받아서 저장</button>
+      <button type="button" id="quicklook-save">Download and save</button>
     </div>
   </div>
 </dialog>

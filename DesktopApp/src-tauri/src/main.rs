@@ -31,7 +31,7 @@ struct Relay {
     blocked: Mutex<bool>,
 }
 
-const BLOCKED: &str = "서버와 API 버전이 맞지 않아 사용할 수 없습니다.";
+const BLOCKED: &str = "The server and app API versions do not match, so this app cannot be used.";
 
 #[derive(Serialize, Deserialize)]
 struct Config {
@@ -47,7 +47,7 @@ fn config_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
     let dir = app
         .path()
         .app_config_dir()
-        .map_err(|_| "설정 폴더를 찾을 수 없습니다.")?;
+        .map_err(|_| "Can't find the settings folder.")?;
     Ok(dir.join("config.json"))
 }
 
@@ -77,7 +77,7 @@ fn build_api(app: &AppHandle) -> Result<Api, String> {
     }
     let server = load_server(app);
     if server.is_empty() {
-        return Err("설정에서 서버 주소를 입력해 주세요.".into());
+        return Err("Enter the server address in Settings.".into());
     }
     let api = Api::new(&server).map_err(|e| e.to_string())?;
     *cached = Some(api.clone());
@@ -99,7 +99,7 @@ async fn save_settings(app: AppHandle, server: String) -> Result<(), String> {
         std::fs::create_dir_all(path.parent().unwrap_or(&path))?;
         std::fs::write(&path, serde_json::to_vec(&Config { server })?)
     };
-    write().map_err(|_| "설정을 저장하지 못했습니다.")?;
+    write().map_err(|_| "Couldn't save settings.")?;
     browser::sync(&app, &server_saved);
     *app.state::<Relay>().api.lock().unwrap() = None;
     // The address changed, so do not trust the old verdict until it is checked again.
@@ -185,11 +185,11 @@ fn notify(app: &AppHandle, titles: &HashMap<u64, String>, event: &Value) {
     let text = if done["ok"] == true {
         done["text"].as_str().unwrap_or("")
     } else {
-        done["error"].as_str().unwrap_or("작업에 실패했습니다.")
+        done["error"].as_str().unwrap_or("The task failed.")
     };
     let body: String = text.chars().take(120).collect();
     let body = if body.trim().is_empty() {
-        "답이 끝났습니다.".to_string()
+        "The answer is ready.".to_string()
     } else {
         body
     };
@@ -278,7 +278,7 @@ async fn usage(app: AppHandle, refresh: bool) -> Result<usage::View, String> {
 async fn rename_conversation(app: AppHandle, id: u64, title: String) -> Result<Value, String> {
     let title = title.trim();
     if title.is_empty() {
-        return Err("이름을 입력해 주세요.".into());
+        return Err("Enter a name.".into());
     }
     text(api(&app)?.update(id, Some(title), None).await)
 }
@@ -304,7 +304,7 @@ async fn fork_conversation(app: AppHandle, id: u64, title: Option<String>) -> Re
 async fn ask_btw(app: AppHandle, id: u64, text: String, history: Vec<Turn>) -> Result<String, String> {
     let question = text.trim();
     if question.is_empty() {
-        return Err("질문을 입력해 주세요.".into());
+        return Err("Enter a question.".into());
     }
     api(&app)?.btw(id, question, &history).await.map_err(|e| e.to_string())
 }
@@ -332,11 +332,11 @@ async fn upload_paths(app: AppHandle, paths: Vec<String>) -> Result<Vec<Uploaded
     let mut out = Vec::with_capacity(paths.len());
     for raw in paths {
         let path = PathBuf::from(&raw);
-        let name = path.file_name().map_or_else(|| "파일".to_string(), |n| n.to_string_lossy().into_owned());
+        let name = path.file_name().map_or_else(|| "file".to_string(), |n| n.to_string_lossy().into_owned());
         let meta = match std::fs::metadata(&path) {
             Ok(meta) if meta.is_file() => meta,
             _ => {
-                out.push(failed(name, 0, "파일만 보낼 수 있습니다.".into()));
+                out.push(failed(name, 0, "Only files can be sent.".into()));
                 continue;
             }
         };
@@ -348,7 +348,7 @@ async fn upload_paths(app: AppHandle, paths: Vec<String>) -> Result<Vec<Uploaded
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(_) => {
-                out.push(failed(name, size, "파일을 읽지 못했습니다.".into()));
+                out.push(failed(name, size, "Couldn't read the file.".into()));
                 continue;
             }
         };
@@ -369,7 +369,7 @@ async fn upload_paths(app: AppHandle, paths: Vec<String>) -> Result<Vec<Uploaded
 #[tauri::command]
 async fn upload_bytes(app: AppHandle, request: Request<'_>) -> Result<Uploaded, String> {
     let InvokeBody::Raw(bytes) = request.body() else {
-        return Err("파일 내용을 읽지 못했습니다.".into());
+        return Err("Couldn't read the file contents.".into());
     };
     let raw = request
         .headers()
@@ -404,7 +404,7 @@ fn save_dir(app: &AppHandle) -> Result<PathBuf, String> {
         .path()
         .download_dir()
         .or_else(|_| app.path().home_dir().map(|h| h.join("Downloads")))
-        .map_err(|_| "다운로드 폴더를 찾을 수 없습니다.")?;
+        .map_err(|_| "Can't find the Downloads folder.")?;
     Ok(downloads.join("Airis"))
 }
 
@@ -419,10 +419,10 @@ struct Saved {
 async fn save_attachment(app: AppHandle, id: String, name: String) -> Result<Saved, String> {
     let bytes = api(&app)?.download(&id).await.map_err(|e| e.to_string())?;
     let dir = save_dir(&app)?;
-    std::fs::create_dir_all(&dir).map_err(|_| "저장 폴더를 만들지 못했습니다.")?;
+    std::fs::create_dir_all(&dir).map_err(|_| "Couldn't create the save folder.")?;
     let file = attachments::sanitize_name(&name);
     let path = attachments::unique_path(&dir, &file);
-    attachments::write_new(&path, &bytes).map_err(|_| "파일을 저장하지 못했습니다.")?;
+    attachments::write_new(&path, &bytes).map_err(|_| "Couldn't save the file.")?;
     Ok(Saved {
         path: path.to_string_lossy().into_owned(),
         openable: attachments::is_openable(&file),
@@ -434,24 +434,24 @@ async fn save_attachment(app: AppHandle, id: String, name: String) -> Result<Sav
 async fn open_saved(app: AppHandle, path: String, reveal: bool) -> Result<(), String> {
     let root = save_dir(&app)?
         .canonicalize()
-        .map_err(|_| "저장 폴더를 찾을 수 없습니다.")?;
+        .map_err(|_| "Can't find the save folder.")?;
     let target = Path::new(&path)
         .canonicalize()
-        .map_err(|_| "파일을 찾을 수 없습니다.")?;
+        .map_err(|_| "File not found.")?;
     if !target.starts_with(&root) || !target.is_file() {
-        return Err("저장 폴더의 파일만 열 수 있습니다.".into());
+        return Err("Only files in the save folder can be opened.".into());
     }
     let name = target.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
     if reveal {
         app.opener()
             .reveal_item_in_dir(&target)
-            .map_err(|_| "폴더를 열지 못했습니다.".to_string())
+            .map_err(|_| "Couldn't open the folder.".to_string())
     } else if attachments::is_openable(&name) {
         app.opener()
             .open_path(target.to_string_lossy(), None::<&str>)
-            .map_err(|_| "파일을 열지 못했습니다.".to_string())
+            .map_err(|_| "Couldn't open the file.".to_string())
     } else {
-        Err("이 종류의 파일은 앱에서 열지 않습니다. 폴더에서 확인해 주세요.".into())
+        Err("The app does not open this kind of file. Check it in the folder.".into())
     }
 }
 
@@ -480,13 +480,13 @@ async fn markdown(source: String) -> Vec<md::Node> {
 
 #[tauri::command]
 async fn open_link(app: AppHandle, url: String) -> Result<(), String> {
-    let parsed = Url::parse(&url).map_err(|_| "열 수 없는 주소입니다.")?;
+    let parsed = Url::parse(&url).map_err(|_| "This address can't be opened.")?;
     if !matches!(parsed.scheme(), "http" | "https" | "mailto") {
-        return Err("열 수 없는 주소입니다.".into());
+        return Err("This address can't be opened.".into());
     }
     app.opener()
         .open_url(parsed.as_str(), None::<&str>)
-        .map_err(|_| "주소를 열지 못했습니다.".to_string())
+        .map_err(|_| "Couldn't open the address.".to_string())
 }
 
 /// Registers the app ID used for notifications under the current user, so notifications show even for an exe that is not installed.
@@ -587,5 +587,5 @@ fn main() {
             docs::docs_graph,
         ])
         .run(tauri::generate_context!())
-        .expect("Airis를 시작할 수 없습니다");
+        .expect("Can't start Airis");
 }
