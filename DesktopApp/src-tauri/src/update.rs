@@ -147,9 +147,34 @@ fn stage(_app: &AppHandle, bytes: &[u8]) -> Result<PathBuf, Failure> {
     Ok(path)
 }
 
+/// 네트워크 드라이브에서 실행 중이면 바꾸지 않는다(이름 바꾸기가 실패할 수 있고, 바뀌는 것은 서버의 파일이다).
 #[cfg(windows)]
 fn manual_reason() -> Option<String> {
-    None
+    let exe = std::env::current_exe().ok()?;
+    on_network(&exe).then(|| {
+        manual_message("네트워크 드라이브에서 실행 중이라 자동으로 바꾸지 않습니다. Airis.exe를 PC의 폴더로 복사해 실행하세요.")
+    })
+}
+
+#[cfg(windows)]
+fn on_network(path: &Path) -> bool {
+    const DRIVE_REMOTE: u32 = 4;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDriveTypeW(root: *const u16) -> u32;
+    }
+    let text = path.to_string_lossy();
+    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    if text.starts_with(r"UNC\") || text.starts_with(r"\\") {
+        return true;
+    }
+    let mut chars = text.chars();
+    let (Some(letter), Some(':')) = (chars.next(), chars.next()) else {
+        return false;
+    };
+    let root: Vec<u16> = format!("{letter}:\\").encode_utf16().chain([0]).collect();
+    // SAFETY: NUL로 끝나는 UTF-16 문자열을 넘긴다.
+    unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
 }
 
 #[cfg(windows)]
