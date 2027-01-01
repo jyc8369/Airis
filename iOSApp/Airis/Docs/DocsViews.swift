@@ -1,0 +1,432 @@
+import AirisCore
+import SwiftUI
+import UIKit
+
+/// 문서 화면의 경로. 뒤로 가기는 NavigationStack이 맡는다.
+enum DocRoute: Hashable {
+    case folder([String])
+    case list(String, [String])
+    case note(String)
+    case graph
+}
+
+/// 대화 목록의 "문서" 버튼이 여는 화면.
+struct DocsScreen: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var model: DocsModel
+    @State private var path: [DocRoute] = DocsScreen.startPath
+    @State private var notice: String?
+
+    /// 시험용: AIRIS_TEST_DOCS=graph 또는 note:<경로>로 열린 화면을 정한다(DEBUG 빌드만).
+    static var startPath: [DocRoute] {
+        #if DEBUG
+        let value = ProcessInfo.processInfo.environment["AIRIS_TEST_DOCS"] ?? ""
+        if value == "graph" { return [.graph] }
+        if value.hasPrefix("note:") { return [.note(String(value.dropFirst(5)))] }
+        if value.hasPrefix("folder:") { return [.folder(value.dropFirst(7).split(separator: "/").map(String.init))] }
+        #endif
+        return []
+    }
+
+    init(config: ServerConfig?) {
+        _model = State(initialValue: DocsModel(config: config))
+    }
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            DocsHome(model: model, open: { path.append($0) }, back: { dismiss() })
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(for: DocRoute.self) { route in
+                    switch route {
+                    case .folder(let prefix):
+                        DocsFolderView(model: model, prefix: prefix, open: { path.append($0) })
+                    case .list(let title, let paths):
+                        DocsListView(model: model, title: title, paths: paths, open: { path.append($0) })
+                    case .note(let p):
+                        DocReaderView(model: model, path: p, open: { path.append($0) }, notice: $notice)
+                    case .graph:
+                        DocGraphView(model: model, open: { path.append(.note($0)) })
+                    }
+                }
+        }
+        .background(Style.background)
+        .task { await model.sync() }
+        .onChange(of: phase) { _, new in
+            if new == .active { Task { await model.sync() } }
+        }
+        .alert("문서", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
+            Button("확인") { notice = nil }
+        } message: {
+            Text(notice ?? "")
+        }
+    }
+}
+
+/// 문서 첫 화면: 받은 시각과 상태, 바로가기, 폴더, 그래프 버튼.
+struct DocsHome: View {
+    let model: DocsModel
+    let open: (DocRoute) -> Void
+    let back: () -> Void
+
+    var body: some View {
+        let entries = model.entries
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Button(action: back) {
+                    Image(systemName: "chevron.left").font(.system(size: 19, weight: .semibold)).frame(width: 40, height: 44)
+                }
+                .accessibilityLabel("뒤로")
+                Spacer()
+                Button { open(.graph) } label: {
+                    Label("그래프", systemImage: "point.3.connected.trianglepath.dotted").font(.callout)
+                        .frame(height: 44).padding(.horizontal, 10)
+                }
+                .disabled(model.notes.isEmpty)
+                .accessibilityIdentifier("docs-graph")
+            }
+            .padding(.horizontal, 8)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("문서").font(.system(.largeTitle, design: .default).weight(.bold))
+                    StatusLine(model: model)
+                    if !entries.isEmpty {
+                        shortcuts(entries)
+                        folders(entries)
+                    } else if model.status != .unsupported && model.status != .noServer {
+                        Text("받은 문서가 없습니다.").foregroundStyle(Style.secondary)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
+            }
+            .refreshable { await model.sync() }
+        }
+        .background(Style.background.ignoresSafeArea())
+    }
+
+    @ViewBuilder private func shortcuts(_ entries: [DocEntry]) -> some View {
+        let progress = DocsListing.inProgress(entries)
+        let plans = DocsListing.plans(entries)
+        let hold = model.entry("00 Home/보류.md")
+        HStack(spacing: 10) {
+            shortcut("진행 중", count: progress.count, color: .orange) {
+                open(.list("진행 중", progress.map(\.path)))
+            }
+            shortcut("계획", count: plans.count, color: .purple) {
+                open(.list("계획", plans.map(\.path)))
+            }
+            shortcut("보류", count: hold == nil ? 0 : 1, color: .gray) {
+                if let hold { open(.note(hold.path)) }
+            }
+        }
+    }
+
+    private func shortcut(_ title: String, count: Int, color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    Circle().fill(color).frame(width: 8, height: 8)
+                    Text(title).font(.callout.weight(.semibold))
+                }
+                Text("\(count)개").font(.caption).foregroundStyle(Style.secondary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 64)
+            .background(Style.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder private func folders(_ entries: [DocEntry]) -> some View {
+        let names = DocsListing.subfolders(entries, in: [])
+        Text("폴더").font(.footnote).foregroundStyle(Style.secondary).padding(.top, 6)
+        VStack(spacing: 0) {
+            ForEach(names, id: \.self) { name in
+                Button { open(.folder([name])) } label: {
+                    FolderRow(name: name, count: DocsListing.noteCount(entries, in: [name]))
+                }
+                .buttonStyle(.plain)
+                Hairline()
+            }
+        }
+        .background(Style.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
+/// "방금 받음 · 시각" 또는 연결 안 됨 배너.
+struct StatusLine: View {
+    let model: DocsModel
+
+    var body: some View {
+        switch model.status {
+        case .noServer:
+            banner("서버 주소를 먼저 설정하세요.", color: Style.secondary)
+        case .unsupported:
+            banner("서버가 문서 기능을 지원하지 않습니다", color: Style.error)
+        case .offline(let message):
+            VStack(alignment: .leading, spacing: 8) {
+                banner("연결 안 됨, 저장된 문서를 보는 중", color: .orange)
+                Text(message).font(.caption).foregroundStyle(Style.secondary)
+                if let t = model.fetchedAt { Text("마지막으로 받은 시각 \(stamp(t))").font(.caption).foregroundStyle(Style.secondary) }
+            }
+        case .syncing:
+            Text("받는 중…").font(.subheadline).foregroundStyle(Style.secondary)
+        case .idle, .synced:
+            if let t = model.fetchedAt {
+                HStack(spacing: 6) {
+                    Circle().fill(.green).frame(width: 8, height: 8)
+                    Text("방금 받음 · \(stamp(t))").font(.subheadline).foregroundStyle(Style.secondary)
+                }
+            }
+        }
+    }
+
+    private func banner(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(color)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(Style.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+func stamp(_ date: Date) -> String {
+    date.formatted(.dateTime.year().month().day().hour().minute())
+}
+
+struct FolderRow: View {
+    let name: String
+    let count: Int
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "folder.fill").foregroundStyle(Style.secondary)
+            Text(name).foregroundStyle(Style.primary)
+            Spacer()
+            Text("\(count)").foregroundStyle(Style.secondary).monospacedDigit()
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(Style.muted)
+        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: 52)
+        .contentShape(Rectangle())
+    }
+}
+
+/// 폴더 안: 하위 폴더와 노트.
+struct DocsFolderView: View {
+    let model: DocsModel
+    let prefix: [String]
+    let open: (DocRoute) -> Void
+
+    var body: some View {
+        let entries = model.entries
+        let folders = DocsListing.subfolders(entries, in: prefix)
+        let notes = DocsListing.notesDirectly(entries, in: prefix)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if !folders.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(folders, id: \.self) { name in
+                            Button { open(.folder(prefix + [name])) } label: {
+                                FolderRow(name: name, count: DocsListing.noteCount(entries, in: prefix + [name]))
+                            }
+                            .buttonStyle(.plain)
+                            Hairline()
+                        }
+                    }
+                    .background(Style.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                NoteList(notes: notes, open: open)
+            }
+            .padding(20)
+        }
+        .background(Style.background.ignoresSafeArea())
+        .navigationTitle(prefix.last ?? "")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarColorScheme(.dark, for: .navigationBar)
+    }
+}
+
+/// 바로가기 목록(진행 중, 계획).
+struct DocsListView: View {
+    let model: DocsModel
+    let title: String
+    let paths: [String]
+    let open: (DocRoute) -> Void
+
+    var body: some View {
+        let notes = paths.compactMap(model.entry)
+        ScrollView {
+            NoteList(notes: notes, open: open).padding(20)
+        }
+        .background(Style.background.ignoresSafeArea())
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarColorScheme(.dark, for: .navigationBar)
+    }
+}
+
+struct NoteList: View {
+    let notes: [DocEntry]
+    let open: (DocRoute) -> Void
+
+    var body: some View {
+        if notes.isEmpty {
+            Text("문서가 없습니다.").foregroundStyle(Style.secondary)
+        } else {
+            VStack(spacing: 0) {
+                ForEach(notes, id: \.path) { note in
+                    Button { open(.note(note.path)) } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(DocPath.noteName(note.path)).foregroundStyle(Style.primary)
+                            Text(DocPath.folders(note.path).joined(separator: " / ")).font(.caption).foregroundStyle(Style.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    Hairline()
+                }
+            }
+            .background(Style.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+    }
+}
+
+/// 문서 읽기. 머리말은 숨기고, [[링크]]는 문서 사이를 옮긴다(뒤로 가기는 화면 스택).
+struct DocReaderView: View {
+    let model: DocsModel
+    let path: String
+    let open: (DocRoute) -> Void
+    @Binding var notice: String?
+
+    var body: some View {
+        let source = model.body(path) ?? ""
+        let text = DocFrontmatter.split(source).body
+        let entry = model.entry(path)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(DocPath.folders(path).joined(separator: " / ") + (entry.map { " · \(stamp(Date(timeIntervalSince1970: TimeInterval($0.modified))))" } ?? ""))
+                    .font(.caption).foregroundStyle(Style.secondary)
+                if model.body(path) == nil {
+                    Text("이 문서는 저장본에 없습니다.").foregroundStyle(Style.error)
+                }
+                DocBlocks(model: model, blocks: parseDocMarkdown(text), open: open, notice: $notice)
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(Style.background.ignoresSafeArea())
+        .navigationTitle(DocPath.noteName(path))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarColorScheme(.dark, for: .navigationBar)
+        .environment(\.openURL, OpenURLAction { url in
+            if url.scheme == "airis-wiki" {
+                let raw = String(url.absoluteString.dropFirst("airis-wiki:".count))
+                let name = raw.removingPercentEncoding ?? raw
+                if let target = model.note(named: name) {
+                    open(.note(target.path))
+                } else {
+                    notice = "‘\(name)’ 문서를 찾을 수 없습니다."
+                }
+                return .handled
+            }
+            return .systemAction
+        })
+    }
+}
+
+struct DocBlocks: View {
+    let model: DocsModel
+    let blocks: [DocBlock]
+    let open: (DocRoute) -> Void
+    @Binding var notice: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                view(block)
+            }
+        }
+        .font(.callout)
+        .foregroundStyle(Style.primary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func view(_ block: DocBlock) -> some View {
+        switch block {
+        case .heading(let level, let text):
+            Text(inline(text))
+                .font(level <= 1 ? .title.weight(.bold) : level == 2 ? .title2.weight(.semibold) : .title3.weight(.semibold))
+                .padding(.top, level <= 2 ? 8 : 2)
+        case .paragraph(let text):
+            Text(inline(text)).lineSpacing(4).textSelection(.enabled)
+        case .item(let marker, let depth, let text):
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(marker).foregroundStyle(Style.secondary).monospacedDigit()
+                Text(inline(text)).lineSpacing(4)
+            }
+            .padding(.leading, CGFloat(depth) * 18)
+        case .quote(let text):
+            Text(inline(text))
+                .foregroundStyle(Style.secondary)
+                .padding(.leading, 12)
+                .overlay(alignment: .leading) { Rectangle().fill(Style.muted).frame(width: 3) }
+        case .code(let language, let code):
+            VStack(alignment: .leading, spacing: 6) {
+                Text(language.isEmpty ? "코드" : language).font(.caption).foregroundStyle(Style.secondary).fontDesign(.monospaced)
+                ScrollView(.horizontal) {
+                    Text(code).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Style.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        case .table(let header, let rows):
+            ScrollView(.horizontal) {
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
+                    GridRow {
+                        ForEach(Array(header.enumerated()), id: \.offset) { _, c in
+                            Text(inline(c)).font(.callout.weight(.semibold)).foregroundStyle(Style.secondary)
+                        }
+                    }
+                    Divider().gridCellUnsizedAxes(.horizontal)
+                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                        GridRow {
+                            ForEach(Array(row.enumerated()), id: \.offset) { _, c in
+                                Text(inline(c))
+                            }
+                        }
+                    }
+                }
+            }
+        case .rule:
+            Hairline()
+        case .image(let ref):
+            DocImage(model: model, ref: ref)
+        }
+    }
+}
+
+/// 그림 삽입. 저장본에 있는 파일만 그린다. 없으면 이름을 적는다.
+struct DocImage: View {
+    let model: DocsModel
+    let ref: DocImageRef
+
+    var body: some View {
+        if let url = model.imageURL(named: ref.name), let image = UIImage(contentsOfFile: url.path) {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: ref.width.map { CGFloat($0) } ?? .infinity)
+                .accessibilityLabel(ref.name)
+        } else {
+            Text("그림 없음: \(ref.name)").font(.caption).foregroundStyle(Style.muted)
+        }
+    }
+}

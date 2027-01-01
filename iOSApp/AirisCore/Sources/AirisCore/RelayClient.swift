@@ -131,7 +131,7 @@ private final class StreamDelegate: NSObject, URLSessionDataDelegate, @unchecked
 
 public struct RelayClient: RelayAPI {
     private let config: ServerConfig
-    private static let shared = URLSession(configuration: configuration(timeout: 30), delegate: NoRedirect(), delegateQueue: nil)
+    static let shared = URLSession(configuration: configuration(timeout: 30), delegate: NoRedirect(), delegateQueue: nil)
 
     public init(_ config: ServerConfig) {
         self.config = config
@@ -148,7 +148,7 @@ public struct RelayClient: RelayAPI {
         return c
     }
 
-    private func request(_ method: String, _ path: String, body: [String: String]? = nil) throws -> URLRequest {
+    func request(_ method: String, _ path: String, body: [String: String]? = nil) throws -> URLRequest {
         guard let url = URL(string: config.baseURL.absoluteString + path) else { throw URLError(.badURL) }
         var r = URLRequest(url: url)
         r.httpMethod = method
@@ -160,7 +160,7 @@ public struct RelayClient: RelayAPI {
     }
 
     @discardableResult
-    private func call(_ r: URLRequest) async throws -> Data {
+    func call(_ r: URLRequest) async throws -> Data {
         let (data, response) = try await Self.shared.data(for: r)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else { throw serverError(status, data) }

@@ -47,7 +47,7 @@ struct MarkdownView: View {
     }
 }
 
-private func inline(_ text: String) -> AttributedString {
+func inline(_ text: String) -> AttributedString {
     var out = AttributedString()
     for span in parseInline(text) {
         var piece = AttributedString(span.text)
