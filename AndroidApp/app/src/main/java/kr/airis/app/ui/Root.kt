@@ -86,7 +86,7 @@ fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications:
         }
     }
 
-    Surface(Modifier.fillMaxSize(), color = Color.Black) {
+    Surface(Modifier.fillMaxSize(), color = Bg) {
         Box(Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
             val chat = state.chat
             when {

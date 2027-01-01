@@ -19,9 +19,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kr.airis.core.Engine
 
-val Surface1 = Color(0xFF141416)
-val Surface2 = Color(0xFF212124)
-val Line = Color(0xFF2C2C30)
+val Bg = Color(0xFF191919)
+val Surface1 = Color(0xFF222224)
+val Surface2 = Color(0xFF2B2B2E)
+val Line = Color(0xFF37373B)
 val Dim = Color(0xFF8E8E93)
 val Ink = Color(0xFFEDEDEF)
 val ErrorRed = Color(0xFFFF6B6B)
@@ -62,10 +63,10 @@ fun AirisTheme(content: @Composable () -> Unit) {
             primary = Ink, onPrimary = Color.Black,
             primaryContainer = Surface2, onPrimaryContainer = Ink,
             secondaryContainer = Surface2, onSecondaryContainer = Ink,
-            background = Color.Black, onBackground = Ink,
-            surface = Color.Black, onSurface = Ink, onSurfaceVariant = Dim,
+            background = Bg, onBackground = Ink,
+            surface = Bg, onSurface = Ink, onSurfaceVariant = Dim,
             surfaceVariant = Surface2,
-            surfaceContainerLowest = Color.Black, surfaceContainerLow = Surface1,
+            surfaceContainerLowest = Bg, surfaceContainerLow = Surface1,
             surfaceContainer = Surface1, surfaceContainerHigh = Surface1, surfaceContainerHighest = Surface2,
             outline = Line, outlineVariant = Line, error = ErrorRed,
         ),

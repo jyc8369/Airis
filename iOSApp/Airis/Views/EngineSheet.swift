@@ -84,7 +84,7 @@ struct EngineSheet: View {
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
-        .presentationBackground(Color(white: 0.08))
+        .presentationBackground(Color(white: 0.135))
     }
 
     private func selectModel(_ id: String?, options: [ModelOption]) {

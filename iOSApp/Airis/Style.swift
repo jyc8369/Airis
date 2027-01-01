@@ -2,7 +2,7 @@ import AirisCore
 import SwiftUI
 
 enum Style {
-    static let background = Color.black
+    static let background = Color(red: 25.0 / 255, green: 25.0 / 255, blue: 25.0 / 255) // #191919
     static let primary = Color.white
     static let secondary = Color.white.opacity(0.58)
     static let muted = Color.white.opacity(0.36)

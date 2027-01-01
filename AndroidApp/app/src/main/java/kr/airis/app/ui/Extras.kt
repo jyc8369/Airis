@@ -269,7 +269,7 @@ fun AgentsScreen(agents: List<Agent>, rootName: String, rootSubtitle: String, on
     val pickedRow = picked?.let { id -> tree.rows.firstOrNull { it.id == id } }
 
     Column(
-        Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(WindowInsets.safeDrawing),
+        Modifier.fillMaxSize().background(Bg).windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClickLabel = "뒤로 가기", onClick = onClose), contentAlignment = Alignment.Center) {

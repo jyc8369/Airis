@@ -130,7 +130,7 @@ struct ContextReport: View {
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
-        .presentationBackground(Color(white: 0.08))
+        .presentationBackground(Color(white: 0.135))
     }
 
     private func info(_ name: String, _ value: String) -> some View {

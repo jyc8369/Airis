@@ -127,7 +127,7 @@ private fun Table(table: Block.Table) {
     Box(Modifier.horizontalScroll(rememberScrollState())) {
         Column(Modifier.clip(MaterialTheme.shapes.extraSmall).border(1.dp, Line, MaterialTheme.shapes.extraSmall)) {
             (listOf(table.header) + table.rows).forEachIndexed { r, row ->
-                Row(Modifier.background(if (r == 0) Surface2 else Color.Black)) {
+                Row(Modifier.background(if (r == 0) Surface2 else Bg)) {
                     row.forEachIndexed { i, cell ->
                         Text(
                             inline(cell),

@@ -141,11 +141,11 @@ struct AgentsSheet: View {
             AgentDetailSheet(agentID: pick.id, tree: tree, rootName: rootName)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
-                .presentationBackground(Color(white: 0.08))
+                .presentationBackground(Color(white: 0.135))
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .presentationBackground(Color(white: 0.08))
+        .presentationBackground(Color(white: 0.135))
     }
 }
 
