@@ -46,6 +46,7 @@ async fn rig() -> Rig {
         manager: manager.clone(),
         bind: address,
         apk: dir.join("airis.apk"),
+        updates: dir.join("updates"),
         vault: dir.join("vault"),
         stop: stopped,
         models: Sources::new(&dir),

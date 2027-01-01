@@ -93,6 +93,7 @@ fn rig() -> Rig {
         manager: manager.clone(),
         bind: BIND.parse().unwrap(),
         apk: dir.join("airis.apk"),
+        updates: dir.join("updates"),
         vault: dir.join("vault"),
         stop: stopped,
         models,

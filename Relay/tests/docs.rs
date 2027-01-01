@@ -65,6 +65,7 @@ fn rig(dir: &Path, vault: PathBuf) -> Router {
         manager,
         bind: BIND.parse().unwrap(),
         apk: dir.join("airis.apk"),
+        updates: dir.join("updates"),
         vault,
         stop: stopped,
         models,

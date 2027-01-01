@@ -45,6 +45,8 @@ not_found 404, busy 409, invalid 400, unsupported 400, too_large 413, full 429, 
 | DELETE /v1/push/devices | `{"platform","token"}` | `{"ok":true}`. 없는 기기를 지워도 `ok` |
 | GET /v1/docs | | `{"revision":"<sha256 hex>","files":[{"path","hash","size","modified"}]}`, 문서 (아래) |
 | GET /v1/docs/file?path=<percent-encoded> | | 파일 바이트(종류는 확장자에 따름), 문서 (아래) |
+| GET /v1/updates | | 게시된 업데이트 목록 `{"android"?,"windows"?,"macos"?}`, 업데이트 (아래) |
+| GET /v1/updates/{android\|windows\|macos} | | 업데이트 파일 바이트(`application/octet-stream`), 없으면 404, 업데이트 (아래) |
 
 ## 첨부 파일
 
@@ -205,4 +207,22 @@ curl -X POST http://100.64.0.1:8788/v1/push/devices -H 'Content-Type: applicatio
 ```
 curl 'http://100.64.0.1:8788/v1/docs'
 curl -G 'http://100.64.0.1:8788/v1/docs/file' --data-urlencode 'path=00 Home/Airis.md'
+```
+
+## 업데이트 (읽기 전용)
+
+앱이 새 버전을 받는 곳이다. 배포는 이 서버가 맡는다(GitHub Releases는 쓰지 않는다). iOS는 TestFlight가 맡으므로 없다. 위 "No token" 규칙을 그대로 따른다.
+
+- `GET /v1/updates`: 게시된 플랫폼만 키로 든다. 게시된 것이 없으면 `{}`다.
+  `{"android":{"version":"0.1.2","code":6,"size":123,"sha256":"<hex>"},"windows":{"version":"0.1.2","size":123,"sha256":"<hex>"},"macos":{...}}`
+  `version`은 `A.B.C`이고, `code`(versionCode)는 android에만 있다. `size`는 바이트, `sha256`은 파일 내용의 sha256 hex다.
+  플랫폼은 `manifest.json`에 항목이 있고 파일 크기가 그 `size`와 같을 때만 든다. 게시 중이거나 파일이 맞지 않으면 그 플랫폼은 없는 것으로 본다.
+- `GET /v1/updates/{android|windows|macos}`: 파일 바이트를 흘려 보낸다. `Content-Type`은 `application/octet-stream`이고 `Content-Length`가 붙는다. 목록에 없는 플랫폼, 알 수 없는 이름, 없는 파일, 크기가 다른 파일은 404다. 내려받기 동시 수는 `/apk`와 합쳐 4개로 제한하며, 넘으면 429 `full`이다.
+- 게시 폴더는 `AIRIS_UPDATES_DIR`(기본 `/root/Airis/Relay/dist/updates`)이다. 안에 `manifest.json`과 `android.apk`, `windows.exe`, `macos.dmg`가 있다. 서버는 읽기만 하고, 게시는 `tools/publish_update.py`가 한다.
+- 게시: `python3 tools/publish_update.py <android|windows|macos> <파일> <버전> [--code N] [--dir 폴더] [--apk 파일]`. 파일은 임시 이름으로 복사한 뒤 이름을 바꾸고, `manifest.json`은 원자적으로 바꾼다. android는 `--code`가 필수이고, 같은 파일을 폴더의 상위 폴더 `airis.apk`(`/apk` 주소용)에도 둔다.
+- 서버 코드 버전 0.1.2에서 생겼다. `/v1/health`의 `api`는 `0.1`로 그대로다.
+
+```
+curl 'http://100.64.0.1:8788/v1/updates'
+curl -o airis.apk 'http://100.64.0.1:8788/v1/updates/android'
 ```

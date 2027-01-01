@@ -94,6 +94,7 @@ async fn run() -> Result<(), String> {
         manager: manager.clone(),
         bind: address,
         apk: var("AIRIS_RELAY_APK", "/var/lib/airis-relay/airis.apk").into(),
+        updates: var("AIRIS_UPDATES_DIR", "/root/Airis/Relay/dist/updates").into(),
         vault: var("AIRIS_VAULT", "/root/Airis/Airis-Vault").into(),
         stop: stopped,
         models: Sources::new(cwd),

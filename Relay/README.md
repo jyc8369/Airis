@@ -67,6 +67,7 @@ Environment=AIRIS_RELAY_PROMPT_FILE=/etc/airis-relay/prompt.txt
 | `AIRIS_RELAY_CWD` | 서버의 현재 폴더 (CLI의 작업 폴더) |
 | `AIRIS_VAULT` | `/root/Airis/Airis-Vault` (`GET /v1/docs`, 읽기 전용) |
 | `AIRIS_RELAY_APK` | `/var/lib/airis-relay/airis.apk` (`GET /apk`, 주소 검사만) |
+| `AIRIS_UPDATES_DIR` | `/root/Airis/Relay/dist/updates` (`GET /v1/updates`, 앱 업데이트 파일. 게시는 `tools/publish_update.py`) |
 | `AIRIS_RELAY_PROMPT_FILE` | 없음 (아래 "추가 안내") |
 | `AIRIS_RELAY_FCM_FILE` | `/etc/airis-relay/push/fcm-service-account.json` (빈 값이면 끔) |
 | `AIRIS_RELAY_APNS_FILE` | `/etc/airis-relay/push/apns.json` (빈 값이면 끔) |

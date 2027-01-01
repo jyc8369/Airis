@@ -26,7 +26,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::{Semaphore, oneshot, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
 
 use crate::access::{self, Refusal};
 use crate::adapter::{Done, Event};
@@ -34,6 +34,7 @@ use crate::attachments::MAX_BYTES as MAX_UPLOAD;
 use crate::docs;
 use crate::models::{Models, Sources};
 use crate::push::{self, Platform, Push};
+use crate::updates;
 use crate::sessions::{Engine, Error, Manager, Notice, Update};
 use crate::usage::Usage;
 
@@ -54,6 +55,8 @@ pub struct Config {
     /// 서버가 묶은 주소. Host 헤더 검사에 쓴다.
     pub bind: SocketAddr,
     pub apk: PathBuf,
+    /// 업데이트 게시 폴더(`AIRIS_UPDATES_DIR`). 없으면 업데이트 목록은 빈 객체다.
+    pub updates: PathBuf,
     /// 문서 볼트 폴더(`AIRIS_VAULT`). 없으면 문서 목록은 빈 목록이다.
     pub vault: PathBuf,
     /// `true`가 되면 열린 이벤트 흐름을 끝낸다.
@@ -68,6 +71,7 @@ struct App {
     manager: Manager,
     bind: SocketAddr,
     apk: PathBuf,
+    updates: PathBuf,
     vault: PathBuf,
     stop: watch::Receiver<bool>,
     models: Models,
@@ -136,6 +140,7 @@ pub fn router(config: Config) -> Router {
         manager: config.manager,
         bind: config.bind,
         apk: config.apk,
+        updates: config.updates,
         vault: config.vault,
         stop: config.stop,
         models: Models::new(config.models),
@@ -150,6 +155,8 @@ pub fn router(config: Config) -> Router {
     Router::new()
         .route("/v1/health", get(health))
         .route("/apk", get(apk))
+        .route("/v1/updates", get(updates_list))
+        .route("/v1/updates/{platform}", get(update_file))
         .route("/v1/docs", get(docs_list))
         .route("/v1/docs/file", get(docs_file))
         .route("/v1/conversations", get(list).post(create))
@@ -648,16 +655,72 @@ async fn apk(State(app): Shared) -> Response {
     if !meta.is_file() {
         return missing();
     }
-    let chunks = stream::try_unfold((file.take(meta.len()), permit), |(mut file, permit)| async move {
+    let mut response = stream_file(file, meta.len(), permit);
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/vnd.android.package-archive"));
+    headers.insert(header::CONTENT_DISPOSITION, HeaderValue::from_static("attachment; filename=\"airis.apk\""));
+    response
+}
+
+/// 파일을 조각으로 흘려 보낸다. 길이는 `len`만큼이고, 응답이 끝나거나 버려질 때 `permit`이 풀린다.
+fn stream_file(file: tokio::fs::File, len: u64, permit: OwnedSemaphorePermit) -> Response {
+    let chunks = stream::try_unfold((file.take(len), permit), |(mut file, permit)| async move {
         let mut chunk = vec![0; 64 * 1024];
         let n = file.read(&mut chunk).await?;
         chunk.truncate(n);
         Ok::<_, io::Error>((n > 0).then(|| (Bytes::from(chunk), (file, permit))))
     });
     let mut response = Body::from_stream(chunks).into_response();
-    let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/vnd.android.package-archive"));
-    headers.insert(header::CONTENT_DISPOSITION, HeaderValue::from_static("attachment; filename=\"airis.apk\""));
-    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(meta.len()));
+    response.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(len));
     response
+}
+
+/// 업데이트 목록. 게시된 것이 없으면 빈 객체다. 내용이 자주 바뀌므로 저장하지 않는다.
+async fn updates_list(State(app): Shared) -> Response {
+    let dir = app.updates.clone();
+    match tokio::task::spawn_blocking(move || updates::published(&dir)).await {
+        Ok(Ok(map)) => no_store(Json(Value::Object(map)).into_response()),
+        _ => Failed::from(Error::Storage).into_response(),
+    }
+}
+
+/// 플랫폼의 업데이트 파일 하나. 목록에 없는 플랫폼, 없는 파일, 크기가 다른 파일은 모두 404다.
+async fn update_file(State(app): Shared, UrlPath(platform): UrlPath<String>) -> Response {
+    let missing = || problem(StatusCode::NOT_FOUND, "not_found", "파일이 없습니다.");
+    let Some(name) = updates::file_name(&platform) else {
+        return missing();
+    };
+    let dir = app.updates.clone();
+    let listed = match tokio::task::spawn_blocking({
+        let platform = platform.clone();
+        move || updates::published(&dir).map(|map| map.get(&platform).and_then(|e| e["size"].as_u64()))
+    })
+    .await
+    {
+        Ok(Ok(Some(size))) => size,
+        Ok(Ok(None)) => return missing(),
+        _ => return Failed::from(Error::Storage).into_response(),
+    };
+    let Ok(permit) = app.downloads.clone().try_acquire_owned() else {
+        return problem(StatusCode::TOO_MANY_REQUESTS, "full", "내려받는 연결이 너무 많습니다.");
+    };
+    let path = app.updates.join(name);
+    let opened = tokio::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&path)
+        .await;
+    let Ok(file) = opened else {
+        return missing();
+    };
+    // 목록을 읽은 뒤 파일이 바뀌었으면(게시 중) 없는 것으로 본다.
+    let Ok(meta) = file.metadata().await else {
+        return missing();
+    };
+    if !meta.is_file() || meta.len() != listed {
+        return missing();
+    }
+    let mut response = stream_file(file, listed, permit);
+    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
+    no_store(response)
 }

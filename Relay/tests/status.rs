@@ -66,6 +66,7 @@ fn rig() -> Rig {
         manager,
         bind: BIND.parse().unwrap(),
         apk: dir.join("airis.apk"),
+        updates: dir.join("updates"),
         vault: dir.join("vault"),
         stop: stopped,
         models: Sources::new(&dir),

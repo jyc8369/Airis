@@ -12,4 +12,5 @@ pub mod proc;
 pub mod push;
 pub mod serve;
 pub mod sessions;
+pub mod updates;
 pub mod usage;

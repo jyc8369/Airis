@@ -282,6 +282,7 @@ fn app(dir: &Path, push: Push) -> (Router, Manager) {
         manager: manager.clone(),
         bind: BIND.parse().unwrap(),
         apk: dir.join("airis.apk"),
+        updates: dir.join("updates"),
         vault: dir.join("vault"),
         stop: stopped,
         models,
