@@ -50,5 +50,19 @@ For `update` the server puts the package into params: `{"package":{"version":"<m
 Host: reject absolute paths, `..`, backslashes, drive letters; verify every sha256 before touching anything; copy `extension_dir` to `<extension_dir>.prev`; write files in place (do not rename the folder, Chrome holds it); delete files not in the package; reply; then send `{"type":"reload"}` to the extension. On failure restore from `.prev` and reply `UPDATE_FAILED`.
 
 ## Error codes
-`NOT_CONNECTED`, `TIMEOUT`, `PROTOCOL_MISMATCH`, `NO_TAB`, `BLOCKED_PAGE` (chrome://, web store: Chrome refuses the debugger), `DIALOG_OPEN`, `TAB_TAKEN`, `STALE_REF`, `UPDATE_FAILED`, `BAD_REQUEST`, `INTERNAL`.
+`NOT_CONNECTED`, `TIMEOUT`, `PROTOCOL_MISMATCH`, `NO_TAB`, `BLOCKED_PAGE` (chrome://, web store: Chrome refuses the debugger), `DIALOG_OPEN`, `TAB_TAKEN`, `STALE_REF`, `STOPPED`, `UPDATE_FAILED`, `BAD_REQUEST`, `INTERNAL`.
 Tool failures are MCP results with `isError: true` and text `CODE: message`.
+
+## Tools (stage 2)
+Input goes through `chrome.debugger` `Input.*` so events are trusted. Works on background tabs too. `ref` comes from the last `read` of that tab; a ref that no longer resolves (or belongs to a previous document) is `STALE_REF`. The element is scrolled into view before use.
+- `click` `{tab_id?, ref? | x?, y?, button?:"left"|"right"|"middle", count?:1|2}` (exactly one of ref or x+y; x,y are CSS pixels of the viewport) -> `{tab_id,url,title,dialog_open?:true}`
+- `type` `{tab_id?, ref?, text, clear?:boolean, submit?:boolean}`: focuses `ref` if given, `clear` replaces the current value, `submit` presses Enter afterwards. Any Unicode, Korean included. Newlines in text are inserted as newlines. -> `{tab_id,url,title}`
+- `key` `{tab_id?, key}`: one key or chord such as "Enter", "Tab", "Escape", "Backspace", "ArrowDown", "PageDown", "Control+a", "Shift+Tab" -> `{tab_id,url,title}`
+- `scroll` `{tab_id?, ref? , direction?:"up"|"down"|"left"|"right", amount?}`: with only `ref`, scroll it into view; with direction, scroll by `amount` CSS pixels (default 600) at `ref` or the viewport centre -> `{tab_id,scroll_x,scroll_y}`
+- `select` `{tab_id?, ref, value}`: native `<select>`, value matches option value or visible label; fires input and change -> `{value,label}`; no match is `BAD_REQUEST`
+- `wait` `{tab_id?, text? , gone?, ms?, timeout_ms?}` (exactly one of text, gone, ms): wait until visible page text contains `text`, no longer contains `gone`, or `ms` passed. timeout default 10000, max 30000 -> `TIMEOUT` -> `{tab_id}`
+A click or key that opens a JavaScript dialog must still return (with `dialog_open:true`), never hang. Handling dialogs is stage 3; until then the agent can only close the tab.
+A click that opens a new tab does not change which tab the caller is using; `tabs list` shows it.
+
+## Stop button
+The popup has a "중지" button: abort every running command (they fail with `STOPPED`), detach the debugger from all tabs. The next command works normally.

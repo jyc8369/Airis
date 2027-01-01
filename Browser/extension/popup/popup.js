@@ -55,6 +55,14 @@ document.getElementById("site").addEventListener("change", async (e) => {
   await chrome.storage.local.set({ excluded });
 });
 
+// 중지: abort every running command (they fail with STOPPED) and detach the debugger from all tabs.
+document.getElementById("stop").addEventListener("click", () => {
+  chrome.runtime.sendMessage({ type: "airis-stop" }, (res) => {
+    const msg = chrome.runtime.lastError || !res ? "중지하지 못했습니다" : `중지했습니다 (진행 중이던 명령 ${res.stopped}개)`;
+    document.getElementById("stopped").textContent = msg;
+  });
+});
+
 refreshStatus();
 refreshDark();
 setInterval(refreshStatus, 1000);

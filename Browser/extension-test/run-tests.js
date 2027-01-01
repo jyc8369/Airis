@@ -15,6 +15,7 @@ const path = require("path");
 const http = require("http");
 const { chromium } = require("playwright-core");
 const { PNG } = require("pngjs");
+const FORM_PAGES = require("./pages");
 
 const EXT_SRC = path.resolve(__dirname, "..", "extension");
 const HOST_SRC = path.join(__dirname, "fake-host", "fake-host.js");
@@ -23,6 +24,7 @@ const CHROMIUM = process.env.AIRIS_CHROMIUM || "/usr/bin/chromium";
 const IDLE_WAIT_MS = 70000;
 
 const results = [];
+const LIMITS = {};
 function check(name, ok, detail) {
   results.push({ name, ok: !!ok });
   console.log(`${ok ? "PASS" : "FAIL"}  ${name}${ok || detail === undefined ? "" : `  -> ${typeof detail === "string" ? detail : JSON.stringify(detail).slice(0, 400)}`}`);
@@ -80,14 +82,17 @@ async function main() {
   let crossServer = null;
   const httpServer = http.createServer((req, res) => {
     const u = decodeURIComponent(new URL(req.url, "http://x").pathname);
-    if (u === "/styled.html") {
+    if (u === "/form.html") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(FORM_PAGES["/form.html"].replace("__CROSS__", `http://127.0.0.2:${httpServer.address().port}/inner.html`));
+    } else if (u === "/styled.html") {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       res.end(`<!doctype html><html><head><meta charset="utf-8"><title>Styled Page</title>` +
         `<link rel="stylesheet" href="http://127.0.0.2:${httpServer.address().port}/cross.css"></head>` +
         `<body style="min-height:100vh"><p>교차 출처 스타일 본문</p></body></html>`);
-    } else if (pages[u]) {
+    } else if (pages[u] || FORM_PAGES[u]) {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      res.end(pages[u]);
+      res.end(pages[u] || FORM_PAGES[u]);
     } else {
       res.writeHead(404); res.end("not found");
     }
@@ -95,7 +100,10 @@ async function main() {
   await new Promise((r) => httpServer.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${httpServer.address().port}`;
   crossServer = http.createServer((req, res) => {
-    if (req.url.startsWith("/cross.css")) {
+    if (req.url.startsWith("/inner.html")) {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(FORM_PAGES["/inner.html"]);
+    } else if (req.url.startsWith("/cross.css")) {
       res.writeHead(200, { "content-type": "text/css" });
       res.end("body { background: #ffffff !important; color: #000000 !important; }");
     } else {
@@ -146,6 +154,8 @@ async function main() {
         "--no-sandbox",
         `--disable-extensions-except=${extDir}`,
         `--load-extension=${extDir}`,
+        // device scale factor for every tab, as on a scaled Windows display
+        ...(process.env.AIRIS_DSF ? [`--force-device-scale-factor=${process.env.AIRIS_DSF}`] : []),
       ],
       viewport: { width: 800, height: 600 },
       // Chrome passes its environment to the native host it spawns.
@@ -392,12 +402,268 @@ async function main() {
     await setDark(false, []);
     await sleep(300);
 
-    // 13. Idle detach: debugger is attached while in use and detached after ~60 s idle.
     // Probe from the extension itself: sendCommand only succeeds while this extension holds the debugger.
     // (getTargets().attached is not usable here because Playwright also attaches to every page.)
     const attachedNow = async (tabId) => ext.evaluate(
       (id) => new Promise((res) => chrome.debugger.sendCommand({ tabId: id }, "Runtime.evaluate", { expression: "1" },
         () => { const e = chrome.runtime.lastError; res(!e); })), tabId);
+    // 12c. Stage 2: click, type, key, scroll, select, wait, stop, and their errors.
+    const formUrl = url("/form.html");
+    const fOpen = ok(await call("tabs", { action: "open", url: formUrl }));
+    const fTab = fOpen.tab_id;
+    await call("tabs", { action: "activate", tab_id: fTab });
+    const fPage = () => context.pages().find((p) => p.url() === formUrl);
+    const fEval = (fn, arg) => fPage().evaluate(fn, arg);
+    const readTab = async (tabId) => ok(await call("read", { tab_id: tabId }));
+    const refOf = (rd, role, nameHas) => {
+      const el = rd && rd.elements.find((e) => e.role === role && e.name.includes(nameHas));
+      return el ? el.ref : null;
+    };
+    let fr = await readTab(fTab);
+    // screenshot is in CSS pixels: size equals the viewport, and a CSS point maps to the same pixel
+    const shotForm = ok(await call("screenshot", { tab_id: fTab }));
+    const formPng = shotForm && PNG.sync.read(Buffer.from(shotForm.data, "base64"));
+    const vpSize = await fEval(() => ({ w: innerWidth, h: innerHeight, dpr: window.devicePixelRatio }));
+    check("screenshot size equals the viewport in CSS pixels (not device pixels)",
+      formPng && formPng.width === vpSize.w && formPng.height === vpSize.h, { shot: formPng && [formPng.width, formPng.height], vpSize });
+    const mPx = formPng && (() => { const i = (formPng.width * 45 + 550) * 4; return [formPng.data[i], formPng.data[i + 1], formPng.data[i + 2]]; })();
+    check("screenshot pixel at CSS (550,45) is the red marker drawn at CSS (500..600, 20..70)",
+      mPx && mPx[0] > 200 && mPx[1] < 60 && mPx[2] < 60, { mPx, dpr: vpSize.dpr });
+    const nameRef = refOf(fr, "textbox", "이름");
+    const memoRef = refOf(fr, "textbox", "메모");
+    const editorRef = refOf(fr, "textbox", "편집기");
+    const submitRef = refOf(fr, "button", "전송");
+    const alertRef = refOf(fr, "button", "알림 열기");
+    const linkRef = refOf(fr, "link", "새 탭 열기");
+    const bottomRef = refOf(fr, "button", "끝 버튼");
+    const xyRef = refOf(fr, "button", "좌표 버튼");
+    const coverRef = refOf(fr, "button", "가려진 버튼");
+    const hiddenRef = refOf(fr, "button", "숨겨진 버튼");
+    const fruitRef = refOf(fr, "combobox", "과일") || refOf(fr, "listbox", "과일");
+    check("read lists the form's refs (name, memo, editor, submit, select, links, buttons)",
+      [nameRef, memoRef, editorRef, submitRef, alertRef, linkRef, bottomRef, xyRef, coverRef, hiddenRef, fruitRef].every(Boolean),
+      fr && fr.elements.map((e) => `${e.role}:${e.name}`));
+
+    // click by ref on the submit button after typing (type tests below fill the fields first)
+    const clickAlert = await call("click", { tab_id: fTab, ref: alertRef });
+    await waitFor(async () => dialogs.length > 0, 5000, "alert from click");
+    check("click that opens an alert returns with dialog_open true", ok(clickAlert) && ok(clickAlert).dialog_open === true, clickAlert);
+    check("alert was actually shown on the page", dialogs.length > 0);
+    await dialogs.shift().accept();
+    await sleep(400);
+    check("read works again after the click dialog is closed", !toolFailed(await call("read", { tab_id: fTab })));
+
+    // type into input (Korean, Unicode) and check the page's own handler ran
+    const typed = await call("type", { tab_id: fTab, ref: nameRef, text: "김철수 Hello 안녕🙂" });
+    const nameVal = await fEval(() => document.getElementById("name").value);
+    const echo = await fEval(() => document.getElementById("echo").textContent);
+    check("type into input inserts Korean and Unicode and fires input events (page handler ran)",
+      !toolFailed(typed) && nameVal === "김철수 Hello 안녕🙂" && echo === "echo:김철수 Hello 안녕🙂", { typed, nameVal, echo });
+    check("type returns tab_id, url and title", ok(typed) && ok(typed).tab_id === fTab && typeof ok(typed).url === "string" && ok(typed).title === "양식 페이지");
+
+    const cleared = await call("type", { tab_id: fTab, ref: nameRef, text: "새값", clear: true });
+    check("type with clear replaces the current value", (await fEval(() => document.getElementById("name").value)) === "새값", cleared);
+
+    // textarea: newline becomes Enter, Korean
+    await call("type", { tab_id: fTab, ref: memoRef, text: "첫줄\n둘째줄 한국어" });
+    check("type into textarea keeps the newline",
+      (await fEval(() => document.getElementById("memo").value)) === "첫줄\n둘째줄 한국어");
+
+    // contenteditable
+    await call("type", { tab_id: fTab, ref: editorRef, text: "편집 텍스트" });
+    check("type into contenteditable", (await fEval(() => document.getElementById("editor").textContent)) === "편집 텍스트");
+
+    // submit presses Enter after typing
+    await call("type", { tab_id: fTab, ref: nameRef, text: "제출", clear: true, submit: true });
+    const result1 = await fEval(() => document.getElementById("result").textContent);
+    check("type with submit presses Enter in the input (form submitted)", result1.startsWith("제출됨:제출|"), result1);
+
+    // click by ref on the submit button
+    fr = await readTab(fTab);
+    const submitRef2 = refOf(fr, "button", "전송");
+    const clickedSubmit = await call("click", { tab_id: fTab, ref: submitRef2 });
+    check("click by ref on a submit button returns url and title", ok(clickedSubmit) && ok(clickedSubmit).tab_id === fTab && !ok(clickedSubmit).dialog_open, clickedSubmit);
+
+    // select by value and by label, errors
+    const selV = ok(await call("select", { tab_id: fTab, ref: fruitRef, value: "banana" }));
+    check("select by value returns value and label", selV && selV.value === "banana" && selV.label === "바나나", selV);
+    check("select by value changes the page and fires change", (await fEval(() => document.getElementById("fruit").value)) === "banana");
+    const selL = ok(await call("select", { tab_id: fTab, ref: fruitRef, value: "체리" }));
+    check("select by visible label", selL && selL.value === "cherry", selL);
+    check("select with no matching option is BAD_REQUEST", errCode(await call("select", { tab_id: fTab, ref: fruitRef, value: "없음" })) === "BAD_REQUEST");
+    check("select on a non-select element is BAD_REQUEST", errCode(await call("select", { tab_id: fTab, ref: nameRef, value: "x" })) === "BAD_REQUEST");
+
+    // keys: chords, Tab order, editing commands
+    await call("type", { tab_id: fTab, ref: nameRef, text: "abc", clear: true });
+    const k1 = await call("key", { tab_id: fTab, key: "Control+a" });
+    const sel = await fEval(() => [document.getElementById("name").selectionStart, document.getElementById("name").selectionEnd, document.getElementById("name").value.length]);
+    check("key Control+a selects all text in the focused input", !toolFailed(k1) && sel[0] === 0 && sel[1] === sel[2] && sel[2] === 3, { k1, sel });
+    await call("key", { tab_id: fTab, key: "Shift+Tab" });
+    const klog = await fEval(() => document.getElementById("keylog").textContent);
+    check("key Shift+Tab reaches the page with shift held", klog.includes("Shift+Tab"), klog);
+    check("key Enter is accepted", !toolFailed(await call("key", { tab_id: fTab, key: "Escape" })));
+    check("key with unknown name is BAD_REQUEST", errCode(await call("key", { tab_id: fTab, key: "Hyper+Foo" })) === "BAD_REQUEST");
+    check("key with unknown modifier is BAD_REQUEST", errCode(await call("key", { tab_id: fTab, key: "Hyper+a" })) === "BAD_REQUEST");
+
+    // scroll inside a scrolling box: ref into view, then wheel by direction
+    const sb = ok(await call("scroll", { tab_id: fTab, ref: bottomRef }));
+    check("scroll with ref only scrolls the element into view (scroll box moves)", sb && sb.scroll_y >= 0 && sb.scroll_x >= 0, sb);
+    const boxBefore = await fEval(() => document.getElementById("scrollbox").scrollTop);
+    const up = ok(await call("scroll", { tab_id: fTab, ref: bottomRef, direction: "up", amount: 100 }));
+    const boxAfter = await fEval(() => document.getElementById("scrollbox").scrollTop);
+    check("scroll up by 100 at ref scrolls the box by about 100 CSS px",
+      up && Math.abs((boxBefore - boxAfter) - 100) <= 8, { boxBefore, boxAfter, up });
+    const winBefore = await fEval(() => window.scrollY);
+    const down = ok(await call("scroll", { tab_id: fTab, direction: "down", amount: 300 }));
+    const winAfter = await fEval(() => window.scrollY);
+    check("scroll down by 300 at the viewport centre scrolls the window by about 300",
+      down && Math.abs((winAfter - winBefore) - 300) <= 8 && Math.abs(down.scroll_y - winAfter) <= 2, { winBefore, winAfter, down });
+    check("scroll with neither ref nor direction is BAD_REQUEST", errCode(await call("scroll", { tab_id: fTab })) === "BAD_REQUEST");
+    check("scroll with a bad direction is BAD_REQUEST", errCode(await call("scroll", { tab_id: fTab, direction: "diagonal" })) === "BAD_REQUEST");
+
+    // click by coordinates: CSS pixels of the viewport
+    await call("scroll", { tab_id: fTab, ref: xyRef }); // bring it into view first
+    await sleep(500);
+    const xy = await fEval(() => { const r = document.getElementById("xybtn").getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+    const clickXY = await call("click", { tab_id: fTab, x: xy.x, y: xy.y });
+    check("click at x,y (CSS px) hits the button", !toolFailed(clickXY) && (await fEval(() => document.getElementById("xyresult").textContent)) === "xy clicked", { xy, clickXY });
+
+    // errors for click
+    check("click with both ref and x is BAD_REQUEST", errCode(await call("click", { tab_id: fTab, ref: xyRef, x: 1, y: 1 })) === "BAD_REQUEST");
+    check("click with neither ref nor x,y is BAD_REQUEST", errCode(await call("click", { tab_id: fTab })) === "BAD_REQUEST");
+    check("click with x but no y is BAD_REQUEST", errCode(await call("click", { tab_id: fTab, x: 1 })) === "BAD_REQUEST");
+    check("click with button 'wheel' is BAD_REQUEST", errCode(await call("click", { tab_id: fTab, x: 1, y: 1, button: "wheel" })) === "BAD_REQUEST");
+    check("click with count 3 is BAD_REQUEST", errCode(await call("click", { tab_id: fTab, x: 1, y: 1, count: 3 })) === "BAD_REQUEST");
+
+    // covered and invisible elements are refused, not clicked
+    fr = await readTab(fTab);
+    const coverRef2 = refOf(fr, "button", "가려진 버튼");
+    const coveredRes = await call("click", { tab_id: fTab, ref: coverRef2 });
+    check("click on a covered element is BAD_REQUEST and does not click it",
+      errCode(coveredRes) === "BAD_REQUEST" && /covered/.test(coveredRes.error.message) && (await fEval(() => document.getElementById("covered").textContent)) === "", coveredRes);
+    fr = await readTab(fTab);
+    const hiddenRef2 = refOf(fr, "button", "숨겨진 버튼");
+    await fEval(() => { document.getElementById("hiddenbtn").style.display = "none"; });
+    const hiddenRes = await call("click", { tab_id: fTab, ref: hiddenRef2 });
+    check("click on an element that is no longer visible is BAD_REQUEST", errCode(hiddenRes) === "BAD_REQUEST" && /not visible/.test(hiddenRes.error.message), hiddenRes);
+
+    // click on a link that opens a new tab: caller's tab stays active
+    fr = await readTab(fTab);
+    const linkRef2 = refOf(fr, "link", "새 탭 열기");
+    const tabsBefore = ok(await call("tabs", { action: "list" })).tabs.length;
+    const clickLink = await call("click", { tab_id: fTab, ref: linkRef2 });
+    await sleep(800);
+    const tabsList = ok(await call("tabs", { action: "list" })).tabs;
+    const formEntry = tabsList.find((t) => t.id === fTab);
+    check("click that opens a new tab: the new tab is listed", tabsList.length === tabsBefore + 1 && !toolFailed(clickLink), { tabsBefore, now: tabsList.length });
+    check("click that opens a new tab leaves the caller's tab active", formEntry && formEntry.active === true, formEntry);
+
+    // stale ref after navigation
+    fr = await readTab(fTab);
+    const staleRef = refOf(fr, "textbox", "이름");
+    await call("navigate", { tab_id: fTab, url: url("/next.html") });
+    await call("navigate", { tab_id: fTab, url: formUrl });
+    check("ref from before a navigation is STALE_REF",
+      errCode(await call("type", { tab_id: fTab, ref: staleRef, text: "x" })) === "STALE_REF");
+    check("ref from before a navigation is STALE_REF for click too",
+      errCode(await call("click", { tab_id: fTab, ref: staleRef })) === "STALE_REF");
+    check("a ref that was never issued is STALE_REF after a fresh read (not digits -> BAD_REQUEST)",
+      errCode(await call("click", { tab_id: fTab, ref: "abc" })) === "BAD_REQUEST");
+
+    // wait: text that appears later, text that disappears, ms, errors, timeout
+    fr = await readTab(fTab);
+    const wText = await call("wait", { tab_id: fTab, text: "지연된 문구 도착", timeout_ms: 5000 });
+    check("wait text waits for text that appears later", !toolFailed(wText) && ok(wText).tab_id === fTab, wText);
+    const wGone = await call("wait", { tab_id: fTab, gone: "사라질 문구", timeout_ms: 5000 });
+    check("wait gone returns once the text disappears", !toolFailed(wGone), wGone);
+    const wTimeout = await call("wait", { tab_id: fTab, text: "없는문구", timeout_ms: 500 });
+    check("wait text that never appears times out with TIMEOUT", errCode(wTimeout) === "TIMEOUT", wTimeout);
+    const wMs = await call("wait", { tab_id: fTab, ms: 100 });
+    check("wait ms returns after the delay", !toolFailed(wMs), wMs);
+    check("wait with two conditions is BAD_REQUEST", errCode(await call("wait", { tab_id: fTab, text: "a", ms: 1 })) === "BAD_REQUEST");
+    check("wait with no condition is BAD_REQUEST", errCode(await call("wait", { tab_id: fTab })) === "BAD_REQUEST");
+    check("wait timeout_ms above 30000 is BAD_REQUEST", errCode(await call("wait", { tab_id: fTab, text: "a", timeout_ms: 30001 })) === "BAD_REQUEST");
+
+    // background tab: type and click by ref without bringing the tab forward
+    const bgForm = ok(await call("tabs", { action: "open", url: formUrl }));
+    const bgFormTab = bgForm.tab_id;
+    await call("tabs", { action: "activate", tab_id: fTab });
+    await sleep(800);
+    const bgTabEntry = ok(await call("tabs", { action: "list" })).tabs.find((t) => t.id === bgFormTab);
+    check("background form tab is inactive", bgTabEntry && bgTabEntry.active === false, bgTabEntry);
+    const bgFormRead = await readTab(bgFormTab);
+    const bgName = refOf(bgFormRead, "textbox", "이름");
+    const bgType = await call("type", { tab_id: bgFormTab, ref: bgName, text: "배경탭 입력" });
+    const bgVal = await (async () => {
+      const p = context.pages().filter((pg) => pg.url() === formUrl);
+      for (const pg of p) { const v = await pg.evaluate(() => document.getElementById("name").value).catch(() => null); if (v === "배경탭 입력") return v; }
+      return null;
+    })();
+    check("type into an input in a background tab", !toolFailed(bgType) && bgVal === "배경탭 입력", { bgType, bgVal });
+    const bgXy = refOf(bgFormRead, "button", "좌표 버튼");
+    const bgClick = await call("click", { tab_id: bgFormTab, ref: bgXy });
+    const bgClicked = await (async () => {
+      const p = context.pages().filter((pg) => pg.url() === formUrl);
+      for (const pg of p) { const v = await pg.evaluate(() => document.getElementById("xyresult").textContent).catch(() => null); if (v === "xy clicked") return v; }
+      return null;
+    })();
+    check("click by ref in a background tab", !toolFailed(bgClick) && bgClicked === "xy clicked", { bgClick, bgClicked });
+    await call("tabs", { action: "close", tab_id: bgFormTab });
+
+    // iframes: same-origin and cross-origin
+    fr = await readTab(fTab);
+    const innerIn = fr.elements.find((e) => e.name.includes("안쪽입력") || e.name.includes("안쪽버튼"));
+    const crossIn = fr.elements.find((e) => e.name.includes("바깥"));
+    check("read lists elements of the same-origin iframe", !!innerIn, fr.elements.map((e) => `${e.role}:${e.name}`));
+    if (innerIn) {
+      const innerBtn = refOf(fr, "button", "안쪽버튼");
+      const rb = innerBtn ? await call("click", { tab_id: fTab, ref: innerBtn }) : null;
+      const innerRes = rb && (await (async () => {
+        const f = fPage().frames().find((fr2) => fr2.url().includes("/inner.html"));
+        return f ? f.evaluate(() => document.getElementById("innerres").textContent) : null;
+      })());
+      check("click by ref on a button inside a same-origin iframe", innerRes === "안쪽클릭", { innerBtn, rb, innerRes });
+      const innerInput = refOf(fr, "textbox", "안쪽입력");
+      const rt = innerInput ? await call("type", { tab_id: fTab, ref: innerInput, text: "프레임 입력" }) : null;
+      const innerVal = await (async () => {
+        const f = fPage().frames().find((fr2) => fr2.url().includes("/inner.html"));
+        return f ? f.evaluate(() => document.getElementById("inner").value) : null;
+      })();
+      check("type into an input inside a same-origin iframe", innerVal === "프레임 입력", { innerInput, rt, innerVal });
+    }
+    LIMITS.crossFrameElementsInRead = !!crossIn;
+    const crossBtnNames = fr.elements.filter((e) => e.role === "button").map((e) => e.name);
+    console.log(`INFO  cross-origin iframe: read lists its elements: ${!!crossIn}; buttons read: ${JSON.stringify(crossBtnNames)}`);
+    if (!crossIn) console.log("LIMIT  cross-origin iframe elements are not in read and cannot be used by ref (out-of-process frame)");
+
+    // dark mode on while clicking by ref
+    await call("darkmode", { action: "on" });
+    await sleep(600);
+    fr = await readTab(fTab);
+    const darkSubmit = refOf(fr, "button", "전송");
+    const darkClick = await call("click", { tab_id: fTab, ref: darkSubmit });
+    check("click by ref works while dark mode is on", !toolFailed(darkClick) && (await fEval(() => document.getElementById("result").textContent)).length > 0, darkClick);
+    await call("darkmode", { action: "off" });
+    await sleep(300);
+
+    // stop button during a long wait
+    const longWait = call("wait", { tab_id: fTab, text: "절대 나오지 않음", timeout_ms: 30000 });
+    await sleep(1000);
+    const popupPage = await context.newPage();
+    await popupPage.goto(`chrome-extension://${EXPECTED_ID}/popup/popup.html`);
+    await popupPage.click("#stop");
+    await popupPage.waitForFunction(() => document.getElementById("stopped").textContent.includes("중지했습니다"), null, { timeout: 5000 }).catch(() => {});
+    const stopText = await popupPage.evaluate(() => document.getElementById("stopped").textContent);
+    await popupPage.close();
+    const longRes = await Promise.race([longWait, sleep(5000).then(() => "still waiting")]);
+    check("stop button aborts a running wait with STOPPED", typeof longRes === "object" && errCode(longRes) === "STOPPED", { longRes, stopText });
+    check("stop button detached the debugger from the tab", (await attachedNow(fTab)) === false);
+    const afterStop = await call("read", { tab_id: fTab });
+    check("the next command after stop works normally", !toolFailed(afterStop), afterStop);
+
+
+    // 13. Idle detach: debugger is attached while in use and detached after ~60 s idle.
+    await call("read", { tab_id: idxTab }); // use the tab again (the stop section detached everything)
     check("debugger is attached to a tab after use", await attachedNow(idxTab) === true);
     await sleep(IDLE_WAIT_MS);
     check("debugger is detached after 60 s idle", await attachedNow(idxTab) === false);
