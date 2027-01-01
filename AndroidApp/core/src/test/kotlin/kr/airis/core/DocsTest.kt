@@ -271,4 +271,28 @@ class DocsTest {
         assertEquals(80f, tall.nodes[1].y, 0f)
         assertEquals(graph, stretchToAspect(graph, 0.5f))
     }
+
+    @Test fun initialFitKeepsEdgeLabelsInsideTheScreen() {
+        // 양 끝의 긴 이름이 화면 밖으로 나가지 않도록, 이름표까지 포함해 맞춘다.
+        val nodes = listOf(
+            GraphNode("왼쪽에 있는 아주 긴 노트 이름", "a.md", -120f, 0f, 4f, "#FFFFFF"),
+            GraphNode("B", "b.md", 0f, 0f, 6f, "#FFFFFF"),
+            GraphNode("오른쪽에 있는 아주 긴 노트 이름", "c.md", 120f, 0f, 4f, "#FFFFFF"),
+        )
+        val graph = DocGraph(nodes, emptyList())
+        val specs = labelSpecs(graph)
+        val plans = planLabels(specs)
+        val width = 300f
+        val fit = fitLabeledView(graph, specs, plans, width, 400f)
+        val half = width / 2
+        for (i in specs.indices) {
+            if (plans[i].zoom > fit.scale) continue
+            val (cx, _) = labelCentre(specs[i], plans[i].placement, fit.scale)
+            val left = cx - specs[i].width / 2 - fit.centreX
+            val right = cx + specs[i].width / 2 - fit.centreX
+            assertTrue("$i 이름표가 왼쪽으로 잘림", left >= -half)
+            assertTrue("$i 이름표가 오른쪽으로 잘림", right <= half)
+        }
+        assertTrue(fit.scale > 0.2f)
+    }
 }

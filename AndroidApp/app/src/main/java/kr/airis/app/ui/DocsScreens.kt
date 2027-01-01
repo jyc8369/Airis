@@ -99,6 +99,8 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import kr.airis.core.LABEL_HEIGHT
 import kr.airis.core.LabelPlan
 import kr.airis.core.labelCentre
+import kr.airis.core.ViewFit
+import kr.airis.core.fitLabeledView
 import kr.airis.core.labelSpecs
 import kr.airis.core.planLabels
 import kr.airis.core.stretchToAspect
@@ -518,15 +520,18 @@ private fun GraphScreen(docs: DocsController, ui: DocsUi, onBack: () -> Unit, on
     // 이름표는 위치와 처음 보이는 배율을 정해 두고, 배율이 그 이상일 때 그린다.
     val specs = remember(g) { g?.let { labelSpecs(it) }.orEmpty() }
     val plans: List<LabelPlan> = remember(specs) { planLabels(specs) }
-    val fit = remember(g, canvasSize, density) { if (g == null) 1f else fitOf(g, canvasSize, density) }
-    val centre = remember(g) { if (g == null) 0f to 0f else bboxCentre(g) }
-    val scale = userScale ?: fit
-    val origin = userOffset ?: Offset(-centre.first * density * fit, -centre.second * density * fit)
+    // 처음 맞춤은 점과 그 배율에서 보이는 이름표 사각형까지 화면 안에 들어오게 한다.
+    val fitView = remember(g, plans, canvasSize, density) {
+        if (g == null || canvasSize.width == 0) ViewFit(1f, 0f, 0f)
+        else fitLabeledView(g, specs, plans, canvasSize.width / density, canvasSize.height / density)
+    }
+    val scale = userScale ?: fitView.scale
+    val origin = userOffset ?: Offset(-fitView.centreX * density, -fitView.centreY * density)
     val view = GraphView(scale, origin, canvasSize, density)
     // 제스처 코루틴은 한 번만 시작하므로, 최신 값은 rememberUpdatedState로 읽는다.
     val latestView = rememberUpdatedState(view)
-    val latestFit = rememberUpdatedState(fit)
-    val latestOrigin = rememberUpdatedState(Offset(-centre.first * density * fit, -centre.second * density * fit))
+    val latestFit = rememberUpdatedState(fitView.scale)
+    val latestOrigin = rememberUpdatedState(Offset(-fitView.centreX * density, -fitView.centreY * density))
     val latestGraph = rememberUpdatedState(g)
     val latestSelected = rememberUpdatedState(selected)
     val latestPlans = rememberUpdatedState(plans)
@@ -625,22 +630,4 @@ private fun GraphScreen(docs: DocsController, ui: DocsUi, onBack: () -> Unit, on
             }
         }
     }
-}
-
-private fun bboxCentre(g: DocGraph): Pair<Float, Float> {
-    if (g.nodes.isEmpty()) return 0f to 0f
-    val minX = g.nodes.minOf { it.x }
-    val maxX = g.nodes.maxOf { it.x }
-    val minY = g.nodes.minOf { it.y }
-    val maxY = g.nodes.maxOf { it.y }
-    return (minX + maxX) / 2 to (minY + maxY) / 2
-}
-
-/** 그래프 전체가 화면에 들어가는 배율(좌표 dp 기준). 화면 픽셀 = 좌표 * density * 배율. */
-private fun fitOf(g: DocGraph, canvas: IntSize, density: Float): Float {
-    if (g.nodes.isEmpty() || canvas.width == 0) return 1f
-    val w = g.nodes.maxOf { it.x } - g.nodes.minOf { it.x } + 40f
-    val h = g.nodes.maxOf { it.y } - g.nodes.minOf { it.y } + 40f
-    val k = min(canvas.width / (max(w, 1f) * density), canvas.height / (max(h, 1f) * density))
-    return k.coerceIn(0.2f, 2f)
 }

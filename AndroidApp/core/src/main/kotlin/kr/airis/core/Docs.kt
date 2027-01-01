@@ -484,10 +484,57 @@ fun visibleLabels(plans: List<LabelPlan>, scale: Float): Int = plans.count { it.
 
 /**
  * 화면 비율에 맞춰 그래프를 세로로 늘린다(타원형 배치, 빈 곳을 쓴다). aspect는 화면의 높이/너비.
- * 가로로 늘리지는 않는다. 배율은 1..2로 제한한다.
+ * 가로로 늘리지는 않는다. 늘리는 비율은 1..3으로 제한한다.
  */
 fun stretchToAspect(graph: DocGraph, aspect: Float): DocGraph {
-    val k = aspect.coerceIn(1f, 2f)
+    val k = aspect.coerceIn(1f, 3f)
     if (k == 1f) return graph
     return graph.copy(nodes = graph.nodes.map { it.copy(y = it.y * k) })
 }
+
+/** 처음 보기: 배율과 내용의 가운데(화면 dp 기준, 배율을 이미 곱한 좌표). */
+data class ViewFit(val scale: Float, val centreX: Float, val centreY: Float)
+
+/**
+ * 처음 화면 맞춤. 점만 맞추지 않고 그 배율에서 보이는 이름표 사각형까지 화면 안에 들어오는 가장 큰 배율을 고른다.
+ * 가장자리 이름이 잘리지 않게 하려는 것이다. widthDp, heightDp는 그리는 영역의 크기(dp).
+ */
+fun fitLabeledView(
+    graph: DocGraph,
+    specs: List<LabelSpec>,
+    plans: List<LabelPlan>,
+    widthDp: Float,
+    heightDp: Float,
+    margin: Float = 6f,
+): ViewFit {
+    if (graph.nodes.isEmpty() || widthDp <= 0f || heightDp <= 0f) return ViewFit(1f, 0f, 0f)
+    val availW = widthDp - 2 * margin
+    val availH = heightDp - 2 * margin
+    var s = 2f
+    while (s >= 0.2f - 1e-4f) {
+        var minX = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        fun include(l: Float, t: Float, r: Float, b: Float) {
+            minX = minOf(minX, l); maxX = maxOf(maxX, r); minY = minOf(minY, t); maxY = maxOf(maxY, b)
+        }
+        for (n in graph.nodes) {
+            val cx = n.x * s
+            val cy = n.y * s
+            include(cx - n.radius, cy - n.radius, cx + n.radius, cy + n.radius)
+        }
+        specs.forEachIndexed { i, spec ->
+            val plan = plans[i]
+            if (plan.zoom > s) return@forEachIndexed
+            val (cx, cy) = labelCentre(spec, plan.placement, s)
+            include(cx - spec.width / 2, cy - LABEL_HEIGHT / 2, cx + spec.width / 2, cy + LABEL_HEIGHT / 2)
+        }
+        if (maxX - minX <= availW && maxY - minY <= availH) {
+            return ViewFit(s, (minX + maxX) / 2, (minY + maxY) / 2)
+        }
+        s = ((s - 0.01f) * 100).toInt() / 100f
+    }
+    return ViewFit(0.2f, 0f, 0f)
+}
+
