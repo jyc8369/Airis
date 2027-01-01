@@ -1,5 +1,5 @@
-# 손으로만 실행한다(Actions → macOS → Run workflow). Developer ID로 서명하고 Apple 공증을 받는다.
-# 공개 저장소의 실행 기록은 누구나 볼 수 있으므로 인증서의 이름은 가려서 출력한다.
+# Run manually only (Actions → macOS → Run workflow). Signs with Developer ID and gets Apple notarization.
+# A public repository's run log can be seen by anyone, so the certificate name is masked when it is printed.
 name: macOS
 
 on:

@@ -1,5 +1,5 @@
-//! 문서 화면의 명령. 볼트 복사본은 앱 데이터 폴더의 `docs`에 둔다. 동기화는 받은 것을 모두 임시 자리에 둔 뒤
-//! 한꺼번에 옮기므로, 중간에 실패해도 옛 저장본이 그대로 읽힌다.
+//! Commands for the docs screen. The vault copy lives in `docs` under the app data folder. Sync first puts everything it downloads in a temporary place
+//! and then moves it in one go, so if it fails midway the old saved copy is still readable.
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -11,10 +11,10 @@ use tauri::{AppHandle, Manager};
 
 use crate::api;
 
-/// 그림 한 개의 상한. 넘으면 받지 않는다.
+/// Upper limit for one image. Larger images are not downloaded.
 const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 
-/// 동기화는 한 번에 하나만 돈다.
+/// Only one sync runs at a time.
 static SYNCING: AtomicBool = AtomicBool::new(false);
 
 fn store(app: &AppHandle) -> Result<Store, String> {
@@ -49,7 +49,7 @@ pub struct SyncReport {
     synced_at: i64,
 }
 
-/// 서버 목록과 맞춘다. 실패하면 저장본은 그대로 남는다.
+/// Matches the server list. If it fails, the saved copy stays as it is.
 #[tauri::command]
 pub async fn docs_sync(app: AppHandle) -> Result<SyncReport, String> {
     if SYNCING.swap(true, Ordering::SeqCst) {
@@ -67,7 +67,7 @@ async fn sync(app: &AppHandle) -> Result<SyncReport, String> {
     let previous = saved(&store);
     let plan = d::plan_sync(&previous.files, &manifest.files, |p| store.has(p));
 
-    // 1단계: 받아서 임시 자리에 둔다. 하나라도 실패하면 아무것도 바꾸지 않는다.
+    // Step 1: download into a temporary place. If any download fails, nothing is changed.
     let mut staged = Vec::with_capacity(plan.fetch.len());
     for (i, entry) in plan.fetch.iter().enumerate() {
         let bytes = match api.docs_file(&entry.path).await {
@@ -84,7 +84,7 @@ async fn sync(app: &AppHandle) -> Result<SyncReport, String> {
         staged.push(store.stage(i, &bytes).map_err(|_| "임시 파일을 쓰지 못했습니다.".to_string())?);
     }
 
-    // 2단계: 옮긴다. 이름 바꾸기라 각 파일은 옛 것이거나 새 것이다.
+    // Step 2: move into place. Since this is a rename, each file is either the old or the new one.
     for (entry, path) in plan.fetch.iter().zip(&staged) {
         store
             .commit(path, &entry.path)
@@ -114,7 +114,7 @@ pub struct Status {
     files: usize,
 }
 
-/// 저장본의 상태. 받은 적이 없으면 0과 빈 값이다.
+/// State of the saved copy. If nothing has ever been received, it is 0 with an empty value.
 #[tauri::command]
 pub fn docs_status(app: AppHandle) -> Result<Status, String> {
     let state = saved(&store(&app)?);
@@ -127,7 +127,7 @@ pub struct ListView {
     shortcuts: Option<Shortcuts>,
 }
 
-/// 폴더 하나의 목록. 볼트 루트에서는 바로가기도 함께 준다.
+/// List of one folder. At the vault root, shortcuts are included too.
 #[tauri::command]
 pub fn docs_list(app: AppHandle, folder: String) -> Result<ListView, String> {
     let state = saved(&store(&app)?);
@@ -147,7 +147,7 @@ pub struct NoteView {
     blocks: Vec<Block>,
 }
 
-/// 노트 하나를 본문 조각으로. 머리말은 숨긴다.
+/// One note as body chunks. The frontmatter is hidden.
 #[tauri::command]
 pub fn docs_note(app: AppHandle, path: String) -> Result<NoteView, String> {
     let store = store(&app)?;
@@ -163,14 +163,14 @@ pub fn docs_note(app: AppHandle, path: String) -> Result<NoteView, String> {
     Ok(NoteView { path: entry.path.clone(), title: d::stem(&entry.path).to_string(), blocks: d::parse_body(&body) })
 }
 
-/// 위키링크 대상 이름을 노트 경로로 푼다. 없으면 null.
+/// Resolves a wikilink target name to a note path. Returns null if none.
 #[tauri::command]
 pub fn docs_resolve(app: AppHandle, target: String) -> Result<Option<String>, String> {
     let state = saved(&store(&app)?);
     Ok(d::find_note(&target, &state.files).map(|e| e.path.clone()))
 }
 
-/// 그림 파일의 바이트. 종류는 이름의 확장자로 정한다(화면이 Blob으로 만든다).
+/// Bytes of an image file. The type is decided by the file name's extension (the screen makes a Blob from it).
 #[tauri::command]
 pub fn docs_image(app: AppHandle, name: String) -> Result<Response, String> {
     let store = store(&app)?;
@@ -185,7 +185,7 @@ pub fn docs_image(app: AppHandle, name: String) -> Result<Response, String> {
     Ok(Response::new(bytes))
 }
 
-/// 그래프. 노트 본문과 airis-graph.json을 저장본에서 읽는다.
+/// Graph. Reads the note bodies and airis-graph.json from the saved copy.
 #[tauri::command]
 pub fn docs_graph(app: AppHandle) -> Result<DocGraph, String> {
     let store = store(&app)?;

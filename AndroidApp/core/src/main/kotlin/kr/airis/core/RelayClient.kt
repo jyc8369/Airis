@@ -145,7 +145,7 @@ class RelayClient(private val config: ServerConfig) {
         }
     }
 
-    /** 구독 사용량. 404는 예전 서버라는 뜻이라 호출하는 쪽이 가려낸다. */
+    /** Subscription usage. A 404 means an old server; the caller detects this. */
     suspend fun usage(refresh: Boolean): UsageResponse = json.decodeFromString(
         UsageResponse.serializer(),
         call(request(if (refresh) "/v1/usage?refresh=1" else "/v1/usage").build()),

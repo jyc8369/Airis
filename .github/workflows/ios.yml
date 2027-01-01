@@ -1,4 +1,4 @@
-# 손으로만 실행한다(Actions → iOS → Run workflow). 비밀값을 쓰므로 pull_request에서는 돌리지 않는다.
+# Run manually only (Actions → iOS → Run workflow). It uses secrets, so it does not run on pull_request.
 name: iOS
 
 on:

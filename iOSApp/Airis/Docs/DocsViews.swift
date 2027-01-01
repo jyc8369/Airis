@@ -2,7 +2,7 @@ import AirisCore
 import SwiftUI
 import UIKit
 
-/// 문서 화면의 경로. 뒤로 가기는 NavigationStack이 맡는다.
+/// Path on the docs screen. Back navigation is handled by NavigationStack.
 enum DocRoute: Hashable {
     case folder([String])
     case list(String, [String])
@@ -10,7 +10,7 @@ enum DocRoute: Hashable {
     case graph
 }
 
-/// 대화 목록의 "문서" 버튼이 여는 화면.
+/// Screen opened by the "Docs" button in the conversation list.
 struct DocsScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
@@ -18,7 +18,7 @@ struct DocsScreen: View {
     @State private var path: [DocRoute] = DocsScreen.startPath
     @State private var notice: String?
 
-    /// 시험용: AIRIS_TEST_DOCS=graph 또는 note:<경로>로 열린 화면을 정한다(DEBUG 빌드만).
+    /// For testing: AIRIS_TEST_DOCS=graph or note:<path> chooses the screen to open (DEBUG builds only).
     static var startPath: [DocRoute] {
         #if DEBUG
         let value = ProcessInfo.processInfo.environment["AIRIS_TEST_DOCS"] ?? ""
@@ -63,7 +63,7 @@ struct DocsScreen: View {
     }
 }
 
-/// 문서 첫 화면: 받은 시각과 상태, 바로가기, 폴더, 그래프 버튼.
+/// Docs home: last received time and status, shortcuts, folders, graph button.
 struct DocsHome: View {
     let model: DocsModel
     let open: (DocRoute) -> Void
@@ -157,7 +157,7 @@ struct DocsHome: View {
     }
 }
 
-/// "방금 받음 · 시각" 또는 연결 안 됨 배너.
+/// "Just received · time" or the not-connected banner.
 struct StatusLine: View {
     let model: DocsModel
 
@@ -217,7 +217,7 @@ struct FolderRow: View {
     }
 }
 
-/// 폴더 안: 하위 폴더와 노트.
+/// Inside a folder: subfolders and notes.
 struct DocsFolderView: View {
     let model: DocsModel
     let prefix: [String]
@@ -252,7 +252,7 @@ struct DocsFolderView: View {
     }
 }
 
-/// 바로가기 목록(진행 중, 계획).
+/// Shortcut list ("진행 중" in-progress and "계획" plan folders).
 struct DocsListView: View {
     let model: DocsModel
     let title: String
@@ -300,7 +300,7 @@ struct NoteList: View {
     }
 }
 
-/// 문서 읽기. 머리말은 숨기고, [[링크]]는 문서 사이를 옮긴다(뒤로 가기는 화면 스택).
+/// Reads a document. Hides the frontmatter; [[links]] move between documents (back navigation uses the screen stack).
 struct DocReaderView: View {
     let model: DocsModel
     let path: String
@@ -415,7 +415,7 @@ struct DocBlocks: View {
     }
 }
 
-/// 그림 삽입. 저장본에 있는 파일만 그린다. 없으면 이름을 적는다.
+/// Image insert. Draws only files present in the saved copy. If missing, writes the name.
 struct DocImage: View {
     let model: DocsModel
     let ref: DocImageRef

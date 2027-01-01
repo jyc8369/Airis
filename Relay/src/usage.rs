@@ -1,6 +1,6 @@
-//! 남은 사용량 조회. Claude, Codex, Grok CLI에 한도만 물어 `GET /v1/usage`의 답을 만든다.
-//! 모델은 부르지 않는다. 출력에서 한도에 필요한 필드만 읽고, 원문은 응답에도 로그에도 싣지 않는다.
-//! 답은 잠시(`Timing::cache`) 기억하며, 여러 요청이 겹치면 CLI는 한 번만 돈다.
+//! Usage-limit lookup. Asks only the Claude, Codex, and Grok CLIs for their limits and builds the answer for `GET /v1/usage`.
+//! It does not call a model. It reads only the fields needed for the limits from the output; the raw text is included neither in the response nor in the logs.
+//! The answer is remembered briefly (`Timing::cache`), and when requests overlap, the CLI runs only once.
 
 use std::future::Future;
 use std::path::Path;
@@ -18,9 +18,9 @@ use tokio::time::{Instant, timeout};
 use crate::models::Sources;
 use crate::proc;
 
-/// CLI 출력의 바이트 한도.
+/// Byte limit for CLI output.
 const OUTPUT_CAP: u64 = 4 * 1024 * 1024;
-/// 끝난 자식의 출력을 기다리는 시간. 백그라운드 프로세스가 파이프를 쥐고 있을 때를 위한 것이다.
+/// Time to wait for the output of a child that has exited. This is for when a background process still holds the pipe.
 const DRAIN: Duration = Duration::from_millis(300);
 const CLAUDE_ARGS: [&str; 10] = [
     "-p",
@@ -35,7 +35,7 @@ const CLAUDE_ARGS: [&str; 10] = [
     "--no-session-persistence",
 ];
 
-/// 기억하는 시간과 강제 새로고침을 허락하는 최소 간격.
+/// How long an answer is remembered, and the minimum interval that allows a forced refresh.
 #[derive(Debug, Clone, Copy)]
 pub struct Timing {
     pub cache: Duration,
@@ -48,7 +48,7 @@ impl Default for Timing {
     }
 }
 
-/// 실패 원인. 문구는 고정이고 CLI의 원문은 싣지 않는다.
+/// Failure causes. The wording is fixed and does not include the CLI's raw text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Failure {
     NotFound,
@@ -70,7 +70,7 @@ impl Failure {
     }
 }
 
-/// 한도 하나. `used_percent`는 0..100이고, `resets_at`은 unix 밀리초다.
+/// One limit. `used_percent` is 0..100, and `resets_at` is Unix milliseconds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Limit {
     pub name: String,
@@ -81,7 +81,7 @@ pub struct Limit {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Provider {
     pub engine: &'static str,
-    /// 실패했으면 짧은 문장. 성공이면 `None`.
+    /// A short sentence if it failed. `None` on success.
     pub error: Option<&'static str>,
     pub plan: Option<String>,
     pub fetched: u64,
@@ -115,17 +115,17 @@ impl Report {
     }
 }
 
-/// 한 CLI의 해석 결과.
+/// The parsed result for one CLI.
 struct Snapshot {
     plan: Option<String>,
     limits: Vec<Limit>,
 }
 
-/// 사용량 조회기. 세 CLI를 같은 `Sources`의 실행 파일로 돌린다.
+/// The usage lookup. Runs the three CLIs as the executables in the same `Sources`.
 pub struct Usage {
     sources: Sources,
     timing: Timing,
-    /// 잠금을 쥔 채 조회하므로 겹친 요청은 한 번의 조회를 기다려 같은 답을 받는다.
+    /// Because the lock is held during the lookup, overlapping requests wait for one lookup and receive the same answer.
     cache: Mutex<Option<(Instant, Arc<Report>)>>,
 }
 
@@ -138,7 +138,7 @@ impl Usage {
         Usage { sources, timing, cache: Mutex::new(None) }
     }
 
-    /// 기억한 답을 주거나 다시 조회한다. `refresh`는 `min_refresh`보다 오래된 답만 다시 만든다.
+    /// Returns the remembered answer or looks it up again. `refresh` only rebuilds answers older than `min_refresh`.
     pub async fn get(&self, refresh: bool) -> Arc<Report> {
         let mut cache = self.cache.lock().await;
         if let Some((at, report)) = cache.as_ref() {
@@ -171,7 +171,7 @@ fn now_ms() -> u64 {
     u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())).unwrap_or(u64::MAX)
 }
 
-/// 시간이 넘으면 future를 버린다. 버려진 future 안의 `Reaper`가 CLI의 프로세스 트리를 죽인다.
+/// If the time runs out, drops the future. The `Reaper` inside the dropped future kills the CLI's process tree.
 async fn bounded(limit: Duration, run: impl Future<Output = Result<Snapshot, Failure>>) -> Result<Snapshot, Failure> {
     timeout(limit, run).await.unwrap_or(Err(Failure::Timeout))
 }
@@ -185,8 +185,8 @@ fn provider(engine: &'static str, result: Result<Snapshot, Failure>) -> Provider
     }
 }
 
-/// 부모 환경을 지우고 허용 목록만 넘기며, 임시 폴더에서 새 프로세스 그룹으로 켠다.
-/// 돌려준 `Reaper`를 버리면 프로세스와 딸린 것이 모두 죽는다.
+/// Clears the parent environment, passes only the allowlist, and starts it in a new process group in a temp folder.
+/// Dropping the returned `Reaper` kills the process and everything it spawned.
 fn spawn(bin: &Path, args: &[&str], stdin: Stdio) -> Result<(Child, proc::Reaper), Failure> {
     let marker = proc::new_marker();
     let mut cmd = Command::new(bin);
@@ -200,7 +200,7 @@ fn spawn(bin: &Path, args: &[&str], stdin: Stdio) -> Result<(Child, proc::Reaper
     Ok((child, reaper))
 }
 
-/// 표준 출력을 끝까지 읽고 끝나기를 기다린다. 종료 코드가 0이 아니면 로그인 문제로 본다.
+/// Reads stdout to the end and waits for it to finish. A non-zero exit code is treated as a login problem.
 async fn read_stdout(child: &mut Child) -> Result<Vec<u8>, Failure> {
     let stdout = child.stdout.take().ok_or(Failure::BadFormat)?;
     let mut buf = Vec::new();
@@ -213,7 +213,7 @@ async fn read_stdout(child: &mut Child) -> Result<Vec<u8>, Failure> {
                 child.wait().await.map_err(|_| Failure::BadFormat)?
             }
             status = child.wait() => {
-                // 끝난 자식의 출력은 파이프를 다른 프로세스가 쥐고 있어도 모자람 없이 받는다.
+                // The output of an exited child is received in full even if another process still holds the pipe.
                 if let Ok(r) = timeout(DRAIN, &mut read).await {
                     r.map_err(|_| Failure::BadFormat)?;
                 }
@@ -249,7 +249,7 @@ async fn grok(bin: &Path) -> Result<Snapshot, Failure> {
     parse_grok(&String::from_utf8_lossy(&out))
 }
 
-/// JSON-RPC 대화: initialize(1), initialized, account/rateLimits/read(2). 알림과 다른 id는 건너뛴다.
+/// JSON-RPC conversation: initialize(1), initialized, account/rateLimits/read(2). Notifications and other ids are skipped.
 async fn read_codex(child: &mut Child) -> Result<Value, Failure> {
     let mut stdin = child.stdin.take().ok_or(Failure::BadFormat)?;
     let stdout = child.stdout.take().ok_or(Failure::BadFormat)?;
@@ -268,7 +268,7 @@ async fn read_codex(child: &mut Child) -> Result<Value, Failure> {
     }
 }
 
-/// 응답 없이 출력이 끝났을 때의 원인. 비정상 종료면 로그인 문제로 본다.
+/// The cause when the output ends without a response. An abnormal exit is treated as a login problem.
 async fn exited(child: &mut Child) -> Failure {
     match timeout(DRAIN, child.wait()).await {
         Ok(Ok(status)) if !status.success() => Failure::NotLoggedIn,
@@ -283,7 +283,7 @@ async fn send(stdin: &mut ChildStdin, msg: Value) -> Result<(), Failure> {
     stdin.flush().await.map_err(|_| Failure::BadFormat)
 }
 
-/// id가 맞는 응답의 result를 돌려준다. 응답 없이 출력이 끝나면 None. JSON-RPC error는 로그인 문제다.
+/// Returns the result of the response whose id matches. `None` if the output ends without a response. A JSON-RPC error is a login problem.
 async fn wait_for<R: AsyncBufRead + Unpin>(lines: &mut Lines<R>, id: u64) -> Result<Option<Value>, Failure> {
     loop {
         let Some(line) = lines.next_line().await.map_err(|_| Failure::BadFormat)? else {
@@ -302,7 +302,7 @@ async fn wait_for<R: AsyncBufRead + Unpin>(lines: &mut Lines<R>, id: u64) -> Res
     }
 }
 
-/// `claude -p /usage --output-format stream-json` 출력에서 `usage_report`를 찾아 해석한다.
+/// Finds `usage_report` in the output of `claude -p /usage --output-format stream-json` and parses it.
 fn parse_claude(out: &str) -> Result<Snapshot, Failure> {
     let report = out
         .lines()
@@ -336,7 +336,7 @@ fn parse_claude(out: &str) -> Result<Snapshot, Failure> {
     Ok(Snapshot { plan: None, limits: found })
 }
 
-/// 특정 모델이나 기능에만 걸리는 한도의 표시 이름.
+/// The display name of a limit that applies only to a specific model or feature.
 fn scope_label(scope: &Value) -> Option<&str> {
     ["model", "surface"].iter().find_map(|key| scope[key]["display_name"].as_str())
 }
@@ -352,7 +352,7 @@ fn claude_name(kind: &str, group: &str, scope: Option<&str>) -> String {
     }
 }
 
-/// `account/rateLimits/read`의 result를 해석한다. 여러 버킷의 창을 모두 싣고, `codex` 버킷은 이름을 붙이지 않는다.
+/// Parses the result of `account/rateLimits/read`. Includes the windows of all buckets; the `codex` bucket gets no name.
 fn parse_codex(result: &Value) -> Result<Snapshot, Failure> {
     if !result.is_object() {
         return Err(Failure::BadFormat);
@@ -396,7 +396,7 @@ fn parse_codex(result: &Value) -> Result<Snapshot, Failure> {
     Ok(Snapshot { plan, limits: found })
 }
 
-/// 창 길이(분)로 정한 이름. 300분은 5시간, 10080분은 주간.
+/// A name decided by the window length in minutes. 300 minutes is 5 hours, 10080 minutes is weekly.
 fn codex_window_name(minutes: Option<i64>) -> String {
     match minutes {
         Some(300) => "5시간".into(),
@@ -406,9 +406,9 @@ fn codex_window_name(minutes: Option<i64>) -> String {
     }
 }
 
-/// `grok usage --json`의 `{"status","plan","period","usedPercent","resetsAt"}`만 읽는다.
+/// Reads only `{"status","plan","period","usedPercent","resetsAt"}` from `grok usage --json`.
 fn parse_grok(out: &str) -> Result<Snapshot, Failure> {
-    // 여러 줄로 들여 쓴 JSON 하나가 온다. 앞에 안내 줄이 붙어도 첫 `{`부터 읽는다.
+    // A single multi-line indented JSON object arrives. Even if a notice line is prepended, it is read from the first `{`.
     let start = out.find('{').ok_or(Failure::BadFormat)?;
     let v = serde_json::Deserializer::from_str(&out[start..])
         .into_iter::<Value>()
@@ -439,7 +439,7 @@ fn clamp(used: f64) -> f64 {
     used.clamp(0.0, 100.0)
 }
 
-/// RFC 3339 시각(`2027-01-01T21:58:16Z`, 소수점과 `+09:00` 같은 오프셋 허용)을 unix 밀리초로 바꾼다.
+/// Converts an RFC 3339 time (`2027-01-01T21:58:16Z`; fractions and offsets such as `+09:00` are allowed) to Unix milliseconds.
 pub fn parse_rfc3339_ms(s: &str) -> Option<u64> {
     let b = s.as_bytes();
     let digits = |range: std::ops::Range<usize>| -> Option<i64> {
@@ -465,7 +465,7 @@ pub fn parse_rfc3339_ms(s: &str) -> Option<u64> {
         if i == start {
             return None;
         }
-        // 밀리초까지만 쓴다.
+        // Uses only millisecond precision.
         let frac = &s[start..i.min(start + 3)];
         millis = digits(start..start + frac.len())? * 10_i64.pow(3 - frac.len() as u32);
     }
@@ -493,7 +493,7 @@ pub fn parse_rfc3339_ms(s: &str) -> Option<u64> {
     u64::try_from(secs.checked_mul(1000)?.checked_add(millis)?).ok()
 }
 
-/// 그레고리력 날짜를 1970-01-01 이후의 날 수로 (H. Hinnant의 방법).
+/// Converts a Gregorian date to the number of days since 1970-01-01 (H. Hinnant's method).
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let y = if month <= 2 { year - 1 } else { year };
     let era = if y >= 0 { y } else { y - 399 } / 400;

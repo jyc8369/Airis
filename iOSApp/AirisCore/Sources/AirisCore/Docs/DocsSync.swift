@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-/// 문서 화면이 서버 `/v1/docs`에서 받는 목록 한 줄.
+/// One list line that the docs screen receives from the server \`/v1/docs\`.
 public struct DocEntry: Codable, Equatable, Sendable {
     public var path: String
     public var hash: String
@@ -16,7 +16,7 @@ public struct DocEntry: Codable, Equatable, Sendable {
     }
 }
 
-/// `GET /v1/docs` 응답.
+/// Response of \`GET /v1/docs\`.
 public struct DocsManifest: Codable, Equatable, Sendable {
     public var revision: String
     public var files: [DocEntry]
@@ -27,7 +27,7 @@ public struct DocsManifest: Codable, Equatable, Sendable {
     }
 }
 
-/// 서버가 준 경로를 믿지 않는다. 볼트 안의 상대경로만 받는다.
+/// Does not trust the path sent by the server. Accepts only relative paths inside the vault.
 public enum DocPath {
     public static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp"]
 
@@ -43,7 +43,7 @@ public enum DocPath {
         String(path.split(separator: "/").last ?? "")
     }
 
-    /// 파일 이름에서 확장자를 뺀 노트 이름.
+    /// Note name: the file name without its extension.
     public static func noteName(_ path: String) -> String {
         let file = name(path)
         return file.hasSuffix(".md") ? String(file.dropLast(3)) : file
@@ -51,13 +51,13 @@ public enum DocPath {
 
     public static func isNote(_ path: String) -> Bool { path.hasSuffix(".md") }
 
-    /// 경로의 폴더 이름들(파일 이름 제외).
+    /// Folder names in the path (excluding the file name).
     public static func folders(_ path: String) -> [String] {
         path.split(separator: "/").dropLast().map(String.init)
     }
 }
 
-/// 로컬 목록과 서버 목록의 차이. hash가 같은 파일은 다시 받지 않는다.
+/// Difference between the local and server lists. Files with the same hash are not downloaded again.
 public struct DocsDiff: Equatable, Sendable {
     public var fetch: [DocEntry]
     public var remove: [String]
@@ -81,7 +81,7 @@ public enum DocsError: Error, Equatable, Sendable {
     case notFound
 }
 
-/// 서버 호출. RelayClient가 맞춘다.
+/// Server call. RelayClient handles the details.
 public protocol DocsAPI: Sendable {
     func docsManifest() async throws -> DocsManifest
     func docsFile(_ path: String) async throws -> Data
@@ -91,8 +91,8 @@ public func sha256Hex(_ data: Data) -> String {
     SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
 }
 
-/// 저장본: `<root>/files/<볼트 경로>` 와 `<root>/manifest.json`.
-/// 파일은 임시 파일에 쓴 뒤 이름을 바꾼다. manifest는 모든 파일을 받은 뒤 마지막에 쓴다.
+/// Saved copy: \`<root>/files/<vault path>\` and \`<root>/manifest.json\`.
+/// Files are written to a temp file and then renamed. The manifest is written last, after all files are downloaded.
 public final class DocsStore: @unchecked Sendable {
     public struct Saved: Codable, Equatable, Sendable {
         public var manifest: DocsManifest
@@ -114,7 +114,7 @@ public final class DocsStore: @unchecked Sendable {
         return try? JSONDecoder().decode(Saved.self, from: data)
     }
 
-    /// 저장본 파일의 위치. 경로가 안전하고 실제로 있을 때만 준다.
+    /// Location of a saved file. Returned only when the path is safe and the file exists.
     public func fileURL(_ path: String) -> URL? {
         guard DocPath.isSafe(path) else { return nil }
         let url = filesRoot.appendingPathComponent(path)
@@ -125,7 +125,7 @@ public final class DocsStore: @unchecked Sendable {
         fileURL(path).flatMap { try? Data(contentsOf: $0) }
     }
 
-    /// 서버와 맞춘다. 실패하면 throw하고, 이미 받은 파일은 그대로 두며 manifest는 이전 것을 유지한다.
+    /// Syncs with the server. On failure it throws; files already downloaded are kept and the manifest keeps its previous version.
     @discardableResult
     public func sync(_ api: DocsAPI, now: Date = Date()) async throws -> DocsDiff {
         let remote = try await api.docsManifest()

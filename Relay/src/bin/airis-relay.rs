@@ -1,4 +1,4 @@
-//! 중계 서버. 설정은 환경 변수로 바꾼다(README).
+//! The relay server. Settings are changed with environment variables (see README).
 use std::env;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -20,7 +20,7 @@ fn var(name: &str, default: &str) -> String {
     env::var(name).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| default.into())
 }
 
-/// `AIRIS_RELAY_PROMPT_FILE`이 있으면 그 내용을 읽는다. 정했는데 못 읽으면 켜지 않는다.
+/// If `AIRIS_RELAY_PROMPT_FILE` is set, reads its contents. If it is set but cannot be read, does not start.
 fn load_prompt() -> Result<Option<Arc<str>>, String> {
     let Some(path) = env::var_os("AIRIS_RELAY_PROMPT_FILE").filter(|v| !v.is_empty()) else {
         return Ok(None);
@@ -31,7 +31,7 @@ fn load_prompt() -> Result<Option<Arc<str>>, String> {
     Ok(Some(text.trim_end()).filter(|t| !t.is_empty()).map(Arc::from))
 }
 
-/// 푸시 설정 파일의 경로. 변수가 없으면 기본 경로, 빈 값이면 끈다.
+/// The path to the push config file. If the variable is not set, the default path is used; if it is empty, push is turned off.
 fn push_file(name: &str, default: &str) -> Option<PathBuf> {
     match env::var_os(name) {
         Some(v) if v.is_empty() => None,
@@ -40,7 +40,7 @@ fn push_file(name: &str, default: &str) -> Option<PathBuf> {
     }
 }
 
-/// Tailscale 주소는 늦게 생길 수 있으므로 될 때까지 다시 한다.
+/// A Tailscale address may appear late, so it retries until it succeeds.
 async fn bind(address: SocketAddr) -> TcpListener {
     let mut wait = Duration::from_secs(1);
     loop {
@@ -74,7 +74,7 @@ async fn run() -> Result<(), String> {
         () = &mut signalled => return Ok(()),
     };
 
-    // 주소를 잡은 뒤에 연다. 같은 폴더를 두 관리자가 쓰면 안 된다.
+    // Opens after the address is claimed. Two managers must not use the same folder.
     let state = var("AIRIS_RELAY_STATE", "/var/lib/airis-relay");
     let cwd = match var("AIRIS_RELAY_CWD", "") {
         cwd if cwd.is_empty() => env::current_dir().map_err(|e| format!("현재 폴더를 알 수 없습니다: {e}"))?,

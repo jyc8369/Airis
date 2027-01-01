@@ -112,21 +112,21 @@ def publish(args):
     name = PLATFORMS[args.platform]
     dest = os.path.join(folder, name)
 
-    # 1) 파일을 바꾸는 동안 이 플랫폼을 목록에서 뺀다.
+    # 1) Remove this platform from the list while its file is being changed.
     manifest = read_manifest(folder)
     manifest.pop(args.platform, None)
     write_manifest(folder, manifest)
 
-    # 2) 파일을 임시 이름으로 복사한 뒤 바꾼다.
+    # 2) Copy the file under a temporary name, then replace it.
     size, sha256 = copy_atomic(args.file, dest)
 
-    # 3) android는 /apk 주소용 파일도 같은 내용으로 둔다.
+    # 3) For android, also keep a file with the same content for the /apk address.
     apk = None
     if args.platform == "android":
         apk = os.path.abspath(args.apk) if args.apk else os.path.join(os.path.dirname(folder), "airis.apk")
         copy_atomic(dest, apk)
 
-    # 4) 새 항목을 넣는다.
+    # 4) Add the new entry.
     entry = {"version": args.version, "size": size, "sha256": sha256}
     if args.platform == "android":
         entry["code"] = args.code

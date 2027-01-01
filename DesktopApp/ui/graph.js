@@ -1,5 +1,5 @@
-// 문서 그래프의 순수 계산: 이름표 배치, 처음 화면 맞춤, 확대 단계. DOM을 만지지 않으므로 node로 시험한다.
-// 점의 위치와 색은 core(Rust)가 정한다. 여기서는 배율에 따라 무엇을 어디에 그릴지만 정한다.
+// Pure calculation for the docs graph: label placement, first-view fit, zoom steps. It does not touch the DOM, so it is tested with node.
+// Point positions and colors are decided by core (Rust). Here we only decide what is drawn where at each scale.
 (function (root) {
   "use strict";
 
@@ -16,7 +16,7 @@
   const MIN_SCALE = 0.2;
   const MAX_SCALE = 8;
 
-  // 확대 단계. 이름표는 처음 보일 단계 이상의 배율에서 계속 보인다.
+  // Zoom steps. A label keeps showing at every scale at or above the step where it first appears.
   const ZOOM_LEVELS = [];
   for (let z = MIN_SCALE; z <= MAX_SCALE + 0.01; z *= 1.15) ZOOM_LEVELS.push(z);
 
@@ -24,14 +24,14 @@
     return ch.charCodeAt(0) < 0x80 ? LABEL_ASCII : LABEL_WIDE;
   }
 
-  // 이름표 글의 너비(px), 양쪽 여백 포함.
+  // Label text width (px), including margins on both sides.
   function labelWidth(text) {
     let w = LABEL_PAD;
     for (const ch of text) w += charWidth(ch);
     return w;
   }
 
-  // 최대 너비에 맞춰 줄인 글. 넘치면 끝을 …로 줄인다.
+  // Text shrunk to fit the maximum width. If it overflows, the end is cut with an ellipsis (…).
   function labelText(name) {
     if (labelWidth(name) <= LABEL_MAX_WIDTH) return name;
     const chars = Array.from(name);
@@ -40,7 +40,7 @@
     return chars.slice(0, end).join("") + "…";
   }
 
-  // 그래프 노드에서 이름표 명세를 만든다.
+  // Builds the label spec from a graph node.
   function labelSpecs(graph) {
     return graph.nodes.map((n) => {
       const text = labelText(n.name);
@@ -48,7 +48,7 @@
     });
   }
 
-  // 배율 scale에서 이름표의 중심(화면 px, 점의 위치 기준). 점 위치만 배율을 따르고 이름표 크기는 그대로다.
+  // Label center at scale (screen px, based on the point position). Only the point position follows the scale; the label size stays the same.
   function labelCentre(spec, placement, scale) {
     const ax = spec.x * scale;
     const ay = spec.y * scale;
@@ -69,9 +69,9 @@
     return Math.abs(ax - bx) < (a.width + b.width) / 2 && Math.abs(ay - by) < LABEL_HEIGHT;
   }
 
-  // 점마다 이름표 위치와 처음 보이는 배율을 정한다.
-  // 큰 점부터 맡기고, 네 후보 위치 가운데 이미 자리 잡은 이름표와 겹치지 않고 가장 낮은 배율에서 보이는 곳을 고른다.
-  // 그 배율 위의 모든 단계에서도 겹치지 않는다. 자리가 없으면 zoom은 Infinity(어느 배율에서도 숨김).
+  // Decides the label position and the scale where it first shows, for each point.
+  // Larger points go first. Among four candidate positions, picks the one that does not overlap labels already placed and is visible at the lowest scale.
+  // It also must not overlap at any step above that scale. If there is no room, zoom is Infinity (hidden at every scale).
   function planLabels(specs, levels = ZOOM_LEVELS) {
     const n = specs.length;
     const top = levels.length;
@@ -83,7 +83,7 @@
       let bestFrom = top;
       let bestPlace = PLACE_BELOW;
       for (let p = PLACE_BELOW; p <= PLACE_LEFT; p++) {
-        // conflict[k]: 단계 k에서 이미 보이는 이름표와 이 후보가 겹치는가.
+        // conflict[k]: whether this candidate overlaps a label already visible at step k.
         const conflict = new Array(top);
         for (let k = 0; k < top; k++) {
           conflict[k] = placed.some((j) => shown[j] >= 0 && shown[j] <= k && labelsOverlap(specs[i], p, specs[j], place[j], levels[k]));
@@ -107,15 +107,15 @@
     return specs.map((_, i) => ({ zoom: shown[i] >= 0 ? levels[shown[i]] : Infinity, placement: place[i] }));
   }
 
-  // 화면 비율에 맞춰 그래프를 세로로 늘린다(가로로는 늘리지 않는다). aspect는 높이/너비, 늘리는 비율은 1..3.
+  // Stretches the graph vertically to fit the screen's ratio (never horizontally). aspect is height/width; the stretch ratio is 1..3.
   function stretchToAspect(graph, aspect) {
     const k = Math.min(3, Math.max(1, aspect));
     if (k === 1) return graph;
     return { ...graph, nodes: graph.nodes.map((n) => ({ ...n, y: n.y * k })) };
   }
 
-  // 처음 화면 맞춤. 점만이 아니라 그 배율에서 보이는 이름표까지 화면 안에 들어오는 가장 큰 배율을 고른다.
-  // 반환의 centreX, centreY는 배율을 곱한 좌표(점 기준)의 가운데다.
+  // First-view fit. Picks the largest scale at which not only the points but also the labels visible at that scale fit on screen.
+  // The returned centreX and centreY are the center in coordinates multiplied by the scale (relative to the points).
   function fitLabeledView(graph, specs, plans, widthPx, heightPx, margin = 6) {
     if (!graph.nodes.length || widthPx <= 0 || heightPx <= 0) return { scale: 1, centreX: 0, centreY: 0 };
     const availW = widthPx - 2 * margin;
@@ -143,19 +143,19 @@
     return { scale: MIN_SCALE, centreX: 0, centreY: 0 };
   }
 
-  // 화면 좌표 pan과 배율 scale에서 마우스 위치 p를 고정한 채 배율을 바꾼 새 pan.
+  // New pan that keeps the mouse position p fixed while changing the scale, given screen-coordinate pan and scale.
   function zoomAt(view, px, py, nextScale) {
     const s = Math.min(MAX_SCALE, Math.max(MIN_SCALE, nextScale));
     const k = s / view.scale;
     return { scale: s, panX: px - (px - view.panX) * k, panY: py - (py - view.panY) * k };
   }
 
-  // 배율 scale에서 점 n의 화면 좌표.
+  // Screen coordinates of point n at scale.
   function nodeScreen(n, view) {
     return [n.x * view.scale + view.panX, n.y * view.scale + view.panY];
   }
 
-  // 화면 좌표 (px, py)에 있는 점의 번호, 없으면 -1. 점 반지름에 여유 4px를 더해 찾는다.
+  // Number of the point at screen coordinates (px, py), or -1 if none. Searches with 4px added to the point radius as slack.
   function hitNode(graph, view, px, py) {
     let best = -1;
     let bestD = Infinity;
@@ -170,7 +170,7 @@
     return best;
   }
 
-  // 화면 좌표 (px, py)에 있는 보이는 이름표의 번호, 없으면 -1. 이름표는 고정 크기다.
+  // Number of the visible label at screen coordinates (px, py), or -1 if none. Labels have a fixed size.
   function hitLabel(specs, plans, view, px, py) {
     for (let i = specs.length - 1; i >= 0; i--) {
       const plan = plans[i];

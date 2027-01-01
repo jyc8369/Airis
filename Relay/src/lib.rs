@@ -1,4 +1,4 @@
-//! AI CLI를 켜 둔 채 대화하는 중계의 핵심. 화면, 네트워크, 알림은 모른다.
+//! The core of the relay that keeps AI CLIs running in conversation. It knows nothing about the screen, the network, or notifications.
 pub mod access;
 pub mod adapter;
 pub mod attachments;

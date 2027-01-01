@@ -1,6 +1,6 @@
 import Foundation
 
-/// `GET /v1/usage`: 구독 사용량. 세 엔진이 늘 같은 순서로 온다.
+/// \`GET /v1/usage\`: subscription usage. All three engines always arrive in the same order.
 public struct UsageResponse: Decodable, Equatable, Sendable {
     public var providers: [UsageProvider]
 
@@ -72,7 +72,7 @@ public struct UsageLimit: Decodable, Equatable, Sendable {
 public enum UsageLevel: Equatable, Sendable {
     case normal, warn, danger
 
-    /// 80% 이상은 경고, 95% 이상은 위험.
+    /// 80% or more is a warning; 95% or more is danger.
     public init(percent: Double) {
         if percent >= 95 { self = .danger } else if percent >= 80 { self = .warn } else { self = .normal }
     }
@@ -86,7 +86,7 @@ public func usagePercentText(_ percent: Double) -> String {
     "\(Int(clampPercent(percent).rounded()))% 사용"
 }
 
-/// 한국 시간(UTC+9) 기준. 하루 안이면 "3시간 12분 뒤", 그 밖이면 날짜와 시각.
+/// Based on Korea time (UTC+9). Within one day it shows a relative time (e.g. "in 3 hr 12 min", Korean UI text); otherwise the date and time.
 public func resetText(now: Int64, at: Int64) -> String {
     let left = at - now
     let minute: Int64 = 60_000, day: Int64 = 86_400_000
@@ -110,7 +110,7 @@ private func floorDiv(_ a: Int64, _ b: Int64) -> Int64 {
     return (a % b != 0 && (a < 0) != (b < 0)) ? q - 1 : q
 }
 
-/// 밀리초 → 달력 값. 날짜는 days-from-civil의 역산(Howard Hinnant)으로 구한다.
+/// Milliseconds to calendar values. The date is computed by inverting days-from-civil (Howard Hinnant).
 private func civil(_ ms: Int64) -> (year: Int64, month: Int64, day: Int64, hour: Int64, minute: Int64) {
     let secs = floorDiv(ms, 1000)
     let days = floorDiv(secs, 86_400)
@@ -135,7 +135,7 @@ public struct UsageRow: Equatable, Sendable {
     public var reset: String?
 }
 
-/// 화면에 그릴 카드 하나. 실패했으면 `error`만 채운다.
+/// One card to draw on screen. If the request failed, only \`error\` is filled.
 public struct UsageCard: Equatable, Sendable {
     public var engine: Engine?
     public var name: String
@@ -163,17 +163,17 @@ public func usageCards(_ response: UsageResponse, now: Int64) -> [UsageCard] {
     }
 }
 
-/// 화면 상태.
+/// Screen state.
 public enum UsageState: Equatable, Sendable {
     case loading
     case ready([UsageCard])
-    /// 서버가 /v1/usage를 모른다(404).
+    /// The server does not know /v1/usage (404).
     case old
     case offline
     case failed(String)
 }
 
-/// 요청이 실패한 이유를 화면 상태로 바꾼다.
+/// Converts the reason a request failed into a screen state.
 public func usageFailure(_ error: Error) -> UsageState {
     if let e = error as? APIError {
         return e.status == 404 ? .old : .failed(e.message)
@@ -189,7 +189,7 @@ public func usageFailure(_ error: Error) -> UsageState {
     return .failed("사용량 응답을 읽을 수 없습니다.")
 }
 
-/// 대화 화면의 한 줄 요약: 제공자별로 한도 중 가장 큰 사용률. 실패면 nil(화면에는 "–").
+/// One-line summary for the conversation screen: the highest usage rate among each provider's limits. nil on failure (the screen shows "–").
 public struct UsageBar: Equatable, Sendable {
     public var engine: Engine
     public var percent: Double?

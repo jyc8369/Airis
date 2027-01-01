@@ -1,6 +1,6 @@
 package kr.airis.core
 
-/** 70% 이상은 주의, 90% 이상은 위험. */
+/** 70% or more is a warning, 90% or more is danger. */
 enum class ContextLevel { NORMAL, WARN, DANGER }
 
 fun contextPercent(context: ContextUsage?): Double? {
@@ -35,7 +35,7 @@ fun agentsLine(agents: List<Agent>): String? {
 /** Elapsed seconds of a sub-agent at [now], or until it ended. */
 fun agentElapsedSeconds(agent: Agent, now: Long): Long = maxOf(((agent.ended ?: now) - agent.started) / 1000, 0)
 
-/** "4분 48초" or "30초". */
+/** "4m 48s" or "30s". */
 fun durationText(seconds: Long): String = if (seconds >= 60) "${seconds / 60}분 ${seconds % 60}초" else "${seconds}초"
 
 /** Context line for the report sheet and the footer. Null when the server has no usage yet. */

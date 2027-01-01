@@ -1,4 +1,4 @@
-//! codex 어댑터. `codex app-server`와 stdio의 JSON-RPC 줄로 주고받는다.
+//! The codex adapter. Exchanges JSON-RPC lines over stdio with `codex app-server`.
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -15,17 +15,17 @@ use tokio::time::{Instant, sleep_until};
 use crate::adapter::{Command, Config, Done, Event, Failure, Handle, MAX_LINE, MAX_TEXT, preamble};
 use crate::proc;
 
-/// 끼워 넣은 말이 처리되기 전에 멈췄을 때 다음 작업 앞에 붙인다. codex는 그 말을 대화에 남긴다.
+/// Prepended to the next task when it stopped before an inserted message was processed. codex keeps that message in the conversation.
 const CANCELLED: &str =
     "[안내] 방금 중단하기 전에 덧붙인 말은 취소되었습니다. 다시 요청하지 않으면 하지 마세요.\n\n";
 
-/// 시작(초기화, 대화 열기)을 기다리는 시간.
+/// The time to wait for the start (initialization, opening the conversation).
 const START_TIMEOUT: Duration = Duration::from_secs(60);
-/// 멈춤이 끝나기를 기다리는 시간. 넘으면 프로세스를 끈다.
+/// The time to wait for a stop to finish. If exceeded, the process is killed.
 const STOP_TIMEOUT: Duration = Duration::from_secs(15);
-/// 멈춤 요청이 먹지 않았을 때 다시 보내는 간격.
+/// The interval for resending the stop request when it did not take effect.
 const STOP_RETRY: Duration = Duration::from_secs(2);
-/// CLI가 끝난 뒤 남은 출력을 기다리는 시간.
+/// The time to wait for the remaining output after the CLI ends.
 const DRAIN: Duration = Duration::from_secs(2);
 const MAX_STDERR: usize = 16 * 1024;
 const MAX_SCAN: u64 = 64 * 1024 * 1024;
@@ -33,7 +33,7 @@ const MAX_SCAN: u64 = 64 * 1024 * 1024;
 type Stderr = Arc<Mutex<Vec<u8>>>;
 
 pub async fn start(config: Config) -> Result<Handle, Failure> {
-    // 곁질문은 도구를 끌 방법이 없어 지원하지 않는다. 분기는 턴 번호가 있어야 그 자리에서 자를 수 있다.
+    // Side questions are not supported because there is no way to turn off tools. A fork needs a turn number so that it can cut at that position.
     if config.ephemeral || (config.cut.is_some() && !config.fork) || (config.fork && config.cut.is_none()) {
         return Err(Failure::Unsupported);
     }
@@ -55,7 +55,7 @@ pub async fn start(config: Config) -> Result<Handle, Failure> {
         return Err(Failure::Failed);
     };
 
-    // 쓰기를 따로 돌려, 출력이 밀려도 읽기가 멈추지 않게 한다.
+    // Runs writing separately, so that reading does not stop even if output backs up.
     let (input, mut to_write) = mpsc::unbounded_channel::<String>();
     tokio::spawn(async move {
         while let Some(line) = to_write.recv().await {
@@ -106,7 +106,7 @@ pub async fn start(config: Config) -> Result<Handle, Failure> {
     Ok(Handle { commands, events })
 }
 
-/// 줄로 나눠 JSON 객체만 넘긴다. `MAX_LINE`을 넘는 줄은 통째로 버린다.
+/// Splits into lines and passes on only JSON objects. Lines over `MAX_LINE` are discarded in full.
 async fn read_lines(out: impl AsyncRead + Unpin, send: mpsc::Sender<Value>) {
     let mut reader = BufReader::new(out);
     let mut line = Vec::new();
@@ -151,18 +151,18 @@ async fn read_stderr(mut err: impl AsyncRead + Unpin, tail: Stderr) {
     }
 }
 
-/// 진행 중인 작업.
+/// A task in progress.
 #[derive(Default)]
 struct Turn {
-    /// 서버가 알려 주기 전에는 None.
+    /// None until the server reports it.
     id: Option<String>,
     start_request: Option<u64>,
-    /// 번호를 알기 전에 온 말.
+    /// A message that arrived before the number was known.
     waiting: Vec<String>,
-    /// `Interrupt`를 받은 뒤의 마감 시각.
+    /// The deadline after receiving `Interrupt`.
     deadline: Option<Instant>,
     retry: Option<Instant>,
-    /// 작업이 끝났고 남은 명령 정리의 답을 기다린다.
+    /// The task has ended and waits for the reply to the cleanup of leftover commands.
     cleaning: Option<(u64, Box<Done>)>,
     streamed: String,
     streamed_chars: usize,
@@ -174,13 +174,13 @@ struct Turn {
     model: Option<String>,
     thinking: Option<u64>,
     context: Option<u64>,
-    /// `thread/tokenUsage/updated`가 알려 준 컨텍스트 창 크기.
+    /// The context window size reported by `thread/tokenUsage/updated`.
     window: Option<u64>,
-    /// 작업을 시작할 때의 세션 파일 크기.
+    /// The size of the session file when the task started.
     offset: u64,
-    /// 멈춘 뒤 처음 시작한 작업. 남은 말의 작업이 섞여 올 수 있다.
+    /// The first task started after stopping. Messages from the remaining messages' tasks may arrive mixed in.
     guard: bool,
-    /// `guard`일 때 시작 답보다 먼저 알려진 작업 번호.
+    /// When `guard` is set, a task number known before the start reply.
     early: Vec<String>,
 }
 
@@ -192,24 +192,24 @@ struct Session {
     next_id: u64,
     thread: String,
     rollout: Option<PathBuf>,
-    /// 서버가 알려 준 모델과 추론 수준.
+    /// The model and reasoning level reported by the server.
     model: Option<String>,
     effort: Option<String>,
-    /// 새 대화라 첫 작업에 안내문을 붙여야 한다.
+    /// Since this is a new conversation, the guidance must be attached to the first task.
     fresh: bool,
     turn: Option<Turn>,
-    /// 답을 기다리는 끼워 넣기.
+    /// An insertion waiting for a reply.
     steers: HashMap<u64, String>,
-    /// 끼워 넣었지만 아직 작업에 들어가지 않은 말의 번호.
+    /// The number of a message that was inserted but has not yet entered a task.
     unread: HashSet<String>,
-    /// 다음 작업에 취소 안내를 붙여야 한다.
+    /// A cancellation notice must be attached to the next task.
     cancelled: bool,
-    /// 다음 작업이 될 말.
+    /// A message that will become the next task.
     queued: VecDeque<String>,
     stopped_last: bool,
-    /// 멈춘 뒤 서버가 스스로 시작해 바로 끈 작업.
+    /// A task the server started on its own after stopping, which was stopped right away.
     ignored: Option<String>,
-    /// 마지막으로 본 누적 토큰. 같은 알림을 두 번 더하지 않는다.
+    /// The last cumulative tokens seen. The same notification is not added twice.
     total: Option<u64>,
 }
 
@@ -239,7 +239,7 @@ impl Session {
         let _ = self.events.send(event);
     }
 
-    /// 시작 중의 요청 하나. 그 사이의 알림은 버린다.
+    /// One request during startup. Notifications in between are discarded.
     async fn call(
         &mut self,
         lines: &mut mpsc::Receiver<Value>,
@@ -259,7 +259,7 @@ impl Session {
                 };
             }
         }
-        // 프로세스가 끝났다. stderr가 마저 읽히기를 잠깐 기다린다.
+        // The process has ended. Waits briefly for stderr to finish being read.
         tokio::time::sleep(Duration::from_millis(100)).await;
         Err(self.classify_start(""))
     }
@@ -299,10 +299,10 @@ impl Session {
         let method = match &self.config.session_id {
             Some(id) => {
                 params["threadId"] = json!(id);
-                // 지난 작업들은 받지 않는다. 긴 대화면 답 한 줄이 한도를 넘는다.
+                // Past tasks are not loaded. In a long conversation one line of the answer would exceed the limit.
                 params["excludeTurns"] = json!(true);
                 match &self.config.cut {
-                    // 분기: 원본은 그대로 두고, 이 턴까지만 담은 새 대화를 만든다.
+                    // Fork: the source is left as-is, and a new conversation is created containing only up to this turn.
                     Some(turn) if self.config.fork => {
                         params["lastTurnId"] = json!(turn);
                         "thread/fork"
@@ -316,7 +316,7 @@ impl Session {
         self.thread = word(&result["thread"]["id"]).ok_or(Failure::Failed)?;
         self.rollout = word(&result["thread"]["path"]).map(PathBuf::from);
         self.model = word(&result["model"]);
-        // 이번에 수준을 따로 정하면 대화의 이전 값은 맞지 않는다.
+        // If the level is set separately this time, the conversation's previous value no longer matches.
         if self.config.effort.is_none() {
             self.effort = word(&result["reasoningEffort"]);
         }
@@ -332,7 +332,7 @@ impl Session {
         mut lines: mpsc::Receiver<Value>,
         mut commands: mpsc::UnboundedReceiver<Command>,
     ) {
-        // 선언한 반대 순서로 버려지므로 reaper가 child보다 먼저다.
+        // Dropped in the reverse order of declaration, so the reaper comes before the child.
         let mut child = child;
         let mut reaper = reaper;
         let mut exited: Option<Instant> = None;
@@ -351,7 +351,7 @@ impl Session {
                 command = commands.recv() => match command {
                     Some(Command::Send(text)) => self.send(text),
                     Some(Command::Interrupt) => self.interrupt(),
-                    // 관리자는 codex에 압축을 보내지 않는다. 자동 압축은 `contextCompaction` 항목으로 알린다.
+                    // The manager does not send compaction to codex. Automatic compaction is reported as a `contextCompaction` item.
                     Some(Command::Compact) => {}
                     Some(Command::Close) | None => break true,
                 },
@@ -376,7 +376,7 @@ impl Session {
             }
         };
 
-        // 죽은 까닭을 가릴 stderr를 마저 읽을 틈을 준다.
+        // Gives time to finish reading the stderr that would explain the death.
         if !closed {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -403,7 +403,7 @@ impl Session {
     fn send(&mut self, text: String) {
         match &mut self.turn {
             None => self.start_turn(vec![text]),
-            // 멈추는 중이거나 앞서 밀린 말이 있으면 다음 작업이다.
+            // If stopping or earlier-queued messages exist, this is the next task.
             Some(turn) if turn.deadline.is_some() || !self.queued.is_empty() => {
                 self.queued.push_back(text)
             }
@@ -465,14 +465,14 @@ impl Session {
         self.turn = Some(turn);
     }
 
-    /// 멈춘 뒤에는 그 전에 보낸 어떤 말도 실행되지 않아야 한다.
+    /// After stopping, no message sent before it may run.
     fn interrupt(&mut self) {
         self.queued.clear();
         self.steers.clear();
         self.cancelled |= !self.unread.is_empty();
         self.unread.clear();
         let Some(turn) = &mut self.turn else {
-            // 아직 알려지지 않은 남은 말의 작업이 시작되면 끈다.
+            // If the task of a remaining message that is not yet known starts, kills it.
             self.stopped_last = true;
             return;
         };
@@ -483,7 +483,7 @@ impl Session {
         }
     }
 
-    /// 작업 번호를 아직 모르면 알게 될 때 보낸다.
+    /// If the task number is not yet known, it is sent when it becomes known.
     fn send_interrupt(&mut self) {
         let Some(turn) = &mut self.turn else { return };
         turn.retry = None;
@@ -512,7 +512,7 @@ impl Session {
         }
     }
 
-    /// 남은 말로 서버가 스스로 시작한 작업을 끄고 그 명령을 정리한다. 정리 요청의 번호를 돌려준다.
+    /// Kills the task the server started on its own with the remaining messages and cleans up its commands. Returns the number of the cleanup request.
     fn suppress(&mut self, turn_id: String) -> u64 {
         let params = json!({"threadId": self.thread, "turnId": turn_id});
         self.request("turn/interrupt", params);
@@ -535,14 +535,14 @@ impl Session {
         let foreign = turn.id.as_ref().is_some_and(|ours| *ours != id);
         if turn.cleaning.is_some() {
             if foreign {
-                // 새로 보낸 정리가 끝난 뒤에 Done을 낸다.
+                // Emits Done after the newly sent cleanup has finished.
                 let clean = self.suppress(id);
                 if let Some((wanted, _)) = self.turn.as_mut().and_then(|t| t.cleaning.as_mut()) {
                     *wanted = clean;
                 }
             }
         } else if turn.guard && turn.id.is_none() && turn.start_request.is_some() {
-            // 내 작업인지 시작 답을 보고 가린다.
+            // Determines whether a task is ours by looking at the start reply.
             turn.early.push(id);
         } else if foreign && (turn.guard || turn.deadline.is_some()) {
             self.suppress(id);
@@ -569,7 +569,7 @@ impl Session {
     async fn response(&mut self, id: u64, message: &Value) {
         let error = message.get("error");
         if let Some(text) = self.steers.remove(&id) {
-            // 그사이 작업이 끝났거나 끼워 넣을 수 없는 작업이면 다음 작업으로 돌린다.
+            // If the task has ended in the meantime, or it is a task that cannot take insertions, it is handed to the next task.
             if error.is_some() {
                 self.unread.remove(&format!("steer-{id}"));
                 self.queued.push_back(text);
@@ -626,7 +626,7 @@ impl Session {
     }
 
     async fn notification(&mut self, method: &str, params: &Value) {
-        // 하위 에이전트의 대화에서 온 알림은 보지 않는다.
+        // Notifications from a sub-agent's conversation are ignored.
         if params["threadId"]
             .as_str()
             .is_some_and(|id| id != self.thread)
@@ -690,7 +690,7 @@ impl Session {
             "item/completed" => {
                 let item = &params["item"];
                 if item["type"] == "contextCompaction" {
-                    // `turn`이 self.turn을 빌리고 있어 `emit` 대신 채널에 직접 보낸다.
+                    // `turn` is borrowing self.turn, so it sends directly to the channel instead of `emit`.
                     let _ = self.events.send(Event::Compacted);
                 }
                 if item["type"] == "agentMessage"
@@ -698,7 +698,7 @@ impl Session {
                 {
                     let text: String = text.chars().take(MAX_TEXT).collect();
                     let id = item["id"].as_str().unwrap_or("");
-                    // 조각 없이 온 답도 흘려보낸다.
+                    // Even an answer that arrives without fragments is passed on.
                     let piece = (turn.item.as_deref() != Some(id))
                         .then(|| stream(turn, id, &text))
                         .flatten();
@@ -739,7 +739,7 @@ impl Session {
                 };
                 let done = self.done(&mut turn, ok, stopped, error).await;
                 if interrupting {
-                    // interrupt는 돌고 있는 명령을 죽이지 않는다. 정리가 끝난 뒤에 Done을 낸다.
+                    // interrupt does not kill a running command. Emits Done after the cleanup has finished.
                     let params = json!({"threadId": self.thread});
                     let id = self.request("thread/backgroundTerminals/clean", params);
                     turn.cleaning = Some((id, Box::new(done)));
@@ -782,7 +782,7 @@ impl Session {
         }
     }
 
-    /// `halted`: 멈추는 중에 끝났다. 정상으로 끝났어도 남은 말이 저절로 시작될 수 있다.
+    /// `halted`: ended while stopping. Even if it ended normally, remaining messages may start on their own.
     fn finish(&mut self, done: Done, halted: bool) {
         self.turn = None;
         self.stopped_last = done.stopped || halted;
@@ -797,7 +797,7 @@ impl Session {
         }
     }
 
-    /// 서버가 보낸 요청. 전체 권한으로 돌리므로 승인은 하고, 사람에게 물을 것은 거절한다.
+    /// A request sent by the server. It runs with full permissions, so it approves, and rejects anything that would need to ask a person.
     fn answer(&self, message: &Value) {
         let params = &message["params"];
         let result = match message["method"].as_str().unwrap_or("") {
@@ -819,7 +819,7 @@ impl Session {
     }
 }
 
-/// 답의 조각을 모으고 내보낼 것을 돌려준다. 다른 말이 시작되면 빈 줄로 나눈다.
+/// Collects fragments of the answer and returns what to emit. Splits with an empty line when another message starts.
 fn stream(turn: &mut Turn, item: &str, delta: &str) -> Option<String> {
     let mut piece = String::new();
     if turn.item.as_deref() != Some(item) {
@@ -862,7 +862,7 @@ fn note_error(turn: &mut Turn, error: &Value) {
     turn.info = found.or(turn.info);
 }
 
-/// 이번 작업의 turn_context에 적힌 (모델, 추론 수준).
+/// The (model, reasoning level) written in this task's turn_context.
 fn turn_context(
     path: &Path,
     offset: u64,
@@ -884,7 +884,7 @@ fn turn_context(
         if !matches!(n, Ok(1..)) {
             return found;
         }
-        // 긴 줄의 뒷부분이나 깨진 줄은 JSON이 아니라 저절로 걸러진다.
+        // The tail of a long line or a broken line is filtered out automatically because it is not JSON.
         let Ok(record) = serde_json::from_slice::<Value>(&line) else {
             continue;
         };
@@ -895,7 +895,7 @@ fn turn_context(
     }
 }
 
-/// 이어 갈 대화가 없을 때 CLI가 내는 문구.
+/// The phrase the CLI emits when there is no conversation to continue.
 fn no_session(said: &str) -> bool {
     let said = said.to_lowercase();
     [
@@ -910,7 +910,7 @@ fn no_session(said: &str) -> bool {
     .any(|mark| said.contains(mark))
 }
 
-/// 로그인이나 한도 문제인지 가린다.
+/// Determines whether it is a login or limit problem.
 fn classify(said: &str) -> Option<Failure> {
     let said = said.to_lowercase();
     let has = |marks: &[&str]| marks.iter().any(|m| said.contains(m));

@@ -126,12 +126,12 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
-/** 문서 화면의 강조색(시안의 주황). 그래프 점 색은 airis-graph.json이 정한다. */
+/** Accent color of the docs screen (orange in the design). Graph dot colors are set by airis-graph.json. */
 private val DocAccent = Color(0xFFE8894A)
 private val Edge = Color(0x55FFFFFF)
 
 /**
- * 문서 화면 묶음. 화면 위치는 stack에 쌓는다: "f:<폴더>" 폴더, "d:<경로>" 문서, "s:progress|plans" 바로가기 목록, "g" 그래프.
+ * Docs screen group. Screen positions are kept on a stack: "f:<folder>" folder, "d:<path>" doc, "s:progress|plans" shortcut list, "g" graph.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -254,7 +254,7 @@ private fun SyncStatus(ui: DocsUi) {
             Spacer(Modifier.width(8.dp))
             Text(text, color = if (failed) DocAccent else Dim, style = MaterialTheme.typography.bodyMedium)
         }
-        // 연결이 끊겨도 마지막으로 받은 시각을 보여 준다.
+        // Even when the connection drops, show the last time data was received.
         if (failed && ui.syncedAt != null) {
             Text(
                 "마지막으로 받은 시각 " + timeFormat.format(ui.syncedAt),
@@ -329,7 +329,7 @@ private fun NoteListScreen(title: String, notes: List<DocEntry>, onBack: () -> U
     }
 }
 
-// ---- 문서 읽기 ----
+// ---- Reading a doc ----
 
 @Composable
 private fun ReaderScreen(
@@ -436,7 +436,7 @@ private fun TableLine(cells: List<String>, header: Boolean, onWiki: (String) -> 
     }
 }
 
-/** 문서 본문 인라인. [[대상]]은 누르면 onWiki로 넘기고, 바깥 링크는 브라우저로 간다. */
+/** Inline body text. Tapping [[target]] passes it to onWiki; external links open in the browser. */
 private fun docInline(text: String, onWiki: (String) -> Unit): AnnotatedString = buildAnnotatedString {
     parseDocInline(text).forEach { span ->
         val style = SpanStyle(
@@ -478,7 +478,7 @@ private fun DocImage(docs: DocsController, entries: List<DocEntry>, name: String
     }
 }
 
-/** 큰 그림은 긴 변이 maxSide를 넘지 않게 줄여 읽는다. */
+/** Large images are scaled down so the longer side does not exceed maxSide. */
 private fun decodeSampled(bytes: ByteArray, maxSide: Int): android.graphics.Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -487,11 +487,11 @@ private fun decodeSampled(bytes: ByteArray, maxSide: Int): android.graphics.Bitm
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
 }
 
-// ---- 그래프 ----
+// ---- Graph ----
 
-/** 화면 좌표 변환에 쓰는 보기 상태. 그래프 좌표(dp, 배율 1 기준)를 화면 픽셀로 바꾼다. */
+/** View state used for screen coordinate conversion. Converts graph coordinates (dp, at scale 1) to screen pixels. */
 private class GraphView(val scale: Float, val origin: Offset, val canvas: IntSize, val density: Float) {
-    /** 그래프 좌표 (dx, dy)에 배율을 곱한 위치(dp)를 화면 픽셀로. */
+    /** Converts graph coordinates (dx, dy) multiplied by the scale into screen-pixel positions (dp). */
     fun px(dx: Float, dy: Float): Offset = Offset(
         canvas.width / 2f + origin.x + dx * density,
         canvas.height / 2f + origin.y + dy * density,
@@ -510,17 +510,17 @@ private fun GraphScreen(docs: DocsController, ui: DocsUi, onBack: () -> Unit, on
     var userOffset by remember { mutableStateOf<Offset?>(null) }
     var selected by remember { mutableIntStateOf(-1) }
 
-    // 화면 비율에 맞춰 세로로 늘린 배치를 쓴다. 화면 크기가 정해지기 전에는 그대로 둔다.
+    // Use the layout stretched vertically to match the screen ratio. Keep it as-is until the screen size is known.
     val base = graph
     val g = remember(base, canvasSize) {
         if (base == null || canvasSize.width == 0) base
         else stretchToAspect(base, canvasSize.height.toFloat() / canvasSize.width)
     }
     val colors = remember(g) { g?.nodes?.map { Color(AndroidColor.parseColor(it.color)) }.orEmpty() }
-    // 이름표는 위치와 처음 보이는 배율을 정해 두고, 배율이 그 이상일 때 그린다.
+    // Labels get their position and the first scale at which they appear, and are drawn at or above that scale.
     val specs = remember(g) { g?.let { labelSpecs(it) }.orEmpty() }
     val plans: List<LabelPlan> = remember(specs) { planLabels(specs) }
-    // 처음 맞춤은 점과 그 배율에서 보이는 이름표 사각형까지 화면 안에 들어오게 한다.
+    // The initial fit keeps the dots and the label rectangles visible at that scale inside the screen.
     val fitView = remember(g, plans, canvasSize, density) {
         if (g == null || canvasSize.width == 0) ViewFit(1f, 0f, 0f)
         else fitLabeledView(g, specs, plans, canvasSize.width / density, canvasSize.height / density)
@@ -528,7 +528,7 @@ private fun GraphScreen(docs: DocsController, ui: DocsUi, onBack: () -> Unit, on
     val scale = userScale ?: fitView.scale
     val origin = userOffset ?: Offset(-fitView.centreX * density, -fitView.centreY * density)
     val view = GraphView(scale, origin, canvasSize, density)
-    // 제스처 코루틴은 한 번만 시작하므로, 최신 값은 rememberUpdatedState로 읽는다.
+    // The gesture coroutine starts only once, so read the latest values through rememberUpdatedState.
     val latestView = rememberUpdatedState(view)
     val latestFit = rememberUpdatedState(fitView.scale)
     val latestOrigin = rememberUpdatedState(Offset(-fitView.centreX * density, -fitView.centreY * density))
@@ -547,8 +547,8 @@ private fun GraphScreen(docs: DocsController, ui: DocsUi, onBack: () -> Unit, on
                 .semantics { contentDescription = "그래프, 이름 ${shownCount}개 표시" }
                 .onSizeChanged { canvasSize = it }
                 .pointerInput(Unit) {
-                    // 한 프레임에 여러 이벤트가 올 수 있으므로, 화면이 다시 그려지기 전의 값을 믿지 않고
-                    // 현재 보기 상태를 직접 읽어 누적한다. 기본값(맞춤 배율과 원점)은 제스처 중에 바뀌지 않는다.
+                    // Several events can arrive in one frame, so do not trust values from before the screen was redrawn,
+                    // but read the current view state directly and accumulate. The defaults (fit scale and origin) do not change during a gesture.
                     detectTransformGestures { _, pan, zoom, _ ->
                         val s = userScale ?: latestFit.value
                         val o = userOffset ?: latestOrigin.value
@@ -562,7 +562,7 @@ private fun GraphScreen(docs: DocsController, ui: DocsUi, onBack: () -> Unit, on
                         val v = latestView.value
                         val sel = latestSelected.value
                         val planNow = latestPlans.value
-                        // 보이는 이름표를 누르면 문서를 연다.
+                        // Tapping a visible label opens the doc.
                         graphNow.nodes.forEachIndexed { i, n ->
                             val spec = specs.getOrNull(i) ?: return@forEachIndexed
                             val plan = planNow[i]
@@ -576,7 +576,7 @@ private fun GraphScreen(docs: DocsController, ui: DocsUi, onBack: () -> Unit, on
                                 return@detectTapGestures
                             }
                         }
-                        // 그 밖에는 점을 누른 것이다: 가장 가까운 점을 강조하고, 같은 점이면 끈다.
+                        // Otherwise a dot was tapped: highlight the nearest dot, or clear the highlight if it is the same dot.
                         var best = -1
                         var bestDistance = Float.MAX_VALUE
                         graphNow.nodes.forEachIndexed { i, n ->
@@ -607,7 +607,7 @@ private fun GraphScreen(docs: DocsController, ui: DocsUi, onBack: () -> Unit, on
                             drawCircle(Ink, radius = r + 3.dp.toPx(), center = p, style = Stroke(width = 2.dp.toPx()))
                         }
                     }
-                    // 이름표: 작은 글씨. 겹쳐서 아직 안 보이는 것은 확대하면 나타난다.
+                    // Labels: small text. Labels that are hidden by overlap appear when zoomed in.
                     specs.forEachIndexed { i, spec ->
                         val plan = plans[i]
                         if (!(i == selected || plan.zoom <= scale)) return@forEachIndexed

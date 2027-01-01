@@ -236,7 +236,7 @@ public struct ContextPart: Codable, Equatable, Sendable {
     }
 }
 
-/// 70% 이상은 주의(주황), 90% 이상은 위험(빨강).
+/// 70% or more is a warning (orange); 90% or more is danger (red).
 public enum ContextLevel: Equatable, Sendable {
     case normal, warn, danger
 

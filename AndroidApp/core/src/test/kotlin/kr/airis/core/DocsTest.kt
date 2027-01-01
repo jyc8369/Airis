@@ -130,7 +130,7 @@ class DocsTest {
         assertNull(findNote("없음", entries))
     }
 
-    // ---- 동기화 ----
+    // ---- Sync ----
 
     private class FakeRemote(var files: Map<String, ByteArray>, var manifestOverride: DocManifest? = null) : DocsRemote {
         val fetched = mutableListOf<String>()
@@ -203,7 +203,7 @@ class DocsTest {
         assertEquals(listOf("a.md"), store.load()?.files?.map { it.path })
     }
 
-    // ---- 이름표 ----
+    // ---- Labels ----
 
     @Test fun longLabelsAreCutWithAnEllipsis() {
         assertEquals("짧은 이름", labelText("짧은 이름"))
@@ -220,7 +220,7 @@ class DocsTest {
     }
 
     @Test fun placementFallsBackToAnotherSideWhenBelowIsTaken() {
-        // B의 아래 자리는 A의 이름표와 겹치므로, 겹치지 않는 다른 자리나 더 큰 배율을 고른다.
+        // B's bottom slot overlaps A's label, so choose another non-overlapping slot or a larger scale.
         val specs = listOf(LabelSpec("큰", 0f, 0f, 10f), LabelSpec("작은", 0f, 12f, 4f))
         val plans = planLabels(specs)
         assertEquals(PLACE_BELOW, plans[0].placement)
@@ -229,7 +229,7 @@ class DocsTest {
     }
 
     @Test fun labelsAtTheSamePlaceNeverSeparateSoTheSmallerStaysHidden() {
-        // 같은 자리의 두 점은 배율을 올려도 떨어지지 않는다. 작은 쪽은 다른 쪽 이름표 자리를 피해 옆에 둔다.
+        // Two dots in the same slot stay apart even when the scale increases. The smaller one is placed beside it, avoiding the other's label slot.
         val specs = listOf(LabelSpec("A", 3f, 3f, 8f), LabelSpec("B", 3f, 3f, 4f))
         val plans = planLabels(specs)
         assertEquals(ZOOM_LEVELS.first(), plans[0].zoom)
@@ -273,7 +273,7 @@ class DocsTest {
     }
 
     @Test fun initialFitKeepsEdgeLabelsInsideTheScreen() {
-        // 양 끝의 긴 이름이 화면 밖으로 나가지 않도록, 이름표까지 포함해 맞춘다.
+        // So that long names at both ends do not go off screen, fit including the labels.
         val nodes = listOf(
             GraphNode("왼쪽에 있는 아주 긴 노트 이름", "a.md", -120f, 0f, 4f, "#FFFFFF"),
             GraphNode("B", "b.md", 0f, 0f, 6f, "#FFFFFF"),

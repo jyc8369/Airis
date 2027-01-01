@@ -3,8 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// 푸시(FCM)용 설정 파일은 개인 값이라 저장소에 두지 않는다. 파일이 있을 때만 플러그인을 적용하고,
-// 없으면 앱은 그대로 빌드되며 푸시만 쓸 수 없다.
+// Firebase config (FCM) holds personal values, so it is not stored in the repo. Apply the plugin only when the file exists,
+// otherwise the app still builds and only push notifications are unavailable.
 if (file("google-services.json").exists()) {
     apply(plugin = "com.google.gms.google-services")
 }
@@ -24,7 +24,7 @@ android {
 
     // Kept in the ignored local/ dir so that later builds install over earlier ones.
     signingConfigs {
-        // local/debug.keystore가 있으면 그 키로 서명한다(덮어 설치 유지). 없으면 SDK 기본 debug 키를 쓴다.
+        // If local/debug.keystore exists, sign with that key so reinstalls keep working. Otherwise use the SDK default debug key.
         val localKeystore = rootProject.file("local/debug.keystore")
         if (localKeystore.exists()) {
             getByName("debug") {
@@ -36,7 +36,7 @@ android {
         }
     }
 
-    // 배포용 키: local/release.keystore와 local/release.pass가 있을 때만 release 빌드에 서명한다.
+    // Release key: sign release builds only when both local/release.keystore and local/release.pass exist.
     val releaseKey = rootProject.file("local/release.keystore")
     val releasePass = rootProject.file("local/release.pass")
     if (releaseKey.exists() && releasePass.exists()) {
@@ -70,7 +70,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation(platform("com.google.firebase:firebase-bom:35.3.0"))
     implementation("com.google.firebase:firebase-messaging")
-    // Firebase가 끌어오는 옛 Fragment는 권한 요청 API와 맞지 않아 release 검사가 막는다.
+    // The legacy Fragment pulled in by Firebase does not match the permission request API, so the release lint check blocks it.
     implementation("androidx.fragment:fragment:1.8.9")
 
     testImplementation("junit:junit:4.13.2")

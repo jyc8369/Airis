@@ -1,7 +1,7 @@
-//! 볼트 문서 제공. 약속은 `API.md`의 "문서" 절에 있다.
+//! Serves vault documents. The contract is in the "Documents" section of `API.md`.
 //!
-//! 볼트는 읽기만 한다. 목록과 내용은 요청마다 디스크에서 읽는다(캐시 없음). 경로는 `/`로 나눈 조각마다
-//! 검사한다. 빈 조각, `.`, `..`, `.`으로 시작하는 조각, 심볼릭 링크는 받지 않는다.
+//! The vault is read-only. The list and contents are read from disk on every request (no cache). Each segment of a path split by `/` is
+//! checked. Empty segments, `.`, `..`, segments starting with `.`, and symbolic links are not accepted.
 
 use std::fs;
 use std::io::{self, Read};
@@ -11,12 +11,12 @@ use std::path::Path;
 use ring::digest::{Context, SHA256};
 use serde::Serialize;
 
-/// 목록에 들어가는 확장자(소문자로 비교한다).
+/// Extensions included in the list (compared in lowercase).
 const EXTENSIONS: [&str; 6] = ["md", "png", "jpg", "jpeg", "gif", "webp"];
-/// 볼트 루트에 있는 그래프 설정 파일. 루트에 있을 때만 들어간다.
+/// The graph config file at the vault root. Included only when it is in the root.
 pub const GRAPH_FILE: &str = "airis-graph.json";
 
-/// 목록의 파일 하나.
+/// One file in the list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Entry {
     pub path: String,
@@ -25,14 +25,14 @@ pub struct Entry {
     pub modified: u64,
 }
 
-/// 목록 전체. `revision`은 `files`를 `path`, `\n`, `hash`, `\n` 순으로 이은 것의 sha256 hex다.
+/// The whole list. `revision` is the sha256 hex of `files` joined as `path`, `\n`, `hash`, `\n`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Manifest {
     pub revision: String,
     pub files: Vec<Entry>,
 }
 
-/// 목록에 들어갈 수 있는 상대 경로인가. 조각 검사는 끝난 뒤에 부른다.
+/// Is this a relative path that may appear in the list? The segment checks are run after this.
 pub fn wanted(rel: &str) -> bool {
     if rel == GRAPH_FILE {
         return true;
@@ -45,7 +45,7 @@ pub fn wanted(rel: &str) -> bool {
     }
 }
 
-/// 볼트의 목록. 폴더가 없으면 빈 목록이다.
+/// The vault's list. An empty list if the folder does not exist.
 pub fn manifest(vault: &Path) -> io::Result<Manifest> {
     if !vault.metadata().is_ok_and(|m| m.is_dir()) {
         return Ok(Manifest { revision: digest_hex(&[]), files: Vec::new() });
@@ -75,7 +75,7 @@ pub fn manifest(vault: &Path) -> io::Result<Manifest> {
     Ok(Manifest { revision, files })
 }
 
-/// 심볼릭 링크와 숨김 항목을 건너뛰며 목록에 들어갈 파일을 모은다.
+/// Collects the files to include in the list, skipping symbolic links and hidden entries.
 fn walk(dir: &Path, rel: &str, out: &mut Vec<String>) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -86,7 +86,7 @@ fn walk(dir: &Path, rel: &str, out: &mut Vec<String>) -> io::Result<()> {
         if name.starts_with('.') {
             continue;
         }
-        // `DirEntry::file_type`은 링크를 따라가지 않는다.
+        // `DirEntry::file_type` does not follow links.
         let kind = entry.file_type()?;
         let child = if rel.is_empty() { name.to_string() } else { format!("{rel}/{name}") };
         if kind.is_dir() {
@@ -98,7 +98,7 @@ fn walk(dir: &Path, rel: &str, out: &mut Vec<String>) -> io::Result<()> {
     Ok(())
 }
 
-/// 요청 경로로 파일 내용과 종류를 읽는다. 받을 수 없는 경로나 없는 파일은 `None`.
+/// Reads a file's content and kind from the requested path. `None` for a path that cannot be accepted or a missing file.
 pub fn read(vault: &Path, raw: &str) -> io::Result<Option<(Vec<u8>, &'static str)>> {
     let Some(parts) = parts(raw) else {
         return Ok(None);
@@ -133,7 +133,7 @@ pub fn read(vault: &Path, raw: &str) -> io::Result<Option<(Vec<u8>, &'static str
     Ok(Some((bytes, content_type(&rel))))
 }
 
-/// 요청 경로를 조각으로 나눈다. 받을 수 없는 조각이 하나라도 있으면 `None`.
+/// Splits the requested path into segments. `None` if any segment cannot be accepted.
 fn parts(raw: &str) -> Option<Vec<&str>> {
     let parts: Vec<&str> = raw.split('/').collect();
     let ok = parts
@@ -142,12 +142,12 @@ fn parts(raw: &str) -> Option<Vec<&str>> {
     ok.then_some(parts)
 }
 
-/// 링크를 따라가지 않고 연다. 마지막 조각이 링크이면 `ELOOP`이 된다.
+/// Opens without following links. If the last segment is a link, it becomes `ELOOP`.
 fn open_nofollow(path: &Path) -> io::Result<fs::File> {
     fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)
 }
 
-/// 없는 것으로 볼 오류인가(없음, 링크, 폴더가 아님).
+/// Is this an error that should be treated as missing (not found, a link, or not a folder)?
 fn missing(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::NotFound || matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR))
 }

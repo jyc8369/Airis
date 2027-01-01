@@ -1,4 +1,4 @@
-//! API 계약 버전 판정. 서버를 띄우지 않고 값만 본다.
+//! API contract version judgment. Does not start a server; only checks the values.
 use std::cmp::Ordering;
 
 use airis_core::contract::{API_VERSION, Side, Verdict, compare, judge, judge_against};
@@ -42,12 +42,12 @@ fn unreadable_version_blocks_without_direction() {
         judge(Some("beta")),
         Verdict::Mismatch { server: Some("beta".into()), side: Side::Unknown }
     );
-    // 숫자는 같지만 글자가 달라도 다르다고 본다.
+    // Same digits with different characters are still treated as different.
     assert_eq!(
         judge(Some("0.1.0")),
         Verdict::Mismatch { server: Some("0.1.0".into()), side: Side::Unknown }
     );
-    // 점으로 나눈 조각끼리 숫자로 비교하므로 0.10은 0.1보다 새것이다.
+    // Parts separated by dots are compared as numbers, so 0.10 is newer than 0.1.
     assert_eq!(
         judge_against(Some("0.10"), "0.1"),
         Verdict::Mismatch { server: Some("0.10".into()), side: Side::AppOlder }

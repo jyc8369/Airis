@@ -1,42 +1,42 @@
-//! 어댑터의 공통 약속. 어댑터 하나는 CLI 프로세스 하나, 대화 하나다.
+//! The common contract for adapters. One adapter is one CLI process and one conversation.
 //!
-//! 각 모듈은 `pub async fn start(config: Config) -> Result<Handle, Failure>`를 낸다.
-//! - `Command::Send`: 쉬고 있으면 새 작업, 작업 중이면 그 작업에 끼워 넣는다. CLI가 끼워 넣지 못하는
-//!   순간이면 다음 작업이 된다.
-//! - `Command::Interrupt`: 지금 작업과 그 작업이 돌린 명령을 멈춘다. 끼워 넣고 아직 처리되지 않은 말도
-//!   버린다(남아서 새 작업으로 실행되면 안 된다). 대화는 남는다. 쉬고 있으면 아무것도 하지 않는다.
-//! - `Command::Close` 또는 `commands`가 모두 버려짐: 프로세스와 딸린 것을 모두 끄고 `events`를 닫는다.
+//! Each module provides `pub async fn start(config: Config) -> Result<Handle, Failure>`.
+//! - `Command::Send`: if idle, starts a new task; if a task is running, inserts into that task. If it is at a moment the CLI cannot insert,
+//!   it becomes the next task.
+//! - `Command::Interrupt`: stops the current task and the commands it ran. Also discards messages that were inserted but not yet processed
+//!   (they must not remain and run as a new task). The conversation is kept. If idle, does nothing.
+//! - `Command::Close`, or all of `commands` dropped: kills the process and its children, and closes `events`.
 //!
-//! 작업마다 `TurnStarted` 하나와 `Done` 하나가 순서대로 온다. 프로세스가 죽으면 진행 중인 작업에
-//! `Done { ok: false }`를 보내고 `events`를 닫는다. 다시 잇는 것은 부르는 쪽이 새 `start`로 한다.
+//! For each task, one `TurnStarted` and one `Done` arrive in order. If the process dies, the task in progress
+//! is sent `Done { ok: false }` and `events` is closed. Reconnecting is done by the caller with a new `start`.
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
-/// 답 전체의 글자 수 한도.
+/// Character limit for the whole answer.
 pub const MAX_TEXT: usize = 200_000;
-/// CLI 출력 한 줄의 바이트 한도. 넘으면 버린다.
+/// Byte limit for one line of CLI output. Lines over it are discarded.
 pub const MAX_LINE: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default)]
 pub struct Config {
     pub bin: PathBuf,
     pub cwd: PathBuf,
-    /// 이어 갈 CLI의 대화 번호. 없으면 새 대화.
+    /// The CLI conversation number to continue. If absent, a new conversation.
     pub session_id: Option<String>,
-    /// `true`면 `session_id`를 이어 가되 새 대화 번호를 받는다(분기). 원본은 건드리지 않는다.
+    /// If `true`, continues `session_id` but receives a new conversation number (fork). The source is left untouched.
     pub fork: bool,
-    /// 문맥을 여기까지만 쓴다(`Done::cursor` 값). 분기와 곁질문에서 쓴다. 없으면 끝까지.
+    /// Uses the context only up to here (the `Done::cursor` value). Used by forks and side questions. If absent, all the way to the end.
     pub cut: Option<String>,
-    /// `true`면 곁질문이다. 도구를 쓰지 않고, 대화 기록을 CLI에 남기지 않는다.
+    /// If `true`, it is a side question. It uses no tools and does not leave a record of the conversation in the CLI.
     pub ephemeral: bool,
     pub model: Option<String>,
     pub effort: Option<String>,
-    /// 운영자가 정한 추가 안내(`AIRIS_RELAY_PROMPT_FILE`의 내용).
+    /// Extra guidance set by the operator (the contents of `AIRIS_RELAY_PROMPT_FILE`).
     pub prompt: Option<Arc<str>>,
 }
 
-/// 새 대화의 첫 말 앞에 붙이는 안내문(codex, grok). `extra`는 가운데에 넣는다.
+/// A guidance text prepended before the first message of a new conversation (codex, grok). `extra` is inserted in the middle.
 pub fn preamble(extra: Option<&str>) -> String {
     let extra = extra.map(str::trim_end).filter(|e| !e.is_empty());
     let extra = extra.map_or_else(String::new, |e| format!("{e}\n"));
@@ -54,30 +54,30 @@ pub enum Command {
     Send(String),
     Interrupt,
     Close,
-    /// 대화 내용을 줄인다(claude의 `/compact`). 엔진이 지원할 때만 보낸다.
+    /// Shrinks the conversation content (`/compact` for claude). Sent only when the engine supports it.
     Compact,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
-    /// CLI의 대화 번호를 알게 됐거나 바뀌었다.
+    /// The CLI's conversation number has become known or has changed.
     Session(String),
     TurnStarted,
-    /// 답의 조각. 이어 붙인다.
+    /// A piece of the answer. Appended.
     Text(String),
-    /// 지금 하는 일의 짧은 한국어 설명. 명령, 파일 내용, 도구 출력은 넣지 않는다.
+    /// A short Korean description of what is being done now. Commands, file contents, and tool output are not included.
     Status(String),
     Done(Box<Done>),
-    /// CLI가 대화 내용을 줄였다(요청으로든 자동으로든).
+    /// The CLI shrank the conversation (on request or automatically).
     Compacted,
-    /// 하위 에이전트의 시작, 진행 설명, 끝.
+    /// A sub-agent's start, progress description, and end.
     Agent(AgentUpdate),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum AgentUpdate {
-    /// `id`는 CLI가 준 도구 호출 번호다. `parent`는 이 에이전트를 부른 하위 에이전트의 번호이고,
-    /// 대화가 직접 불렀으면 `None`이다. `model`은 도구 입력의 `model`이 있을 때만 준다.
+    /// `id` is the tool call number given by the CLI. `parent` is the number of the sub-agent that called this one,
+    /// and is `None` if the conversation called it directly. `model` is given only when the tool input has a `model`.
     Started {
         id: String,
         title: String,
@@ -91,32 +91,32 @@ pub enum AgentUpdate {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Done {
     pub ok: bool,
-    /// 최종 답 전체.
+    /// The entire final answer.
     pub text: String,
-    /// `Interrupt`로 멈췄다.
+    /// Stopped by `Interrupt`.
     pub stopped: bool,
     pub error: Option<Failure>,
-    /// 아래는 실제로 확인한 값만 넣는다. 모르면 None.
+    /// Below, put in only values that were actually confirmed. If unknown, None.
     pub model: Option<String>,
     pub effort: Option<String>,
     pub thinking: Option<u64>,
-    /// 마지막 모델 호출에 들어간 입력 토큰(캐시 포함).
+    /// Input tokens used in the last model call (including cached ones).
     pub context: Option<u64>,
-    /// 모델의 컨텍스트 창 크기(토큰). CLI가 알려 준 경우만.
+    /// The model's context window size (in tokens). Only when the CLI reported it.
     pub window: Option<u64>,
-    /// 이 턴이 끝난 자리의 표지. `Config::cut`에 넘기면 그 자리까지의 문맥을 쓴다.
-    /// 정상으로 끝난 턴에만 준다. claude는 마지막 어시스턴트 메시지 번호, codex는 턴 번호.
+    /// A marker for where this turn ended. Passing it to `Config::cut` uses the context up to that position.
+    /// Given only for a turn that ended normally. For claude, the number of the last assistant message; for codex, the turn number.
     pub cursor: Option<String>,
 }
 
-/// CLI의 원문은 싣지 않는다.
+/// The CLI's raw text is not included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
     Login,
     Limit,
     NoSession,
     Failed,
-    /// 이 엔진은 그 일(분기, 곁질문)을 지원하지 않는다.
+    /// This engine does not support that operation (fork, side question).
     Unsupported,
 }
 

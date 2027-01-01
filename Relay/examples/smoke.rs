@@ -1,5 +1,5 @@
-//! 실제 CLI 세 개를 대화 관리자로 돌려 본다. 사용: cargo run --example smoke [작업 폴더]
-//! 작업 폴더는 인자, `AIRIS_RELAY_CWD`, 현재 폴더 순으로 정한다.
+//! Runs the three real CLIs under the conversation manager. Usage: cargo run --example smoke [work folder]
+//! The work folder is chosen from the argument, then `AIRIS_RELAY_CWD`, then the current folder, in that order.
 use airis_relay::adapter::Event;
 use airis_relay::sessions::{Engine, Manager, Options, Update, adapters};
 use std::time::{Duration, Instant};

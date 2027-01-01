@@ -1,10 +1,10 @@
-//! 대화 관리자. 화면과 전송 방식은 모른다.
+//! The conversation manager. It knows nothing about the screen or the transport.
 //!
-//! 상태는 작업 하나(`Core`)가 혼자 갖는다. 그 작업은 요청, 어댑터 이벤트, 시계만 기다리고
-//! 어댑터를 직접 기다리지 않으므로 잠금도 교착도 없다.
+//! Each conversation's state is held solely by one task (`Core`). That task waits only for requests, adapter events, and the clock,
+//! and never waits on an adapter directly, so there are no locks and no deadlocks.
 //!
-//! 다시 붙는 클라이언트는 먼저 [`Manager::subscribe`]하고 [`Manager::history`]를 부른 뒤,
-//! `n <= cursor`인 알림을 버린다.
+//! A client that reconnects must first call [`Manager::subscribe`] and then [`Manager::history`],
+//! and discard notifications with `n <= cursor`.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -25,30 +25,30 @@ use tokio::time::Instant;
 use crate::adapter::{AgentUpdate, Command, Config, Done, Event, Failure, Handle, MAX_TEXT};
 use crate::attachments::{self, Attached, MAX_BYTES, MAX_FILES, Store, Stored};
 
-/// 대화 하나에 남기는 기록의 수와 본문 바이트 한도. 가장 새 것 하나는 늘 남긴다.
+/// The number of records kept per conversation and the byte limit on their text. The newest one is always kept.
 pub const MAX_ENTRIES: usize = 200;
 pub const MAX_HISTORY_BYTES: usize = 1024 * 1024;
-/// 대화 하나에서 아직 작업이 시작되지 않은 말의 한도.
+/// The limit on messages in one conversation that have not yet started as a task.
 pub const MAX_QUEUE: usize = 20;
-/// 대화 하나가 기억하는 하위 에이전트의 수. 넘으면 가장 오래된 것부터 버린다.
+/// The number of sub-agents one conversation remembers. Past this, the oldest are dropped first.
 const MAX_AGENTS: usize = 50;
-/// 압축이 끝났을 때 답이 없으면 남기는 글.
+/// The text left when compaction finishes with no reply.
 const COMPACTED: &str = "대화를 압축했습니다.";
-/// 곁질문(btw)이 동시에 도는 수와 한 번의 제한 시간.
+/// How many side questions (btw) may run at once, and the time limit for one.
 pub const MAX_ASKS: usize = 2;
 pub const ASK_LIMIT: Duration = Duration::from_secs(5 * 60);
-/// 곁대화 창에서 이어 묻을 때 앞선 곁질문과 답의 수와 글자 수 한도.
+/// When asking follow-ups in the side-conversation window, the limits on the number of earlier side questions and answers and on their character count.
 pub const MAX_ASIDES: usize = 20;
 pub const MAX_ASIDE_CHARS: usize = 64_000;
-/// 방금 말이 오간 어댑터는 이만큼 지나야 자리를 내준다. `Done` 바로 뒤에 스스로 다음 작업을
-/// 시작하는 것을 닫지 않기 위해서다.
+/// An adapter that has just exchanged messages gives up its slot only after this much time has passed, to avoid closing
+/// one that starts its own next task right after `Done`.
 const EVICT_GRACE: Duration = Duration::from_millis(500);
 
 pub type Id = u64;
 pub type Starting = Pin<Box<dyn Future<Output = Result<Handle, Failure>> + Send>>;
 pub type Starter = Arc<dyn Fn(Engine, Config) -> Starting + Send + Sync>;
 
-/// 턴이 끝났을 때 부르는 곳(푸시 알림). 대화 번호, 엔진, 성공 여부를 준다. 부르는 쪽은 기다리지 않는다.
+/// Called when a turn ends (push notifications). Gives the conversation number, the engine, and whether it succeeded. The caller does not wait.
 #[derive(Clone)]
 pub struct Finished(pub Arc<dyn Fn(Id, Engine, bool) + Send + Sync>);
 
@@ -58,7 +58,7 @@ impl fmt::Debug for Finished {
     }
 }
 
-/// 진짜 어댑터를 켜는 starter.
+/// The starter that launches the real adapters.
 pub fn adapters() -> Starter {
     Arc::new(|engine, config| match engine {
         Engine::Claude => Box::pin(crate::claude::start(config)),
@@ -77,29 +77,29 @@ pub enum Engine {
 
 #[derive(Debug, Clone)]
 pub struct Options {
-    /// 대화마다 `<id>.json` 하나를 두는 곳.
+    /// Where one `<id>.json` is kept per conversation.
     pub dir: PathBuf,
-    /// CLI의 작업 폴더.
+    /// The CLI's working folder.
     pub cwd: PathBuf,
     pub claude_bin: PathBuf,
     pub codex_bin: PathBuf,
     pub grok_bin: PathBuf,
-    /// 어댑터에 넘기는 추가 안내. `Config::prompt`.
+    /// Extra guidance passed to the adapter. `Config::prompt`.
     pub prompt: Option<Arc<str>>,
     pub max_live: usize,
     pub idle: Duration,
-    /// 끼워 넣은 말이 다음 작업이 될 수 있어, 작업이 끝난 뒤 어댑터를 닫지 않고 기다리는 시간.
+    /// Because an inserted message can become the next task, this is how long to wait after a task ends before closing the adapter.
     pub settle: Duration,
-    /// 멈춤에 답이 없으면 어댑터를 닫기까지의 시간.
+    /// How long to wait before closing the adapter when there is no reply to a stop.
     pub interrupt_grace: Duration,
     pub start_timeout: Duration,
-    /// 닫으라고 한 어댑터를 포기하기까지의 시간.
+    /// How long to wait before giving up on an adapter that was told to close.
     pub close_grace: Duration,
-    /// 첨부 파일을 두는 곳. 기본은 `dir/attachments`.
+    /// Where attachments are kept. Defaults to `dir/attachments`.
     pub attachments: PathBuf,
-    /// 턴이 끝났을 때 부른다. 멈춘 턴은 부르지 않는다.
+    /// Called when a turn ends. A stopped turn does not call it.
     pub finished: Option<Finished>,
-    /// 곁질문 한 번의 제한 시간.
+    /// The time limit for one side question.
     pub ask_limit: Duration,
 }
 
@@ -138,10 +138,10 @@ impl Options {
 #[serde(rename_all = "lowercase")]
 pub enum State {
     Idle,
-    /// 어댑터가 켜지거나 자리가 나기를 기다린다.
+    /// Waits for an adapter to start or for a slot to free up.
     Queued,
     Running,
-    /// 작업 중에 관리자가 꺼졌다. 다음에 보내면 풀린다.
+    /// The manager was shut down during a task. It is released when the next message is sent.
     Interrupted,
 }
 
@@ -153,27 +153,27 @@ pub struct Info {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub state: State,
-    /// 마지막으로 바뀐 때 (유닉스 밀리초).
+    /// When it last changed (Unix milliseconds).
     pub updated: u64,
     pub archived: bool,
-    /// 컨텍스트 창 사용. CLI가 한 번도 알려 주지 않았으면 None.
+    /// Context window usage. `None` if the CLI has never reported it.
     pub context: Option<Context>,
-    /// 이 대화의 하위 에이전트. 작업이 끝나면 비운다.
+    /// This conversation's sub-agents. Cleared when the task ends.
     pub agents: Vec<AgentInfo>,
 }
 
-/// 컨텍스트 창 사용. `used`는 마지막 모델 호출의 입력 토큰이다. `window`는 CLI가 알려 준 창 크기다.
+/// Context window usage. `used` is the input tokens of the last model call. `window` is the window size reported by the CLI.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Context {
     pub used: u64,
     pub window: Option<u64>,
     pub model: Option<String>,
     pub compactions: u64,
-    /// 마지막으로 갱신한 때 (유닉스 밀리초).
+    /// When it was last updated (Unix milliseconds).
     pub updated: u64,
 }
 
-/// 저장되는 컨텍스트 값. 압축 횟수는 대화가 따로 센다.
+/// The stored context value. The conversation counts the compactions separately.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     pub used: u64,
@@ -190,7 +190,7 @@ pub enum AgentState {
     Failed,
 }
 
-/// 하위 에이전트 하나. 시간은 유닉스 밀리초다.
+/// One sub-agent. Times are Unix milliseconds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentInfo {
     pub id: String,
@@ -198,11 +198,11 @@ pub struct AgentInfo {
     pub state: AgentState,
     pub started: u64,
     pub ended: Option<u64>,
-    /// 지금 하는 일의 짧은 설명.
+    /// A short description of what it is doing now.
     pub status: Option<String>,
-    /// 이 에이전트를 부른 하위 에이전트의 번호. 대화가 직접 불렀으면 None.
+    /// The number of the sub-agent that called this one. `None` if the conversation called it directly.
     pub parent: Option<String>,
-    /// 도구 입력에 준 모델 이름. 없으면 None.
+    /// The model name given in the tool input. `None` if absent.
     pub model: Option<String>,
 }
 
@@ -215,7 +215,7 @@ pub enum Role {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
-    /// 대화 안에서 1부터 늘어난다.
+    /// Counts up from 1 within the conversation.
     pub seq: u64,
     pub role: Role,
     pub engine: Engine,
@@ -224,7 +224,7 @@ pub struct Entry {
     pub stopped: bool,
     pub error: Option<String>,
     pub time: u64,
-    /// 이 기록과 함께 보낸 첨부 파일.
+    /// Attachments sent with this record.
     #[serde(default)]
     pub attachments: Vec<Attached>,
 }
@@ -232,18 +232,18 @@ pub struct Entry {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
     pub info: Info,
-    /// `after_seq`보다 새 기록.
+    /// Records newer than `after_seq`.
     pub entries: Vec<Entry>,
-    /// 지금 쓰고 있는 답과 하는 일. 메모리에만 있다.
+    /// What is being written right now and what it is doing. Kept in memory only.
     pub partial: String,
     pub status: Option<String>,
-    /// 여기까지의 알림은 위 내용에 들어 있다.
+    /// Notifications up to here are included in the content above.
     pub cursor: u64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Notice {
-    /// 관리자 전체에서 늘어나는 번호.
+    /// The number that increases across the whole manager.
     pub n: u64,
     pub id: Id,
     pub update: Update,
@@ -252,9 +252,9 @@ pub struct Notice {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Update {
     Event(Event),
-    /// 만들어졌거나 상태, 제목, 엔진이 바뀌었다.
+    /// Created, or the status, title, or engine changed.
     Changed(Info),
-    /// 기록이 하나 늘었다.
+    /// One record was added.
     Message(Entry),
     Deleted,
 }
@@ -262,29 +262,29 @@ pub enum Update {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     NotFound,
-    /// 작업 중에는 엔진을 바꾸지 못한다.
+    /// The engine cannot be changed while a task is running.
     Busy,
-    /// 빈 말이거나 너무 길다.
+    /// The message is empty or too long.
     Invalid,
-    /// 밀린 말이 너무 많다.
+    /// Too many messages are queued.
     Full,
     Storage,
     Closed,
-    /// 이 엔진은 그 일을 지원하지 않는다(압축).
+    /// This engine does not support that operation (compaction).
     Unsupported,
-    /// 파일 하나가 너무 크다.
+    /// One file is too large.
     TooLarge,
-    /// 파일이 너무 많다.
+    /// Too many files.
     TooMany,
-    /// 보낸 첨부 번호의 파일이 없다.
+    /// The file for the attachment number that was sent does not exist.
     MissingFile,
-    /// 이 대화는 지금 엔진에서 분기할 수 없다(자리를 정할 수 없다).
+    /// This conversation cannot be forked on its current engine (its position cannot be determined).
     Unforkable,
-    /// 이 엔진은 곁질문을 지원하지 않는다.
+    /// This engine does not support side questions.
     Unasked,
-    /// 엔진이 실패했다.
+    /// The engine failed.
     Engine(Failure),
-    /// 곁질문이 제한 시간 안에 끝나지 않았다.
+    /// The side question did not finish within the time limit.
     Timeout,
 }
 
@@ -329,7 +329,7 @@ enum Request {
     Shutdown(Reply<()>),
 }
 
-/// 값싸게 복제하는 손잡이. 모두 버려지면 어댑터를 닫고 끝난다.
+/// A handle that is cheap to clone. When all of them are dropped, the adapter is closed and it ends.
 #[derive(Clone)]
 pub struct Manager {
     requests: mpsc::UnboundedSender<Request>,
@@ -341,7 +341,7 @@ pub struct Manager {
 }
 
 impl Manager {
-    /// tokio 런타임 안에서 부른다. 같은 `dir`을 두 관리자가 함께 쓰면 안 된다.
+    /// Call this inside the tokio runtime. Two managers must not share the same `dir`.
     pub fn open(options: Options, starter: Starter) -> io::Result<Manager> {
         fs::DirBuilder::new().recursive(true).mode(0o700).create(&options.dir)?;
         let conversations = load(&options.dir)?;
@@ -390,17 +390,17 @@ impl Manager {
         self.ask(|r| Request::Create(engine, title, model, effort, r)).await?
     }
 
-    /// 최근에 바뀐 것부터.
+    /// Most recently changed first.
     pub async fn list(&self) -> Result<Vec<Info>, Error> {
         self.ask(Request::List).await
     }
 
-    /// 받아 두면 돌아온다. 결과는 알림으로 온다.
+    /// If it is accepted, it returns; the result arrives as a notification.
     pub async fn send(&self, id: Id, text: impl Into<String>) -> Result<(), Error> {
         self.send_with_files(id, text, Vec::new()).await
     }
 
-    /// `send`와 같다. `attachments`는 `upload`가 준 번호다.
+    /// The same as `send`. `attachments` are the numbers returned by `upload`.
     pub async fn send_with_files(&self, id: Id, text: impl Into<String>, attachments: Vec<String>) -> Result<(), Error> {
         let text = text.into();
         if attachments.len() > MAX_FILES {
@@ -410,7 +410,7 @@ impl Manager {
         self.ask(|r| Request::Send(id, text, files, r)).await?
     }
 
-    /// 파일을 저장하고 번호를 준다. 빈 파일과 너무 큰 파일은 받지 않는다.
+    /// Saves the file and returns its number. Empty files and files that are too large are not accepted.
     pub async fn upload(&self, name: &str, data: Vec<u8>) -> Result<Attached, Error> {
         if data.is_empty() {
             return Err(Error::Invalid);
@@ -425,7 +425,7 @@ impl Manager {
             .map_err(|_| Error::Storage)
     }
 
-    /// 올린 파일의 이름과 내용. 없으면 `NotFound`가 아니라 `MissingFile`이다.
+    /// The name and content of an uploaded file. If absent, it is `MissingFile`, not `NotFound`.
     pub async fn attachment(&self, id: String) -> Result<(Attached, Vec<u8>), Error> {
         let store = self.store.clone();
         tokio::task::spawn_blocking(move || store.read(&id))
@@ -447,17 +447,17 @@ impl Manager {
         .map_err(|_| Error::Storage)?
     }
 
-    /// 제목과 보관 여부를 바꾼다. 없는 것은 그대로 둔다.
+    /// Changes the title and archived flag. Anything absent is left unchanged.
     pub async fn update(&self, id: Id, title: Option<String>, archived: Option<bool>) -> Result<Info, Error> {
         self.ask(|r| Request::Update(id, title, archived, r)).await?
     }
 
-    /// 대화를 줄이라고 한다. 작업 중이면 `Busy`, 엔진이 지원하지 않으면 `Unsupported`.
+    /// Asks to compact the conversation. `Busy` if a task is running; `Unsupported` if the engine does not support it.
     pub async fn compact(&self, id: Id) -> Result<(), Error> {
         self.ask(|r| Request::Compact(id, r)).await?
     }
 
-    /// 지금 작업을 멈추고 밀린 말을 버린다.
+    /// Stops the current task and discards the queued messages.
     pub async fn interrupt(&self, id: Id) -> Result<(), Error> {
         self.ask(|r| Request::Interrupt(id, r)).await?
     }
@@ -466,7 +466,7 @@ impl Manager {
         self.ask(|r| Request::Delete(id, r)).await?
     }
 
-    /// 엔진(과 모델, 강도)을 바꾼다. CLI의 대화 번호는 엔진마다 따로 남는다.
+    /// Changes the engine (and the model and effort). Each engine keeps its own CLI conversation number.
     pub async fn switch(
         &self,
         id: Id,
@@ -477,20 +477,20 @@ impl Manager {
         self.ask(|r| Request::Switch(id, engine, model, effort, r)).await?
     }
 
-    /// 지금 대화의 문맥을 나눠 새 대화를 만든다. 기록은 마지막으로 끝난 정상 턴까지만 옮긴다.
-    /// 원본이 답하는 중이어도 된다. 새 대화의 문맥은 첫 말을 보낼 때 그 턴 자리에서 나눈다.
+    /// Splits the current conversation's context to create a new conversation. Only records up to the last completed normal turn are carried over.
+    /// It is fine if the source is still answering. The new conversation's context is split at that turn's position when the first message is sent.
     pub async fn fork(&self, id: Id, title: Option<String>) -> Result<Info, Error> {
         self.ask(|r| Request::Fork(id, title, r)).await?
     }
 
-    /// 곁질문 하나. 대화의 문맥을 빌려 답만 돌려준다. 기록과 문맥은 건드리지 않는다.
-    /// 동시에 `MAX_ASKS`개까지이고, 넘으면 `Full`이다. 제한 시간이 넘으면 `Timeout`이다.
+    /// One side question. Borrows the conversation's context and returns only the answer. Records and context are left untouched.
+    /// Up to `MAX_ASKS` at the same time; past that it is `Full`. If the time limit is exceeded, it is `Timeout`.
     pub async fn btw(&self, id: Id, text: impl Into<String>) -> Result<String, Error> {
         self.btw_with_history(id, text, Vec::new()).await
     }
 
-    /// `btw`와 같다. `history`는 앞선 곁질문과 답(질문, 답)이다. 이번 질문 앞에 구분된 글로 붙는다.
-    /// 최대 `MAX_ASIDES`쌍, 전체 `MAX_ASIDE_CHARS`글자. 넘으면 `Invalid`(쌍 수)나 `TooLarge`(글자 수)다.
+    /// The same as `btw`. `history` is the earlier side questions and answers (question, answer). They are prepended before this question as separately marked text.
+    /// At most `MAX_ASIDES` pairs and `MAX_ASIDE_CHARS` characters in total. Going over gives `Invalid` (for the number of pairs) or `TooLarge` (for characters).
     pub async fn btw_with_history(
         &self,
         id: Id,
@@ -522,28 +522,28 @@ impl Manager {
         self.ask(|r| Request::History(id, after_seq, r)).await?
     }
 
-    /// 작업 중이거나 밀린 말이 있는 대화의 수.
+    /// The number of conversations that are running a task or have queued messages.
     pub async fn busy(&self) -> Result<usize, Error> {
         self.ask(Request::Busy).await
     }
 
-    /// 뒤처지면(`Lagged`) `history`를 다시 읽는다.
+    /// If it falls behind (`Lagged`), it reads `history` again.
     pub fn subscribe(&self) -> Result<broadcast::Receiver<Notice>, Error> {
         self.notices.upgrade().map(|s| s.subscribe()).ok_or(Error::Closed)
     }
 
-    /// 관리자 작업이 끝나거나 죽을 때까지 기다린다.
+    /// Waits until the manager task finishes or dies.
     pub async fn closed(&self) {
         self.requests.closed().await;
     }
 
-    /// 어댑터를 모두 닫고 끝날 때까지 기다린다.
+    /// Closes all adapters and waits until they finish.
     pub async fn shutdown(&self) {
         let _ = self.ask(Request::Shutdown).await;
     }
 }
 
-/// 앞선 곁질문을 이번 질문 앞에 붙인 글. 기록이 없으면 질문 그대로다.
+/// The text that prepends the earlier side questions before this question. If there is no record, it is the question as-is.
 pub fn aside_text(history: &[(String, String)], text: &str) -> String {
     if history.is_empty() {
         return text.to_string();
@@ -557,7 +557,7 @@ pub fn aside_text(history: &[(String, String)], text: &str) -> String {
     out
 }
 
-/// 곁질문 하나를 어댑터로 돌린다. 답이 나오면 어댑터를 닫는다. 끝까지 남지 않도록 핸들은 여기서 버린다.
+/// Runs one side question through an adapter. Closes the adapter when an answer comes out. The handle is dropped here so that it does not linger to the end.
 async fn run_ask(starting: Starting, text: String) -> Result<String, Error> {
     let Handle { commands, mut events } = starting.await.map_err(|f| match f {
         Failure::Unsupported => Error::Unasked,
@@ -573,21 +573,21 @@ async fn run_ask(starting: Starting, text: String) -> Result<String, Error> {
     Err(Error::Engine(Failure::Failed))
 }
 
-/// 분기의 원본. 어느 CLI 대화의 어디까지를 가져갈지.
+/// The source of a fork: which part of which CLI conversation to take, and up to where.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Source {
     session: String,
     at: String,
 }
 
-/// 기록 안의 자리. `seq`까지의 기록이 `cursor`까지의 CLI 문맥과 맞는다.
+/// A position within the records. The records up to `seq` match the CLI context up to `cursor`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Point {
     seq: u64,
     cursor: String,
 }
 
-/// 파일 하나에 남는 것.
+/// What is kept in one file.
 #[derive(Serialize, Deserialize)]
 struct Saved {
     id: Id,
@@ -607,58 +607,58 @@ struct Saved {
     usage: Option<Usage>,
     #[serde(default)]
     compactions: u64,
-    /// 마지막 작업의 하위 에이전트. 다음 작업이 시작될 때 비운다.
+    /// The sub-agents of the last task. Cleared when the next task starts.
     #[serde(default)]
     agents: Vec<AgentInfo>,
-    /// 분기로 만든 대화가 아직 CLI 대화를 얻지 못했을 때의 원본 자리. 첫 말이 끝나면 지운다.
+    /// The source position for a forked conversation that has not yet obtained its own CLI conversation. Cleared once its first message completes.
     #[serde(default)]
     fork: Option<Source>,
-    /// 마지막으로 끝난 정상 턴의 자리. 분기와 곁질문이 여기서 자른다.
+    /// The position of the last completed normal turn. Forking and side questions cut here.
     #[serde(default)]
     point: Option<Point>,
 }
 
-/// 어댑터에 넘길 일. 말이거나 대화 줄이기다.
+/// Work to hand to the adapter: a message, or a conversation compaction.
 #[derive(Debug, Clone, PartialEq)]
 enum Job {
-    /// 사용자의 말. 첨부 경로가 붙은 CLI용 글이다.
+    /// The user's message. It is the text for the CLI, with the attachment paths attached.
     Say(String),
     Compact,
 }
 
-/// 어댑터에 넘긴 말이 어디까지 갔는가.
+/// How far the message sent to the adapter has gotten.
 enum Turn {
     None,
-    /// 보냈고 `TurnStarted`를 기다린다. 어댑터가 죽으면 `pending`을 다시 보낸다.
-    /// `more`: 앞 작업에 끼워 넣은 말이 남아 있을 수 있다.
+    /// Sent, and waiting for `TurnStarted`. If the adapter dies, `pending` is sent again.
+    /// `more`: messages inserted into the previous task may still remain.
     Sent { pending: Vec<Job>, more: bool },
-    /// `more`: 끼워 넣은 말이 다음 작업이 될 수 있다.
+    /// `more`: an inserted message may become the next task.
     Running { more: bool },
     Settling(Instant),
 }
 
 struct Conversation {
     saved: Saved,
-    /// 아직 어댑터에 넘기지 않은 일.
+    /// Work not yet handed to the adapter.
     queue: VecDeque<Job>,
-    /// 자리를 기다린 순서.
+    /// The order in which they were waiting for a slot.
     ticket: u64,
     turn: Turn,
-    /// 지금 작업이 대화 줄이기(압축)인가.
+    /// Whether the current task is a conversation compaction.
     compacting: bool,
-    /// 멈춤을 보냈고 `Done`을 기다리는 기한.
+    /// The deadline for a stop that was sent and is waiting for `Done`.
     stopping: Option<Instant>,
     live: Option<u64>,
     retried: bool,
     partial: String,
     status: Option<String>,
-    /// 마지막으로 알린 상태.
+    /// The last status that was reported.
     announced: State,
 }
 
 impl Conversation {
     fn new(mut saved: Saved) -> Self {
-        // 저장된 뒤에 끝난 하위 에이전트는 끝나지 않은 채로 남을 수 없다(프로세스가 바뀌었다).
+        // A sub-agent that ended after being saved cannot be left unfinished (the process has changed).
         let updated = saved.updated;
         for agent in saved.agents.iter_mut().filter(|a| a.state == AgentState::Running) {
             agent.state = AgentState::Failed;
@@ -712,7 +712,7 @@ impl Conversation {
         }
     }
 
-    /// 하위 에이전트 하나의 변화를 적는다. 목록이 너무 길면 가장 오래된 것부터 버린다.
+    /// Records one change to a sub-agent. If the list gets too long, the oldest are dropped first.
     fn apply_agent(&mut self, update: AgentUpdate) {
         let agents = &mut self.saved.agents;
         match update {
@@ -787,19 +787,19 @@ impl Conversation {
     }
 }
 
-/// 켜지는 중이거나 켜져 있거나 닫히는 중인 어댑터. 사라질 때까지 한도를 차지한다.
+/// An adapter that is starting, running, or closing. It takes up the limit until it is gone.
 struct Slot {
     conversation: Id,
     engine: Engine,
     task: JoinHandle<()>,
     commands: Option<mpsc::UnboundedSender<Command>>,
-    /// 닫는 중이면 포기할 때.
+    /// Gives up if it is closing.
     closing: Option<Instant>,
     used: Instant,
 }
 
 impl Slot {
-    /// 더 보내지 않는다. `commands`를 버리면 어댑터는 스스로 끝난다.
+    /// Sends nothing more. If `commands` is dropped, the adapter ends on its own.
     fn close(&mut self, grace: Duration) {
         if let Some(commands) = self.commands.take() {
             let _ = commands.send(Command::Close);
@@ -865,7 +865,7 @@ impl Core {
             }
             self.pump();
         };
-        // 이후의 요청은 `Closed`가 된다. 저장된 `busy`는 그대로 두어 다음에 끊김으로 표시한다.
+        // Later requests become `Closed`. The saved `busy` is left as-is so it is shown as interrupted next time.
         drop(requests);
         for slot in self.slots.values_mut() {
             slot.close(self.options.close_grace);
@@ -885,7 +885,7 @@ impl Core {
                 () = tokio::time::sleep_until(deadline) => {
                     for (_, slot) in self.slots.drain() {
                         slot.task.abort();
-                        // 켜던 future가 버려져 프로세스가 정리될 때까지 기다린다.
+                        // Waits until the future that was starting the adapter is dropped and its processes are cleaned up.
                         let _ = slot.task.await;
                     }
                 }
@@ -945,7 +945,7 @@ impl Core {
                 });
                 let _ = reply.send(snapshot.ok_or(Error::NotFound));
             }
-            // `run`이 먼저 가져간다.
+            // `run` takes it first.
             Request::Shutdown(_) => {}
         }
     }
@@ -957,7 +957,7 @@ impl Core {
         model: Option<String>,
         effort: Option<String>,
     ) -> Result<Info, Error> {
-        // 지운 번호를 다시 쓰지 않도록 시각에서 만든다.
+        // Made from the time so that a deleted number is not reused.
         let id = now_ms().max(self.last_id + 1);
         let c = Conversation::new(Saved {
             id,
@@ -1014,7 +1014,7 @@ impl Core {
             self.ticket += 1;
             c.ticket = self.ticket;
         }
-        // CLI에는 첨부 파일의 경로를 붙여 보낸다. 기록에는 사용자가 쓴 글만 남긴다.
+        // The attachment paths are added to what is sent to the CLI. Only what the user wrote is kept in the record.
         let mut cli = text;
         if !files.is_empty() {
             if !cli.trim().is_empty() {
@@ -1031,7 +1031,7 @@ impl Core {
         Ok(())
     }
 
-    /// 제목이나 보관 여부를 바꾼다. 바뀐 것이 있을 때만 저장하고 알린다.
+    /// Changes the title or archived flag. Saves and notifies only when something changed.
     fn update(&mut self, id: Id, title: Option<String>, archived: Option<bool>) -> Result<Info, Error> {
         let title = match title {
             Some(title) => {
@@ -1063,7 +1063,7 @@ impl Core {
         Ok(info)
     }
 
-    /// 대화를 줄이라고 한다. 쉬고 있을 때만 받고, 자리가 나면 어댑터가 `/compact`를 보낸다.
+    /// Asks to compact the conversation. Accepted only when idle; when a slot frees up, the adapter sends `/compact`.
     fn compact(&mut self, id: Id) -> Result<(), Error> {
         let c = self.conversations.get_mut(&id).ok_or(Error::NotFound)?;
         if c.saved.engine != Engine::Claude {
@@ -1096,7 +1096,7 @@ impl Core {
                 *more = false;
                 c.stopping.get_or_insert(Instant::now() + grace);
             }
-            // 끼워 넣은 말이 다음 작업이 되기 전에 버리게 한다.
+            // Makes sure an inserted message is discarded before it becomes the next task.
             Turn::Settling(_) => c.turn = Turn::None,
             Turn::None => tell = false,
         }
@@ -1105,7 +1105,7 @@ impl Core {
         {
             let _ = commands.send(Command::Interrupt);
         }
-        // 도는 작업이 없으면 `Done`이 오지 않으므로 버린 말의 끝을 여기서 알린다.
+        // If no task is running, `Done` never arrives, so the end of the discarded messages is reported here.
         if dropped && matches!(c.turn, Turn::None) {
             self.finish(id, stopped(), false);
         } else {
@@ -1146,10 +1146,10 @@ impl Core {
         if (s.engine, &s.model, &s.effort) == (engine, &model, &effort) {
             return Ok(c.info());
         }
-        // 자리와 분기 원본은 지금 엔진의 대화에 딸리므로 엔진을 바꾸면 버린다.
+        // The slot and the fork source depend on the current engine's conversation, so they are discarded when the engine changes.
         let before = (s.engine, s.model.clone(), s.effort.clone(), s.updated, s.usage.take(), s.compactions);
         let before_cut = (s.fork.take(), s.point.take());
-        // 컨텍스트와 압축 횟수는 엔진의 대화에 딸리므로 엔진을 바꾸면 처음부터 센다.
+        // The context and the compaction count depend on the engine's conversation, so they are counted from the start when the engine changes.
         (s.engine, s.model, s.effort, s.updated, s.compactions) = (engine, model, effort, now_ms(), 0);
         if save(&self.options.dir, s).is_err() {
             (s.engine, s.model, s.effort, s.updated, s.usage, s.compactions) = before;
@@ -1165,7 +1165,7 @@ impl Core {
         Ok(info)
     }
 
-    /// 분기한다. 정상 턴의 자리가 있어야 한다. 자리가 없는 오래된 대화는 나눌 수 없다.
+    /// Forks. A normal turn's position must exist. An old conversation with no position cannot be split.
     fn fork(&mut self, id: Id, title: Option<String>) -> Result<Info, Error> {
         let c = self.conversations.get(&id).ok_or(Error::NotFound)?;
         let s = &c.saved;
@@ -1182,7 +1182,7 @@ impl Core {
                 let source = Source { session, at: point.cursor.clone() };
                 (history, point.seq + 1, Some(point.clone()), Some(source))
             }
-            // 자리가 없는데 CLI 대화나 기록이 있으면 어디까지인지 모른다. 빈 사본으로 속이지 않는다.
+            // If there is no position but a CLI conversation or records exist, it is unknown how far they go. It does not pretend with an empty copy.
             None if session.is_some() || !s.history.is_empty() => return Err(Error::Unforkable),
             None => (VecDeque::new(), 1, None, None),
         };
@@ -1219,7 +1219,7 @@ impl Core {
         Ok(info)
     }
 
-    /// 곁질문이 쓸 자리. 도는 중에는 정상 턴의 자리가 있어야 하고, 없으면 `Busy`다.
+    /// The position side questions will use. While a task is running, a normal turn's position must exist; if not, it is `Busy`.
     fn plan(&mut self, id: Id) -> Result<(Engine, Config), Error> {
         let c = self.conversations.get(&id).ok_or(Error::NotFound)?;
         let s = &c.saved;
@@ -1276,7 +1276,7 @@ impl Core {
             return;
         };
         c.live = None;
-        // 우리가 닫은 것(엔진 바꿈)의 실패는 지금 대화와 상관없다.
+        // A failure from closing what we closed (changing engines) has nothing to do with the current conversation.
         if slot.closing.is_some() {
             return;
         }
@@ -1301,7 +1301,7 @@ impl Core {
         let Some(c) = self.conversations.get_mut(&id).filter(|c| c.live == Some(epoch)) else {
             return;
         };
-        // 닫기로 한 어댑터의 남은 말은 대화 번호 말고는 버린다.
+        // Remaining messages of an adapter that was told to close are discarded, except for the conversation number.
         if closing && !matches!(event, Event::Session(_)) {
             return;
         }
@@ -1323,7 +1323,7 @@ impl Core {
                 c.retried = false;
                 c.partial.clear();
                 c.status = None;
-                // 지난 작업의 하위 에이전트 목록은 새 작업이 시작될 때 비운다.
+                // The sub-agent list of the previous task is cleared when a new task starts.
                 let cleared = (!c.saved.agents.is_empty()).then(|| {
                     c.saved.agents.clear();
                     c.info()
@@ -1352,7 +1352,7 @@ impl Core {
                 self.notify(id, Update::Changed(info));
             }
             Event::Agent(update) => {
-                // 진행 설명은 자주 오므로 저장은 시작과 끝에서만 한다. 끝난 작업은 `Done`에서 저장한다.
+                // Progress descriptions arrive often, so saving happens only at the start and end. A finished task is saved on `Done`.
                 let saved = !matches!(update, AgentUpdate::Status { .. });
                 c.apply_agent(update);
                 let info = c.info();
@@ -1363,7 +1363,7 @@ impl Core {
             }
             Event::Done(done) => {
                 let no_session = done.error == Some(Failure::NoSession);
-                // 사용자가 멈춘 턴은 어댑터가 멈춘 것이라고 해도 알리지 않는다.
+                // A turn the user stopped is not reported, even if the adapter stopped it.
                 let notify = c.stopping.is_none() && !done.stopped;
                 c.turn = match c.turn {
                     Turn::Running { more: true } if !no_session && c.stopping.is_none() => {
@@ -1384,7 +1384,7 @@ impl Core {
         }
     }
 
-    /// 대화의 어댑터가 사라졌다.
+    /// The conversation's adapter has disappeared.
     fn detach(&mut self, id: Id, epoch: u64) {
         let Some(c) = self.conversations.get_mut(&id).filter(|c| c.live == Some(epoch)) else {
             return;
@@ -1395,7 +1395,7 @@ impl Core {
         let done = match turn {
             Turn::Sent { .. } | Turn::Running { .. } if stopping => Some(stopped()),
             Turn::Sent { pending, .. } if !c.retried => {
-                // 작업이 시작되지 않았으므로 새 어댑터에 다시 넘긴다.
+                // The task never started, so it is handed to a new adapter again.
                 c.retried = true;
                 for text in pending.into_iter().rev() {
                     c.queue.push_front(text);
@@ -1417,7 +1417,7 @@ impl Core {
         self.changed(id);
     }
 
-    /// 작업 하나의 끝을 기록하고 알린다. `turn`은 부르기 전에 정해 둔다. `notify`가 `false`면 푸시를 보내지 않는다.
+    /// Records and reports the end of one task. `turn` is decided before calling. If `notify` is `false`, no push is sent.
     fn finish(&mut self, id: Id, mut done: Done, notify: bool) {
         let Some(c) = self.conversations.get_mut(&id) else {
             return;
@@ -1436,7 +1436,7 @@ impl Core {
         }
         c.status = None;
         c.retried = false;
-        // 작업이 끝나면 남은 하위 에이전트도 끝난 것이다. 목록은 다음 작업이 시작될 때까지 남긴다.
+        // When a task ends, the sub-agents left over have ended too. The list is kept until the next task starts.
         let now = now_ms();
         for agent in c.saved.agents.iter_mut().filter(|a| a.state == AgentState::Running) {
             agent.state = if done.ok { AgentState::Done } else { AgentState::Failed };
@@ -1469,7 +1469,7 @@ impl Core {
         }
     }
 
-    /// 상태가 바뀌었으면 저장하고 알린다.
+    /// If the status changed, saves and notifies.
     fn changed(&mut self, id: Id) {
         let Some(c) = self.conversations.get_mut(&id) else {
             return;
@@ -1487,7 +1487,7 @@ impl Core {
         let _ = self.notices.send(Notice { n: self.n, id, update });
     }
 
-    /// 밀린 말을 넘기고, 필요하면 어댑터를 켜거나 쉬는 것을 닫는다. 기다린 순서대로 본다.
+    /// Hands over queued messages and, if needed, starts an adapter or closes an idle one. Looks at them in the order they were waiting.
     fn pump(&mut self) {
         let mut waiting: Vec<(u64, Id)> = self
             .conversations
@@ -1496,7 +1496,7 @@ impl Core {
             .map(|c| (c.ticket, c.saved.id))
             .collect();
         waiting.sort_unstable();
-        // 닫히는 중인 자리는 곧 비므로 그만큼은 더 닫지 않는다.
+        // A slot that is closing will free up soon, so no more is closed for it.
         let mut coming = self.slots.values().filter(|s| s.closing.is_some()).count();
         for (_, id) in waiting {
             match self.conversations.get(&id).and_then(|c| c.live) {
@@ -1518,7 +1518,7 @@ impl Core {
             return;
         };
         let engine = c.saved.engine;
-        // 분기로 만든 대화는 원본의 자리까지 받아 새 대화 번호를 받는다. 그 뒤로는 자기 대화를 잇는다.
+        // A conversation created by a fork takes the source's position and gets a new conversation number. After that it continues its own conversation.
         let (session_id, fork, cut) = match (c.saved.sessions.get(&engine), &c.saved.fork) {
             (Some(session), _) => (Some(session.clone()), false, None),
             (None, Some(source)) => (Some(source.session.clone()), true, Some(source.at.clone())),
@@ -1539,12 +1539,12 @@ impl Core {
         let epoch = self.epoch;
         c.live = Some(epoch);
         let starter = self.starter.clone();
-        // 작업 안에서 불러야 starter가 panic해도 관리자가 산다.
+        // It has to be called inside the task so that the manager survives even if the starter panics.
         let starting: Starting = Box::pin(async move { starter(engine, config).await });
         let limit = self.options.start_timeout;
         let internal = self.internal.clone();
         let task = tokio::spawn(async move {
-            // 정상으로 끝났을 때의 알림은 자리가 이미 없어 무시된다.
+            // A notification on normal completion is ignored, since the slot is already gone.
             let _guard = Guard(epoch, internal.clone());
             drive(epoch, starting, limit, internal).await;
         });
@@ -1574,7 +1574,7 @@ impl Core {
                 Job::Compact => Command::Compact,
             };
             if commands.send(command).is_err() {
-                // 죽는 중이다. 일은 남겨 두고 `Gone`을 기다린다.
+                // It is dying. Leaves the work as-is and waits for `Gone`.
                 slot.close(self.options.close_grace);
                 return;
             }
@@ -1594,7 +1594,7 @@ impl Core {
         }
     }
 
-    /// 켜져 있고 아무 일도 없는 어댑터인가.
+    /// Is this an adapter that is on and has nothing to do?
     fn is_idle(&self, slot: &Slot) -> bool {
         slot.commands.is_some()
             && slot.closing.is_none()
@@ -1621,7 +1621,7 @@ impl Core {
             Turn::Settling(until) => Some(until),
             _ => c.stopping,
         });
-        // 자리를 기다리는 대화가 있으면 쉰 지 얼마 안 된 어댑터를 그때 다시 본다.
+        // If a conversation is waiting for a slot, checks again an adapter that was idle only recently.
         let starved = self.conversations.values().any(|c| !c.queue.is_empty() && c.live.is_none());
         let now = Instant::now();
         let evictable = self
@@ -1644,7 +1644,7 @@ impl Core {
                 stuck.push((c.saved.id, c.live));
             }
         }
-        // 멈춤에 답하지 않는 어댑터는 닫는다.
+        // Closes an adapter that does not answer a stop.
         for (id, live) in stuck {
             if let Some(c) = self.conversations.get_mut(&id) {
                 c.stopping = None;
@@ -1682,7 +1682,7 @@ impl Core {
     }
 }
 
-/// 어댑터를 켜거나 읽는 작업이 panic해도 자리가 남지 않게 한다.
+/// Makes sure the slot is not left behind even if the task that starts or reads the adapter panics.
 struct Guard(u64, mpsc::UnboundedSender<Internal>);
 
 impl Drop for Guard {
@@ -1716,7 +1716,7 @@ fn file(dir: &Path, id: Id) -> PathBuf {
     dir.join(format!("{id}.json"))
 }
 
-/// 임시 파일에 쓰고 이름을 바꾼다. 권한은 0600.
+/// Writes to a temporary file and renames it. Permissions are 0600.
 fn save(dir: &Path, saved: &Saved) -> io::Result<()> {
     let tmp = dir.join(format!("{}.tmp", saved.id));
     let bytes = serde_json::to_vec(saved)?;
@@ -1733,7 +1733,7 @@ fn save(dir: &Path, saved: &Saved) -> io::Result<()> {
     fs::File::open(dir)?.sync_all()
 }
 
-/// 읽지 못하는 파일은 그대로 두고 건너뛴다. 작업 중이던 대화는 끊김으로 표시한다.
+/// Files that cannot be read are left as-is and skipped. A conversation that was in progress is marked as interrupted.
 fn load(dir: &Path) -> io::Result<HashMap<Id, Conversation>> {
     let mut found = HashMap::new();
     for entry in fs::read_dir(dir)? {
@@ -1754,7 +1754,7 @@ fn load(dir: &Path) -> io::Result<HashMap<Id, Conversation>> {
                 if saved.busy {
                     saved.busy = false;
                     saved.interrupted = true;
-                    // 저장하지 못해도 열고, 다음 저장 때 다시 쓴다.
+                    // Even if saving fails, it is opened and written again on the next save.
                     if let Err(e) = save(dir, &saved) {
                         eprintln!("대화 {} 저장 실패: {}", saved.id, e.kind());
                     }

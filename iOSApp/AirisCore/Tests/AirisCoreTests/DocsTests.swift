@@ -3,7 +3,7 @@ import Foundation
 import XCTest
 @testable import AirisCore
 
-/// 서버 대신 메모리의 파일을 준다. 요청 횟수를 세어 다시 받지 않았는지 본다.
+/// Serves files from memory instead of the server. Counts requests to check that nothing was downloaded again.
 private final class FakeDocsAPI: DocsAPI, @unchecked Sendable {
     var manifest: DocsManifest
     var files: [String: Data]
@@ -34,7 +34,7 @@ private func tempDir() -> URL {
 }
 
 final class DocsTests: XCTestCase {
-    // MARK: 경로
+    // MARK: Paths
 
     func testUnsafePathsAreRejected() {
         for bad in ["", "/etc/passwd", "../x.md", "a/../b.md", "a//b.md", "a/./b.md", ".obsidian/x.json",
@@ -51,7 +51,7 @@ final class DocsTests: XCTestCase {
         XCTAssertEqual(DocPath.folders("root.md"), [])
     }
 
-    // MARK: 차이 계산
+    // MARK: Diff calculation
 
     func testDiffFetchesOnlyChangedAndRemovesMissing() {
         let local = [
@@ -70,7 +70,7 @@ final class DocsTests: XCTestCase {
         XCTAssertEqual(diff.remove, ["gone.md"])
     }
 
-    // MARK: 동기화 저장소
+    // MARK: Sync storage
 
     func testSyncDownloadsOnceAndSkipsUnchanged() async throws {
         let dir = tempDir()
@@ -146,7 +146,7 @@ final class DocsTests: XCTestCase {
         XCTAssertNil(store.fileURL("../x.md"))
     }
 
-    // MARK: 머리말과 노트 크기
+    // MARK: Frontmatter and note size
 
     func testFrontmatterIsSplitAndNodeSizeClamped() {
         let src = "---\ntitle: \"Airis\"\nnode_size: 250\n---\n본문\n"
@@ -161,7 +161,7 @@ final class DocsTests: XCTestCase {
         XCTAssertEqual(DocFrontmatter.split("---\nnot closed").body, "---\nnot closed")
     }
 
-    // MARK: 위키링크와 본문
+    // MARK: Wikilinks and body
 
     func testWikiTargetNames() {
         XCTAssertEqual(wikiTargetName("Airis 앱|표시"), "Airis 앱")
@@ -225,7 +225,7 @@ final class DocsTests: XCTestCase {
         XCTAssertEqual(b[1], .paragraph("문장 ~~취소~~"))
     }
 
-    // MARK: 그래프 설정
+    // MARK: Graph config
 
     func testGraphConfigParsesAndDropsBrokenEntries() {
         let json = """
@@ -266,7 +266,7 @@ final class DocsTests: XCTestCase {
         XCTAssertEqual(graph.nodes.first?.color, "#8E8E93")
     }
 
-    // MARK: 그래프 연결과 배치
+    // MARK: Graph connections and layout
 
     func testGraphEdgesAreUndirectedDeduplicatedAndSkipEmbeds() {
         let graph = DocGraph.build(notes: [
@@ -305,7 +305,7 @@ final class DocsTests: XCTestCase {
         XCTAssertTrue(g.edges.isEmpty)
     }
 
-    // MARK: 이름표
+    // MARK: Labels
 
     func testLabelWidthAndTruncation() {
         XCTAssertLessThan(DocLabels.width("MCP"), DocLabels.width("Airis 앱"))
@@ -359,7 +359,7 @@ final class DocsTests: XCTestCase {
             DocGraphNode(name: "가", path: "가.md", color: "#000000", size: 60, radius: 8, position: .zero, linked: true),
             DocGraphNode(name: "나", path: "나.md", color: "#000000", size: 15, radius: 4, position: .zero, linked: true),
         ]
-        // "가" 이름표 바로 아래에 "나" 점이 있으면 "가" 이름표는 숨긴다(강조 전).
+        // If node B's dot sits directly below node A's label, node A's label is hidden (before highlight).
         let under = DocLabels.placements(nodes, screen: [CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 18)], selected: nil)
         XCTAssertEqual(under[0], .above, "아래가 막히면 위를 쓴다")
         XCTAssertNotNil(under[1])
@@ -368,7 +368,7 @@ final class DocsTests: XCTestCase {
     }
 
     func testFourSidesFillAroundADot() {
-        // 가운데 큰 점 둘레를 작은 점들이 둘러싸면, 넷째 자리까지 쓴다.
+        // If small dots surround the large dot at the center, the fourth position gets used.
         let big = DocGraphNode(name: "중심", path: "c.md", color: "#000000", size: 60, radius: 8, position: .zero, linked: true)
         let small = DocGraphNode(name: "점", path: "p.md", color: "#000000", size: 15, radius: 2, position: .zero, linked: true)
         let nodes = [big, small, small, small]
@@ -382,7 +382,7 @@ final class DocsTests: XCTestCase {
         let node = DocGraphNode(name: "긴이름표시험", path: "x.md", color: "#000000", size: 15, radius: 4, position: .zero, linked: true)
         let box = DocLabels.extent([node], screen: [CGPoint(x: 0, y: 0)])
         XCTAssertNotNil(box)
-        // 아래 자리에 놓이므로 이름표 아랫변까지 포함해야 한다.
+        // It is placed in the bottom position, so the bottom edge of the label must be included.
         XCTAssertGreaterThanOrEqual(box!.maxY, 4 + DocLabels.gap + DocLabels.height - 0.001)
         XCTAssertGreaterThanOrEqual(box!.width, DocLabels.width("긴이름표시험") - 0.001)
         XCTAssertNil(DocLabels.extent([], screen: []))

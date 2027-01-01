@@ -1,4 +1,4 @@
-# 손으로만 실행한다(Actions → Windows → Run workflow). 코드 서명 없이 만든다.
+# Run manually only (Actions → Windows → Run workflow). Built without code signing.
 name: Windows
 
 on:

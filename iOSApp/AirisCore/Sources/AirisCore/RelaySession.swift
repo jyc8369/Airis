@@ -25,9 +25,9 @@ public final class RelaySession {
     public private(set) var models: ModelCatalog = [:]
     /// A message to show once.
     public var notice: String?
-    /// 구독 사용량 화면의 상태.
+    /// State of the subscription usage screen.
     public private(set) var usage = UsageState.loading
-    /// 대화 화면의 사용량 줄. nil은 아직 읽지 않았다는 뜻이다.
+    /// Usage line on the conversation screen. nil means it has not been read yet.
     public private(set) var bars: [UsageBar]?
 
     public var anyRunning: Bool { conversations.contains { $0.state.isActive } }

@@ -1,4 +1,4 @@
-//! 볼트 문서 서버 주소(`/v1/docs`, `/v1/docs/file`)를 시험한다. 임시 볼트 폴더만 쓰고, 실제 볼트는 건드리지 않는다.
+//! Tests the vault document endpoints (`/v1/docs`, `/v1/docs/file`). Uses only a temporary vault folder and never touches the real vault.
 use std::net::{IpAddr, SocketAddr};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -32,7 +32,7 @@ fn temp() -> PathBuf {
     dir
 }
 
-/// 대화는 시험하지 않으므로 아무것도 하지 않는 어댑터다.
+/// Conversations are not tested here, so this adapter does nothing.
 fn idle() -> Starter {
     Arc::new(|_, _| {
         Box::pin(async {
@@ -50,7 +50,7 @@ fn idle() -> Starter {
     })
 }
 
-/// 볼트 폴더 경로를 정해 서버를 만든다. 볼트 폴더는 만들지 않을 수도 있다.
+/// Sets the vault folder path and creates the server. The vault folder may be left uncreated.
 fn rig(dir: &Path, vault: PathBuf) -> Router {
     let manager = Manager::open(Options::new(dir.join("state"), "/tmp"), idle()).unwrap();
     let (_stop, stopped) = watch::channel(false);
@@ -73,7 +73,7 @@ fn rig(dir: &Path, vault: PathBuf) -> Router {
     })
 }
 
-/// 요청 하나. 기본은 루프백에서 온 Host 검사를 통과하는 GET이다.
+/// One request. By default, a GET from loopback that passes the Host check.
 async fn send(router: &Router, path: &str, ip: IpAddr, headers: &[(&str, &str)]) -> (StatusCode, HeaderMap, Vec<u8>) {
     let mut request = Request::builder().method("GET").uri(path).header("host", BIND);
     for (name, value) in headers {
@@ -91,7 +91,7 @@ async fn get(router: &Router, path: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
     send(router, path, LOOPBACK.into(), &[]).await
 }
 
-/// 경로 조각을 퍼센트 인코딩한다. `/`도 `%2F`로 바꾼다(클라이언트가 쿼리 값을 통째로 인코딩하는 경우).
+/// Percent-encodes path segments. Also turns `/` into `%2F` (for clients that encode the whole query value).
 fn encode(path: &str) -> String {
     path.bytes()
         .map(|b| match b {
@@ -119,7 +119,7 @@ fn error_code(bytes: &[u8]) -> Option<String> {
     json(bytes)["error"].as_str().map(str::to_string)
 }
 
-/// 볼트 밖에 있는 비밀 파일. 링크나 `..`로 닿으면 안 된다.
+/// A secret file outside the vault. It must not be reachable through a link or `..`.
 fn outside(dir: &Path) -> PathBuf {
     let outside = dir.join("outside");
     std::fs::create_dir_all(&outside).unwrap();
@@ -128,7 +128,7 @@ fn outside(dir: &Path) -> PathBuf {
     outside
 }
 
-/// 시험용 볼트. 목록에 들어갈 것과 빠질 것을 함께 만든다.
+/// Test vault. Creates both the files that should be listed and the ones that should be left out.
 fn vault(dir: &Path) -> PathBuf {
     let vault = dir.join("vault");
     let write = |rel: &str, bytes: &[u8]| {
@@ -179,7 +179,7 @@ async fn list_contains_only_the_listed_files() {
     let expected: String = revision.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(value["revision"], expected);
 
-    // 파일이 바뀌면 revision도 바뀐다.
+    // When a file changes, its revision changes too.
     std::fs::write(vault.join("airis-graph.json"), b"{}").unwrap();
     let (_, _, again) = get(&router, "/v1/docs").await;
     assert_ne!(json(&again)["revision"], value["revision"]);
@@ -192,10 +192,10 @@ async fn korean_and_encoded_paths_are_served() {
     let (status, headers, body) = get(&router, &file_url("00 Home/한글 노트.md")).await;
     assert_eq!((status, body.as_slice()), (StatusCode::OK, "본문 한글".as_bytes()));
     assert_eq!(headers["content-type"], "text/markdown; charset=utf-8");
-    // 슬래시를 %2F로 보내도 같은 파일이다.
+    // Sending the slash as %2F refers to the same file.
     let (status, _, body) = get(&router, "/v1/docs/file?path=00%20Home%2FAiris.md").await;
     assert_eq!((status, body.as_slice()), (StatusCode::OK, "# Airis\n[[한글 노트]]".as_bytes()));
-    // 쿼리의 '+'는 공백이 아니라 그대로 글자다.
+    // A '+' in the query is a literal character, not a space.
     let (status, _, body) = get(&router, "/v1/docs/file?path=sub/+plus.md").await;
     assert_eq!((status, body.as_slice()), (StatusCode::OK, &b"plus"[..]));
     let (status, headers, body) = get(&router, &file_url("그림/사진.png")).await;
@@ -208,7 +208,7 @@ async fn korean_and_encoded_paths_are_served() {
 async fn unsafe_and_hidden_paths_are_not_found() {
     let dir = temp();
     let router = rig(&dir, vault(&dir));
-    // 글자 그대로 보낸 경로(encode를 거친다).
+    // A path sent as literal characters (goes through encode).
     let literal = [
         "../top-secret.md",
         "00 Home/../../top-secret.md",
@@ -226,7 +226,7 @@ async fn unsafe_and_hidden_paths_are_not_found() {
         "00 Home/",
         "00 Home//Airis.md",
     ];
-    // 이미 퍼센트 인코딩된 경로. `%2E`가 `.`으로 풀린 뒤에도 거부되어야 한다.
+    // An already percent-encoded path. Must be rejected even after `%2E` decodes to `.`.
     let encoded = [
         "%2E%2E/top-secret.md",
         "00%20Home/%2E%2E/%2E%2E/top-secret.md",
@@ -244,7 +244,7 @@ async fn unsafe_and_hidden_paths_are_not_found() {
         assert_eq!((status, error_code(&body).as_deref()), (StatusCode::NOT_FOUND, Some("not_found")), "{url}");
         assert!(!body.windows(6).any(|w| w == b"SECRET"), "{url}");
     }
-    // path 값이 없거나 빈 경로도 404다.
+    // A missing or empty path value is also 404.
     assert_eq!(get(&router, "/v1/docs/file").await.0, StatusCode::NOT_FOUND);
     assert_eq!(get(&router, "/v1/docs/file?path=").await.0, StatusCode::NOT_FOUND);
 }
@@ -266,21 +266,21 @@ async fn same_access_rules_apply_to_docs() {
     let dir = temp();
     let router = rig(&dir, vault(&dir));
     for path in ["/v1/docs", &file_url("00 Home/Airis.md")] {
-        // 다른 주소에서 온 요청.
+        // A request from another address.
         assert_eq!(send(&router, path, [8, 8, 8, 8].into(), &[]).await.0, StatusCode::FORBIDDEN, "{path}");
-        // 브라우저가 보낸 요청.
+        // A request sent by a browser.
         let origin = [("origin", "https://evil.example")];
         assert_eq!(send(&router, path, LOOPBACK.into(), &origin).await.0, StatusCode::FORBIDDEN, "{path}");
         let cross = [("sec-fetch-site", "cross-site")];
         assert_eq!(send(&router, path, LOOPBACK.into(), &cross).await.0, StatusCode::FORBIDDEN, "{path}");
-        // Host가 묶은 주소와 다르다(DNS 재결합).
+        // Host differs from the bound address (DNS rebinding).
         let host = [("host", "evil.example:18788")];
         let request = Request::builder().method("GET").uri(path).header("host", "evil.example:18788");
         let mut request = request.body(Body::empty()).unwrap();
         request.extensions_mut().insert(ConnectInfo(SocketAddr::new(LOOPBACK.into(), 1000)));
         let response = router.clone().oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path} {host:?}");
-        // Tailscale 주소에서 온 요청은 받는다. 옛 Authorization 헤더는 무시한다.
+        // Requests from a Tailscale address are accepted. The old Authorization header is ignored.
         let tailscale: IpAddr = [100, 64, 0, 9].into();
         let auth = [("authorization", "Bearer old")];
         assert_eq!(send(&router, path, tailscale, &auth).await.0, StatusCode::OK, "{path}");

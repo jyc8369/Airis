@@ -1,8 +1,8 @@
-//! claude 어댑터. `claude -p`를 stream-json으로 켜 둔 채 말을 한 줄씩 넣는다.
+//! The claude adapter. Keeps `claude -p` running in stream-json mode and feeds in one message per line.
 //!
-//! 보내는 말마다 uuid를 붙인다. CLI가 `command_lifecycle`로 그 말을 언제 가져갔는지 알려 주므로
-//! 지금 작업에 끼워졌는지 다음 작업이 되는지 가릴 수 있다. 멈출 때는 `cancel_queued`로
-//! 아직 가져가지 않은 말까지 버린다.
+//! Each message sent gets a uuid. Since the CLI reports via `command_lifecycle` when it picked up that message,
+//! it can tell whether the message was inserted into the current task or becomes the next task. When stopping, `cancel_queued` is used to
+//! also discard messages it has not yet picked up.
 use crate::adapter::{AgentUpdate, Command, Config, Done, Event, Failure, Handle, MAX_LINE, MAX_TEXT};
 use crate::proc;
 use serde_json::{Value, json};
@@ -16,14 +16,14 @@ use tokio::process::Child;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until, timeout};
 
-/// 멈추라고 한 뒤 이 안에 끝나지 않으면 프로세스를 끈다.
+/// If it does not finish within this time after being asked to stop, the process is killed.
 const INTERRUPT_GRACE: Duration = Duration::from_secs(5);
-/// 쉬고 있을 때 닫으면 CLI가 스스로 끝나기를 기다리는 시간.
+/// The time to wait for the CLI to finish on its own when closed while idle.
 const CLOSE_GRACE: Duration = Duration::from_secs(2);
-/// CLI가 끝난 뒤 남은 출력을 기다리는 시간.
+/// The time to wait for the remaining output after the CLI ends.
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 const MAX_STDERR: usize = 16 * 1024;
-/// 세션 파일은 끝에서 이만큼만 읽는다.
+/// The session file is read only this much from the end.
 const MAX_SCAN: u64 = 64 * 1024 * 1024;
 
 pub async fn start(config: Config) -> Result<Handle, Failure> {
@@ -54,11 +54,11 @@ pub async fn start(config: Config) -> Result<Handle, Failure> {
         }
     }
     if config.fork {
-        // 원본을 이어 받되 새 대화 번호를 받는다. `--resume-session-at`이 그 자리까지만 가져간다.
+        // Takes over the source but receives a new conversation number. `--resume-session-at` takes it only up to that position.
         cmd.arg("--fork-session");
     }
     if config.ephemeral {
-        // 곁질문: 도구도 MCP 서버도 스킬도 없고, 세션 파일도 쓰지 않는다.
+        // Side question: no tools, no MCP servers, no skills, and it writes no session file.
         cmd.args([
             "--no-session-persistence",
             "--tools",
@@ -134,16 +134,16 @@ pub async fn start(config: Config) -> Result<Handle, Failure> {
     })
 }
 
-/// 진행 중인 작업.
+/// A task in progress.
 #[derive(Default)]
 struct Turn {
-    /// CLI가 이 작업을 시작한 것을 봤다.
+    /// Saw the CLI start this task.
     live: bool,
     text: String,
     chars: usize,
     status: &'static str,
     context: Option<u64>,
-    /// 실패를 가리는 데만 쓰는 CLI의 말.
+    /// CLI text used only to mask a failure.
     errors: String,
 }
 
@@ -153,10 +153,10 @@ struct Stopping {
     deadline: Instant,
 }
 
-/// 프로세스를 어떻게 할지.
+/// What to do with the process.
 enum Next {
     Go,
-    /// 바로 끈다.
+    /// Kill it immediately.
     Kill,
 }
 
@@ -167,26 +167,26 @@ struct Adapter {
     events: mpsc::UnboundedSender<Event>,
     input: Option<mpsc::UnboundedSender<String>>,
     turn: Option<Turn>,
-    /// 보냈지만 CLI가 아직 가져가지 않은 말의 uuid.
+    /// The uuid of a message that was sent but that the CLI has not yet picked up.
     pending: HashSet<String>,
-    /// 아직 끝나지 않은 하위 에이전트의 도구 호출 번호.
+    /// Tool call numbers of sub-agents that have not yet ended.
     agents: HashSet<String>,
-    /// 이번 작업에서 시작한 하위 에이전트 전부. 중첩된 부름이 올바른 부모인지 가린다.
+    /// All sub-agents started in this task. Used to tell whether a nested call has the correct parent.
     known: HashSet<String>,
-    /// CLI가 `command_lifecycle`을 낸다.
+    /// The CLI emits `command_lifecycle`.
     lifecycle: bool,
     stopping: Option<Stopping>,
-    /// 멈추는 동안 들어온 말. 다 멈춘 뒤에 보낸다.
+    /// Messages that arrived while stopping. Sent after everything has stopped.
     held: Vec<String>,
-    /// 말을 받기도 전에 CLI가 알려 준 시작 실패. 첫 말에 대한 답으로 알린다.
+    /// A start failure the CLI reported before any message was received. Reported as the answer to the first message.
     failed_start: Option<Failure>,
-    /// 성공한 작업이 있었다. 그 뒤 쉬다가 죽으면 지난 stderr로 까닭을 가리지 않는다.
+    /// There was a successful task. If it later dies while idle, the reason is not masked by the old stderr.
     succeeded: bool,
     model: Option<String>,
-    /// (세션 파일, 이번 작업 전의 크기).
+    /// (Session file, size before this task.)
     effort_from: Option<(PathBuf, u64)>,
     requests: u64,
-    /// 이번 작업의 마지막 최상위 어시스턴트 메시지 번호. 정상으로 끝나면 `Done::cursor`가 된다.
+    /// The number of the last top-level assistant message in this task. If it ends normally, it becomes `Done::cursor`.
     cursor: Option<String>,
 }
 
@@ -199,7 +199,7 @@ impl Adapter {
         mut lines: mpsc::Receiver<Vec<u8>>,
         stderr: tokio::task::JoinHandle<String>,
     ) {
-        // 선언한 반대 순서로 버려지므로 reaper가 child보다 먼저다.
+        // Dropped in the reverse order of declaration, so the reaper comes before the child.
         let mut child = child;
         let mut reaper = reaper;
         let mut closing = false;
@@ -220,7 +220,7 @@ impl Adapter {
                     None => break Next::Go,
                 },
                 _ = child.wait() => {
-                    // 백그라운드 명령이 출력을 잡고 있을 수 있어 끝까지 기다리지 않는다.
+                    // Does not wait to the end, since a background command may be holding the output.
                     let _ = timeout(DRAIN_GRACE, async {
                         while let Some(line) = lines.recv().await {
                             self.line(&line);
@@ -256,7 +256,7 @@ impl Adapter {
             .and_then(Result::ok)
             .unwrap_or_default();
 
-        // 말을 받기 전에 시작에 실패해 끝났으면 첫 말을 기다려 이유를 알린다.
+        // If it ended because the start failed before a message was received, waits for the first message and reports the reason.
         if matches!(next, Next::Go) && !closing && !self.succeeded && self.turn.is_none() {
             let failure = self.failed_start.or_else(|| {
                 let failure = self.classify("", &stderr);
@@ -265,7 +265,7 @@ impl Adapter {
             if let Some(failure) = failure {
                 while let Some(command) = commands.recv().await {
                     match command {
-                        // 압축도 한 작업이라 `Done`으로 끝나야 한다. 그래서 말과 같이 다룬다.
+                        // Compaction is also a task, so it must end with `Done`. Therefore it is handled the same way as a message.
                         Command::Send(_) | Command::Compact => {
                             self.open_turn();
                             self.failed_start = Some(failure);
@@ -347,7 +347,7 @@ impl Adapter {
         Next::Go
     }
 
-    /// 멈추기가 끝났으면 그동안 들어온 말을 보낸다.
+    /// Once stopping has finished, sends the messages that arrived in the meantime.
     fn settle(&mut self) -> Next {
         if self.turn.is_some() || !self.stopping.as_ref().is_some_and(|s| s.answered) {
             return Next::Go;
@@ -366,7 +366,7 @@ impl Adapter {
             return Next::Go;
         };
         let kind = line["type"].as_str().unwrap_or("");
-        // 시작 실패 줄의 대화 번호는 쓰지 않는다.
+        // The conversation number on a start-failure line is not used.
         if kind == "result" && line["startup_failure_reason"].is_string() {
             return self.startup_failure(&line);
         }
@@ -382,7 +382,7 @@ impl Adapter {
                 if let Some(model) = word(&line["model"]) {
                     self.model = Some(model);
                 }
-                // 백그라운드 일이 끝나 CLI가 스스로 시작한 작업도 하나의 작업이다.
+                // When background work finishes, a task the CLI starts on its own also counts as a task.
                 if self.turn.is_none() {
                     self.open_turn();
                 }
@@ -430,7 +430,7 @@ impl Adapter {
         if state == "started" || state == "completed" {
             turn.live = true;
         } else if !turn.live && self.pending.is_empty() && self.stopping.is_none() {
-            // 돌지 않고 버려졌다. 결과가 오지 않는다.
+            // Discarded without running. No result will arrive.
             self.turn = None;
             self.emit(Event::Done(Box::new(Done {
                 error: Some(Failure::Failed),
@@ -439,7 +439,7 @@ impl Adapter {
         }
     }
 
-    /// 대화를 줄인다. CLI에 `/compact`를 말로 보내고, 끝은 보통 작업처럼 `Done`으로 알린다.
+    /// Compacts the conversation. Sends `/compact` to the CLI as a message; the end is reported with `Done` like a normal task.
     fn compact(&mut self) -> Next {
         let next = self.send("/compact".into());
         if matches!(next, Next::Go) {
@@ -463,8 +463,8 @@ impl Adapter {
         {
             self.cursor = Some(uuid.to_string());
         }
-        // 하위 작업의 말은 답이 아니다. 그 도구 사용은 그 작업의 진행 설명이고, 그 안의 Task/Agent 호출은
-        // 그 작업이 부른 하위 작업(중첩)이다. 말은 바로 부른 쪽의 도구 번호(parent_tool_use_id)로 온다.
+        // A sub-agent's messages are not the answer. Its tool use is progress for that task, and Task/Agent calls inside it are
+        // sub-tasks that task called (nested). Messages arrive with the tool number of the direct caller (parent_tool_use_id).
         if !line["parent_tool_use_id"].is_null() {
             let Some(parent) = line["parent_tool_use_id"].as_str().filter(|p| self.known.contains(*p)) else {
                 return;
@@ -489,7 +489,7 @@ impl Adapter {
             return;
         };
         if line["error"].is_string() || model.as_deref().is_some_and(|m| m.starts_with('<')) {
-            // CLI가 지어낸 안내문은 답이 아니다.
+            // Notices the CLI generated are not the answer.
             note(&mut turn.errors, line["error"].as_str());
             for block in message["content"].as_array().into_iter().flatten() {
                 note(&mut turn.errors, block["text"].as_str());
@@ -499,7 +499,7 @@ impl Adapter {
         if model.is_some() {
             self.model = model;
         }
-        // result의 usage는 모든 호출의 합이라 대화 크기는 마지막 답의 usage로 본다.
+        // The usage in the result is the sum of all calls, so the conversation size is taken from the usage of the last answer.
         if let Some(context) = input_tokens(&message["usage"]) {
             turn.context = Some(context);
         }
@@ -522,7 +522,7 @@ impl Adapter {
         }
     }
 
-    /// 하위 에이전트 하나의 시작을 알린다. 번호는 도구 호출 번호, 제목은 CLI가 준 설명이다.
+    /// Reports the start of one sub-agent. The number is the tool call number; the title is the description given by the CLI.
     fn start_agent(&mut self, block: &Value, parent: Option<String>) {
         let Some(id) = block["id"].as_str().filter(|id| !id.is_empty()) else {
             return;
@@ -542,7 +542,7 @@ impl Adapter {
         }));
     }
 
-    /// 도구 결과. 하위 에이전트의 도구 호출이 끝났을 때만 알린다(중첩된 것도 번호로 같다).
+    /// Tool result. Reported only when a sub-agent's tool call has ended (nested ones are the same by number).
     fn user(&mut self, line: &Value) {
         if self.agents.is_empty() {
             return;
@@ -585,7 +585,7 @@ impl Adapter {
         if response["request_id"].as_str() != Some(&stopping.request) {
             return Next::Go;
         }
-        // 버리지 못한 말이 남으면 다음 작업으로 실행되므로 프로세스를 끈다.
+        // If messages that could not be discarded remain, they would run as the next task, so the process is killed.
         let left = response["response"]["still_queued"]
             .as_array()
             .is_some_and(|q| !q.is_empty());
@@ -594,7 +594,7 @@ impl Adapter {
         }
         stopping.answered = true;
         self.pending.clear();
-        // CLI가 시작하기 전에 버린 작업은 결과가 오지 않는다.
+        // A task discarded before the CLI started it will produce no result.
         if self.turn.as_ref().is_some_and(|t| !t.live) {
             self.turn = None;
             self.emit(Event::Done(Box::new(Done {
@@ -650,7 +650,7 @@ impl Adapter {
         if self.stopping.is_some() {
             return self.settle();
         }
-        // 끼워 넣지 못한 말은 CLI가 이어서 다음 작업으로 돌린다.
+        // Messages that could not be inserted are run by the CLI afterward as the next task.
         if !self.pending.is_empty() {
             self.open_turn();
         }
@@ -677,7 +677,7 @@ impl Adapter {
         Failure::Failed
     }
 
-    /// 추론 수준은 출력에 없어 세션 파일에서 이번 작업에 적힌 줄만 본다.
+    /// The reasoning level is not in the output, so only the line written for this task in the session file is checked.
     fn effort(&mut self) -> Option<String> {
         let path = session_file(&self.cwd, self.session.as_deref()?)?;
         let start = match &self.effort_from {
@@ -688,7 +688,7 @@ impl Adapter {
         let size = file.metadata().ok()?.len();
         let from = start.max(size.saturating_sub(MAX_SCAN));
         self.effort_from = Some((path, size));
-        // 한 바이트 앞부터 읽어, 첫 조각(줄 중간이거나 빈 것)을 버린다.
+        // Reads from one byte before, and discards the first fragment (which is mid-line or empty).
         file.seek(SeekFrom::Start(from.saturating_sub(1))).ok()?;
         let mut bytes = Vec::new();
         file.take(size.saturating_sub(from) + 1)
@@ -705,7 +705,7 @@ impl Adapter {
     }
 }
 
-/// 출력을 줄로 나눠 보낸다. MAX_LINE을 넘는 줄은 통째로 버린다.
+/// Splits the output into lines and sends them. Lines over MAX_LINE are discarded in full.
 async fn read_lines(mut from: impl AsyncRead + Unpin, to: mpsc::Sender<Vec<u8>>) {
     let mut chunk = vec![0; 64 * 1024];
     let mut line = Vec::new();
@@ -740,7 +740,7 @@ async fn read_lines(mut from: impl AsyncRead + Unpin, to: mpsc::Sender<Vec<u8>>)
     }
 }
 
-/// stderr는 오류를 가리는 데 쓸 끝부분만 남긴다.
+/// stderr keeps only the tail needed to mask errors.
 async fn read_tail(mut from: impl AsyncRead + Unpin) -> String {
     let mut chunk = [0; 4096];
     let mut tail: Vec<u8> = Vec::new();
@@ -804,8 +804,8 @@ fn word(value: &Value) -> Option<String> {
     value.as_str().filter(|s| !s.is_empty()).map(str::to_string)
 }
 
-/// 캐시에서 읽거나 새로 만든 것까지 합친 입력 토큰.
-/// `result`의 modelUsage에서 이 모델의 컨텍스트 창 크기. 모델을 못 찾으면 항목이 하나일 때만 쓴다.
+/// Input tokens including those read from the cache and those newly created.
+/// The context window size for this model from `result`'s modelUsage. If the model is not found, used only when there is one entry.
 fn context_window(usage: &Value, model: Option<&str>) -> Option<u64> {
     let models = usage.as_object()?;
     let entry = match model.and_then(|m| models.get(m)) {
@@ -851,7 +851,7 @@ const NO_SESSION: [&str; 4] = [
     "no session found",
 ];
 
-/// `said`는 소문자.
+/// `said` is lowercase.
 fn is_login(said: &str) -> bool {
     const MARKS: [&str; 22] = [
         "not logged in",
@@ -882,7 +882,7 @@ fn is_login(said: &str) -> bool {
         || has_word(said, "401")
 }
 
-/// `said`는 소문자.
+/// `said` is lowercase.
 fn is_limit(said: &str) -> bool {
     const MARKS: [&str; 16] = [
         "usage limit",
@@ -912,7 +912,7 @@ fn is_limit(said: &str) -> bool {
         })
 }
 
-/// `word` 뒤(`/`로 시작하지 않으면 앞도)에 글자나 숫자가 붙지 않은 곳이 있다.
+/// After `word` (and before it too, unless it starts with `/`) there is a place where no letter or digit is attached.
 fn has_word(said: &str, word: &str) -> bool {
     let part = |c: char| c.is_alphanumeric() || c == '_';
     said.match_indices(word).any(|(at, _)| {
@@ -921,7 +921,7 @@ fn has_word(said: &str, word: &str) -> bool {
     })
 }
 
-/// 하위 에이전트를 부르는 도구.
+/// The tool that calls a sub-agent.
 fn is_agent_tool(name: &str) -> bool {
     matches!(name, "Task" | "Agent")
 }

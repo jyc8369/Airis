@@ -3,7 +3,7 @@ import Foundation
 import SwiftUI
 
 extension Color {
-    /// "#RRGGBB". 맞지 않으면 회색.
+    /// "#RRGGBB". Gray if it does not match.
     init(hex: String) {
         let digits = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
         var value: UInt64 = 0
@@ -17,7 +17,7 @@ extension Color {
     }
 }
 
-/// 화면에 맞춘 좌표 변환. 경계 상자의 가운데를 화면 가운데에 둔다.
+/// Coordinate transform that fits the graph to the screen. Centers the bounding box on the screen center.
 private struct Viewport {
     static let maxFit: CGFloat = 1.6
 
@@ -37,7 +37,7 @@ private struct Viewport {
         self.center = center
     }
 
-    /// 점 경계에 맞춘 배율과 가운데. 그다음 이름표까지 화면 안에 들도록 배율을 줄인다(두 번 계산).
+    /// Scale and center so the dots fit the bounds. Then lowers the scale so the name labels also fit on screen (computed twice).
     init(graph: DocGraph, size: CGSize, zoom: CGFloat, pan: CGSize) {
         var fit: CGFloat = 1
         var center = CGPoint.zero
@@ -74,13 +74,13 @@ private struct Viewport {
     var screen: [CGPoint] { graph.nodes.map { point($0.position) } }
 }
 
-/// 그래프: 점 = 노트, 선 = 위키링크. 점 아래에 이름(겹치면 큰 점 우선, 확대하면 나머지가 나타남).
-/// 두 손가락으로 확대, 끌어서 이동, 점을 누르면 강조, 이름을 누르면 문서.
+/// Graph: dots are notes, lines are wikilinks. Names sit under the dots (on overlap the larger dot wins; the rest appear when zoomed in).
+/// Pinch to zoom, drag to pan, tap a dot to highlight it, tap a name to open the document.
 struct DocGraphView: View {
     let model: DocsModel
     let open: (String) -> Void
 
-    /// 시험용: AIRIS_TEST_ZOOM=2처럼 처음 배율을 정한다(DEBUG 빌드만).
+    /// For testing: AIRIS_TEST_ZOOM=2 sets the initial zoom (DEBUG builds only).
     private static var startZoom: CGFloat {
         #if DEBUG
         if let v = ProcessInfo.processInfo.environment["AIRIS_TEST_ZOOM"], let z = Double(v) { return CGFloat(z) }
@@ -157,7 +157,7 @@ struct DocGraphView: View {
         }
     }
 
-    /// 이름표를 먼저 본다(문서 열기). 없으면 점을 찾아 강조한다. 빈 곳을 누르면 강조를 푼다.
+    /// Checks the name label first (opens the document). If none, finds the dot and highlights it. Tapping empty space clears the highlight.
     private func handleTap(_ at: CGPoint, _ v: Viewport) {
         let screen = v.screen
         let nodes = v.graph.nodes

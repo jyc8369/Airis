@@ -24,7 +24,7 @@ winreg = "0.55"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 
-# 리눅스는 개발 시험용이다.
+# Linux is for development testing only.
 [target.'cfg(target_os = "linux")'.dependencies]
 
 [features]

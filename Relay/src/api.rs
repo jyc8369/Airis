@@ -1,7 +1,7 @@
-//! 대화 관리자를 HTTP로 내는 층. 약속은 `API.md`에 있다.
+//! Layer that serves the conversation manager over HTTP. The contract is in `API.md`.
 //!
-//! 토큰은 없다. 이 서버에 말을 보낼 수 있으면 서버 전체 권한의 agent를 부릴 수 있으므로, 접근은
-//! 주소로 막는다(`access`). 모든 경로가 상대 주소와 브라우저 요청 검사를 먼저 거친다. CORS 헤더는 내지 않는다.
+//! No token. If someone can send messages to this server, they can drive an agent with full server permissions, so access is
+//! guarded by address (`access`). Every route first passes the relative-address and browser-request checks. No CORS headers are sent.
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -38,32 +38,32 @@ use crate::updates;
 use crate::sessions::{Engine, Error, Manager, Notice, Update};
 use crate::usage::Usage;
 
-/// 앱과 서버가 맞춰 보는 API 계약 버전(A.B). 패키지 버전과 따로 바뀐다. `API.md`에 적힌 것과 같아야 한다.
+/// The API contract version (A.B) that the app and server compare. It changes separately from the package version and must match what is written in `API.md`.
 pub const API_VERSION: &str = "0.1";
 pub const MAX_BODY: usize = 256 * 1024;
 pub const MAX_STREAMS: usize = 8;
 pub const MAX_DOWNLOADS: usize = 4;
 pub const MAX_STATUS_STREAMS: usize = 4;
-/// 이벤트 흐름의 ping 간격(초). 휴대폰은 배터리를 아끼려고 길게 잡는다.
+/// Ping interval (seconds) for the event stream. Phones set it long to save battery.
 const PING_DEFAULT: u64 = 60;
 const PING_RANGE: (u64, u64) = (20, 600);
-/// 상태 흐름의 ping 간격(초). 계약대로 고정이다.
+/// Ping interval (seconds) for the status stream. Fixed by the contract.
 const STATUS_PING: Duration = Duration::from_secs(60);
 
 pub struct Config {
     pub manager: Manager,
-    /// 서버가 묶은 주소. Host 헤더 검사에 쓴다.
+    /// The address the server is bound to. Used for the Host header check.
     pub bind: SocketAddr,
     pub apk: PathBuf,
-    /// 업데이트 게시 폴더(`AIRIS_UPDATES_DIR`). 없으면 업데이트 목록은 빈 객체다.
+    /// Update publish folder (`AIRIS_UPDATES_DIR`). Without it, the update list is an empty object.
     pub updates: PathBuf,
-    /// 문서 볼트 폴더(`AIRIS_VAULT`). 없으면 문서 목록은 빈 목록이다.
+    /// Document vault folder (`AIRIS_VAULT`). Without it, the document list is empty.
     pub vault: PathBuf,
-    /// `true`가 되면 열린 이벤트 흐름을 끝낸다.
+    /// When set to `true`, ends the open event streams.
     pub stop: watch::Receiver<bool>,
-    /// `/v1/models`가 묻는 곳.
+    /// Where `/v1/models` asks.
     pub models: Sources,
-    /// 푸시 기기 목록과 발송. 설정이 없으면 꺼진 채로 둔다.
+    /// Push device list and sending. Left off if there is no config.
     pub push: Push,
 }
 
@@ -83,14 +83,14 @@ struct App {
     downloads: Arc<Semaphore>,
 }
 
-/// 열린 이벤트 흐름. 앞이 가장 오래된 것이고, 보내는 쪽을 버리면 그 흐름이 끝난다.
+/// Open event streams. The front is the oldest; dropping the sender ends that stream.
 #[derive(Default)]
 struct Streams {
     last: u64,
     open: VecDeque<(u64, oneshot::Sender<()>)>,
 }
 
-/// 흐름이 끝나면 자리를 비운다.
+/// When a stream ends, its slot is freed.
 struct Slot(Arc<Mutex<Streams>>, u64);
 
 impl Drop for Slot {
@@ -99,7 +99,7 @@ impl Drop for Slot {
     }
 }
 
-/// 자리를 잡는다. 자리가 없으면 가장 오래된 흐름을 끝낸다. 사라진 연결이 새 연결을 막지 않게 한다.
+/// Takes a slot. If there is none, ends the oldest stream. Keeps a dead connection from blocking new ones.
 fn admit(streams: &Arc<Mutex<Streams>>, max: usize) -> (Slot, oneshot::Receiver<()>) {
     let mut streams_now = lock(streams);
     while streams_now.open.len() >= max {
@@ -120,7 +120,7 @@ type Shared = State<Arc<App>>;
 
 pub fn router(config: Config) -> Router {
     let clock = Arc::new(Mutex::new(Clock { state: "idle", since: now_ms() }));
-    // 상태가 바뀐 때를 놓치지 않도록, 보는 이가 없어도 알림마다 시계를 맞춘다.
+    // So that a status change is not missed, the clock is advanced on every notification even when no one is watching.
     if let Ok(mut notices) = config.manager.subscribe() {
         let (manager, clock) = (config.manager.clone(), clock.clone());
         tokio::spawn(async move {
@@ -151,7 +151,7 @@ pub fn router(config: Config) -> Router {
         clock,
         downloads: Arc::new(Semaphore::new(MAX_DOWNLOADS)),
     });
-    // 빈 곳(fallback)도 검사를 받도록 layer는 경로와 fallback을 다 단 뒤에 건다.
+    // The fallback must also pass the check, so the layer is attached after all routes and the fallback are added.
     Router::new()
         .route("/v1/health", get(health))
         .route("/apk", get(apk))
@@ -182,8 +182,8 @@ pub fn router(config: Config) -> Router {
         .with_state(app)
 }
 
-/// 토큰을 쓰지 않으므로 모든 경로가 먼저 이 검사를 받는다. 연결한 상대가 루프백이나 Tailscale 주소가
-/// 아니면 403, 브라우저에서 온 것 같거나 Host가 묶은 주소와 다르면 403, 본문이 JSON이 아니면 415.
+/// Since no token is used, every route runs this check first. If the connecting peer is not a loopback or Tailscale address,
+/// 403; if the request looks like it came from a browser or its Host differs from the bound address, 403; if the body is not JSON, 415.
 async fn guard(State(app): Shared, request: Request, next: Next) -> Response {
     let peer = request.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
     if !peer.is_some_and(access::allowed_address) {
@@ -256,7 +256,7 @@ fn body<T: DeserializeOwned>(body: Result<Bytes, BytesRejection>) -> Result<T, F
     serde_json::from_slice(&bytes).map_err(|_| Error::Invalid.into())
 }
 
-/// 쿼리의 숫자 하나. 없으면 `None`, 숫자가 아니면 `Invalid`.
+/// One number from the query. `None` if absent, `Invalid` if it is not a number.
 fn number(query: Option<&str>, name: &str) -> Result<Option<u64>, Failed> {
     query
         .and_then(|q| q.split('&').find_map(|p| p.strip_prefix(name)?.strip_prefix('=')))
@@ -280,7 +280,7 @@ struct Settings {
 struct Message {
     #[serde(default)]
     text: String,
-    /// `POST /v1/attachments`가 준 번호들.
+    /// Numbers given by `POST /v1/attachments`.
     #[serde(default)]
     attachments: Vec<String>,
 }
@@ -294,7 +294,7 @@ struct Fork {
 struct Aside {
     #[serde(default)]
     text: String,
-    /// 앞선 곁질문과 답. 없으면 빈 목록이다.
+    /// Previous side questions and their answers. Empty list if none.
     #[serde(default)]
     history: Vec<Exchange>,
 }
@@ -307,7 +307,7 @@ struct Exchange {
     answer: String,
 }
 
-/// 제목과 보관 여부. 없는 것은 그대로 둔다.
+/// Title and archived flag. Anything absent is left unchanged.
 #[derive(Deserialize)]
 struct Patch {
     title: Option<String>,
@@ -322,7 +322,7 @@ async fn models(State(app): Shared) -> Json<Value> {
     Json(json!(*app.models.get().await))
 }
 
-/// 세 CLI의 남은 한도. 60초 기억하며, `refresh=1`은 10초보다 오래된 답만 새로 만든다.
+/// Remaining limits of the three CLIs. Remembered for 60 seconds; `refresh=1` only rebuilds answers older than 10 seconds.
 async fn usage(State(app): Shared, RawQuery(query): RawQuery) -> Response {
     let refresh = query.as_deref().is_some_and(|q| q.split('&').any(|p| p == "refresh=1"));
     no_store(Json(app.usage.get(refresh).await.json()).into_response())
@@ -359,14 +359,14 @@ async fn rename(State(app): Shared, UrlPath(raw): UrlPath<String>, patch: Result
     Ok(Json(json!(app.manager.update(id(&raw)?, p.title, p.archived).await?)))
 }
 
-/// 분기해 새 대화를 만든다. 새 대화는 `201`이다.
+/// Forks and creates a new conversation. The new conversation returns `201`.
 async fn fork(State(app): Shared, UrlPath(raw): UrlPath<String>, settings: Result<Bytes, BytesRejection>) -> Result<Response, Failed> {
     let f: Fork = body(settings)?;
     let info = app.manager.fork(id(&raw)?, f.title).await?;
     Ok((StatusCode::CREATED, Json(json!(info))).into_response())
 }
 
-/// 곁질문 하나에 답한다. 기록은 바뀌지 않는다.
+/// Answers one side question. The history is not changed.
 async fn btw(State(app): Shared, UrlPath(raw): UrlPath<String>, settings: Result<Bytes, BytesRejection>) -> Answer {
     let a: Aside = body(settings)?;
     let history = a.history.into_iter().map(|e| (e.question, e.answer)).collect();
@@ -379,15 +379,15 @@ async fn compact(State(app): Shared, UrlPath(raw): UrlPath<String>) -> Answer {
     Ok(ok())
 }
 
-/// 본문이 파일 그대로다(`application/octet-stream`). 이름은 쿼리 `name`으로 받는다.
+/// The body is the raw file (`application/octet-stream`). The name comes in the query `name`.
 async fn upload(State(app): Shared, RawQuery(query): RawQuery, request: Request) -> Answer {
     let name = query_value(query.as_deref(), "name").unwrap_or_else(|| "file".into());
-    // 파일 크기 한도는 여기서 건다. 밖의 본문 한도(256KiB)는 이 주소에 적용하지 않는다.
+    // The file size limit is applied here. The body limit outside (256KiB) does not apply to this address.
     let data = to_bytes(request.into_body(), MAX_UPLOAD).await.map_err(|_| Failed::from(Error::TooLarge))?;
     Ok(Json(json!(app.manager.upload(&name, Vec::from(data)).await?)))
 }
 
-/// 올린 파일을 내려받는다. 이름은 헤더에 UTF-8로 적는다.
+/// Downloads an uploaded file. The name is written in the header as UTF-8.
 async fn download(State(app): Shared, UrlPath(raw): UrlPath<String>) -> Response {
     match app.manager.attachment(raw).await {
         Ok((file, bytes)) => {
@@ -405,7 +405,7 @@ async fn download(State(app): Shared, UrlPath(raw): UrlPath<String>) -> Response
     }
 }
 
-/// 쿼리의 값 하나. `%XX`만 풀고 `+`는 그대로 둔다. 잘못된 `%`는 그대로 둔다.
+/// One query value. Only decodes `%XX` and keeps `+` as-is. An invalid `%` is kept as-is.
 fn query_value(query: Option<&str>, name: &str) -> Option<String> {
     let value = query?.split('&').find_map(|p| p.strip_prefix(name)?.strip_prefix('='))?;
     let bytes = value.as_bytes();
@@ -428,7 +428,7 @@ fn query_value(query: Option<&str>, name: &str) -> Option<String> {
     (!decoded.is_empty()).then_some(decoded)
 }
 
-/// `filename*=UTF-8''` 값. 영숫자와 `-._~`만 그대로 둔다.
+/// The `filename*=UTF-8''` value. Keeps only alphanumerics and `-._~` as-is.
 fn percent_encode(name: &str) -> String {
     name.bytes()
         .map(|b| match b {
@@ -460,7 +460,7 @@ fn done_json(d: &Done) -> Value {
     })
 }
 
-/// 밖에 내지 않는 알림(CLI의 대화 번호)은 None.
+/// Notifications not sent outside (CLI conversation numbers) are None.
 fn notice_json(notice: &Notice) -> Option<Value> {
     let (kind, extra) = match &notice.update {
         Update::Event(Event::Session(_) | Event::Compacted | Event::Agent(_)) => return None,
@@ -479,7 +479,7 @@ fn notice_json(notice: &Notice) -> Option<Value> {
     Some(value)
 }
 
-/// 관리자는 알림을 기다려 주지 않는다. 느린 클라이언트는 `reset`을 받고 새 알림부터 다시 받는다.
+/// The manager does not wait for notifications. A slow client gets `reset` and starts again from new notifications.
 async fn events(State(app): Shared, RawQuery(query): RawQuery) -> Result<Response, Failed> {
     let ping = number(query.as_deref(), "ping")?.unwrap_or(PING_DEFAULT).clamp(PING_RANGE.0, PING_RANGE.1);
     let notices = app.manager.subscribe()?;
@@ -508,12 +508,12 @@ async fn events(State(app): Shared, RawQuery(query): RawQuery) -> Result<Respons
         }
     });
     let keep_alive = KeepAlive::new().interval(Duration::from_secs(ping)).text("ping");
-    // 연결하자마자 한 줄을 보낸다. iOS는 본문의 첫 바이트가 올 때까지 연결이 열린 것을 알려 주지 않는다.
+    // Sends one line as soon as it connects. iOS does not treat the connection as open until the first byte of the body arrives.
     let hello = stream::once(async { Ok::<_, Infallible>(SseEvent::default().comment("connected")) });
     Ok(Sse::new(hello.chain(events)).keep_alive(keep_alive).into_response())
 }
 
-/// 상태 창이 읽는 값. 대화 제목이나 내용은 없다.
+/// Values read by the status panel. No conversation titles or content.
 #[derive(Clone, PartialEq)]
 struct Source {
     name: &'static str,
@@ -539,7 +539,7 @@ impl Status {
     }
 }
 
-/// 전체 상태가 마지막으로 바뀐 때. 서버를 켠 때부터 센다.
+/// When the overall status last changed. Counted from server start.
 struct Clock {
     state: &'static str,
     since: u64,
@@ -549,7 +549,7 @@ fn now_ms() -> u64 {
     u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())).unwrap_or(u64::MAX)
 }
 
-/// 상태나 흐름 수가 바뀔 수 있는 알림인가. 글이 오가는 알림은 상태를 바꾸지 않는다.
+/// Is this a notification that may change the status or the stream count? Notifications that carry text do not change the status.
 fn changed(update: &Update) -> bool {
     matches!(update, Update::Changed(_) | Update::Deleted)
 }
@@ -585,7 +585,7 @@ async fn status_now(State(app): Shared) -> Response {
     no_store(Json(status.json()).into_response())
 }
 
-/// 연결하면 지금 상태를 보내고, 상태나 흐름 수가 바뀔 때마다 전체를 다시 보낸다.
+/// On connect, sends the current status, and sends the whole thing again whenever the status or stream count changes.
 async fn status_events(State(app): Shared) -> Result<Response, Failed> {
     let notices = app.manager.subscribe()?;
     let (slot, evicted) = admit(&app.status_streams, MAX_STATUS_STREAMS);
@@ -617,7 +617,7 @@ async fn status_events(State(app): Shared) -> Result<Response, Failed> {
     Ok(no_store(Sse::new(events).keep_alive(keep_alive).into_response()))
 }
 
-/// 푸시 기기 한 대. `sandbox`는 APNs에만 뜻이 있다.
+/// One push device. `sandbox` only matters for APNs.
 #[derive(Deserialize)]
 struct Device {
     platform: String,
@@ -626,13 +626,13 @@ struct Device {
     sandbox: bool,
 }
 
-/// 어느 보내는 곳이 켜졌는지만 알린다. 토큰이나 설정 값은 주지 않는다.
+/// Only reports which sending routes are on. Does not give tokens or config values.
 async fn push_status(State(app): Shared) -> Json<Value> {
     let (fcm, apns) = app.push.configured();
     Json(json!({"fcm": fcm, "apns": apns}))
 }
 
-/// 같은 기기를 다시 등록하면 한 대로 친다. 기기는 최대 20대다.
+/// Registering the same device again counts as one. Up to 20 devices.
 async fn push_register(State(app): Shared, raw: Result<Bytes, BytesRejection>) -> Answer {
     let d: Device = body(raw)?;
     let device = push::Device::parse(&d.platform, &d.token, d.sandbox).ok_or(Error::Invalid)?;
@@ -640,7 +640,7 @@ async fn push_register(State(app): Shared, raw: Result<Bytes, BytesRejection>) -
     Ok(ok())
 }
 
-/// 없는 기기를 지워도 `ok`다.
+/// Deleting a device that does not exist still returns `ok`.
 async fn push_unregister(State(app): Shared, raw: Result<Bytes, BytesRejection>) -> Answer {
     let d: Device = body(raw)?;
     let device = push::Device::parse(&d.platform, &d.token, false).ok_or(Error::Invalid)?;
@@ -649,7 +649,7 @@ async fn push_unregister(State(app): Shared, raw: Result<Bytes, BytesRejection>)
     Ok(ok())
 }
 
-/// 볼트 문서 목록. 볼트가 없으면 빈 목록이다.
+/// Vault document list. Empty list if there is no vault.
 async fn docs_list(State(app): Shared) -> Response {
     let vault = app.vault.clone();
     match tokio::task::spawn_blocking(move || docs::manifest(&vault)).await {
@@ -658,7 +658,7 @@ async fn docs_list(State(app): Shared) -> Response {
     }
 }
 
-/// 목록에 든 종류의 파일 하나. 받을 수 없는 경로와 없는 파일은 모두 404다.
+/// One file of a listed kind. Unreachable paths and missing files all return 404.
 async fn docs_file(State(app): Shared, RawQuery(query): RawQuery) -> Response {
     let missing = || problem(StatusCode::NOT_FOUND, "not_found", "없는 문서입니다.");
     let Some(raw) = query_value(query.as_deref(), "path") else {
@@ -681,7 +681,7 @@ async fn apk(State(app): Shared) -> Response {
     let Ok(permit) = app.downloads.clone().try_acquire_owned() else {
         return problem(StatusCode::TOO_MANY_REQUESTS, "full", "내려받는 연결이 너무 많습니다.");
     };
-    // 링크는 따라가지 않는다. `O_NONBLOCK`은 FIFO를 열다 멈추지 않게 한다.
+    // Links are not followed. `O_NONBLOCK` keeps opening a FIFO from hanging.
     let opened = tokio::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -690,7 +690,7 @@ async fn apk(State(app): Shared) -> Response {
     let Ok(file) = opened else {
         return missing();
     };
-    // 크기는 연 파일에서 읽는다. 그 사이에 파일이 바뀌어도 맞는다.
+    // The size is read from the opened file. It is correct even if the file changes in between.
     let Ok(meta) = file.metadata().await else {
         return missing();
     };
@@ -704,7 +704,7 @@ async fn apk(State(app): Shared) -> Response {
     response
 }
 
-/// 파일을 조각으로 흘려 보낸다. 길이는 `len`만큼이고, 응답이 끝나거나 버려질 때 `permit`이 풀린다.
+/// Streams the file in chunks. The length is `len`, and `permit` is released when the response ends or is dropped.
 fn stream_file(file: tokio::fs::File, len: u64, permit: OwnedSemaphorePermit) -> Response {
     let chunks = stream::try_unfold((file.take(len), permit), |(mut file, permit)| async move {
         let mut chunk = vec![0; 64 * 1024];
@@ -717,7 +717,7 @@ fn stream_file(file: tokio::fs::File, len: u64, permit: OwnedSemaphorePermit) ->
     response
 }
 
-/// 업데이트 목록. 게시된 것이 없으면 빈 객체다. 내용이 자주 바뀌므로 저장하지 않는다.
+/// Update list. Empty object if nothing has been published. Not stored, since it changes often.
 async fn updates_list(State(app): Shared) -> Response {
     let dir = app.updates.clone();
     match tokio::task::spawn_blocking(move || updates::published(&dir)).await {
@@ -726,7 +726,7 @@ async fn updates_list(State(app): Shared) -> Response {
     }
 }
 
-/// 플랫폼의 업데이트 파일 하나. 목록에 없는 플랫폼, 없는 파일, 크기가 다른 파일은 모두 404다.
+/// One update file for a platform. A platform not in the list, a missing file, or a file with a different size all return 404.
 async fn update_file(State(app): Shared, UrlPath(platform): UrlPath<String>) -> Response {
     let missing = || problem(StatusCode::NOT_FOUND, "not_found", "파일이 없습니다.");
     let Some(name) = updates::file_name(&platform) else {
@@ -755,7 +755,7 @@ async fn update_file(State(app): Shared, UrlPath(platform): UrlPath<String>) -> 
     let Ok(file) = opened else {
         return missing();
     };
-    // 목록을 읽은 뒤 파일이 바뀌었으면(게시 중) 없는 것으로 본다.
+    // If the file changed after the list was read (during publishing), it is treated as missing.
     let Ok(meta) = file.metadata().await else {
         return missing();
     };

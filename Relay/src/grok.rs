@@ -1,8 +1,8 @@
-//! grok 어댑터. `grok agent stdio`(ACP, 한 줄에 JSON-RPC 하나)를 켜 둔 채 대화한다.
+//! The grok adapter. Keeps `grok agent stdio` (ACP, one JSON-RPC message per line) running and converses through it.
 //!
-//! 작업 중에 보낸 말은 `_x.ai/interject`로 끼워 넣는다. grok은 작업이 끝나거나 취소될 때까지 처리하지
-//! 못한 말을 스스로 새 작업(`remote-turn-…`)으로 돌리고, 그것을 지우는 방법은 없다. 그래서 끼워 넣은 적이
-//! 있는 작업을 멈출 때는 취소한 뒤 프로세스를 끄고 같은 대화를 다시 연다.
+//! Messages sent during a task are inserted with `_x.ai/interject`. Until the task ends or is cancelled, grok does not process
+//! the messages it has not handled and runs them itself as a new task (`remote-turn-…`), and there is no way to delete them. So when stopping a task
+//! that had an insertion, it cancels the task, kills the process, and reopens the same conversation.
 use crate::adapter::{Command, Config, Done, Event, Failure, Handle, MAX_LINE, MAX_TEXT, preamble};
 use crate::proc;
 use serde_json::{Value, json};
@@ -14,15 +14,15 @@ use tokio::process::Child;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until, timeout};
 
-/// 시작(초기화, 대화 열기) 전체를 기다리는 시간. 관리자의 시작 제한보다 짧아야 한다.
+/// The time to wait for the whole start (initialization, opening the conversation). Must be shorter than the manager's start limit.
 const SETUP: Duration = Duration::from_secs(60);
-/// 취소를 보낸 뒤 작업이 끝나기를 기다리는 시간. 넘으면 프로세스를 끈다.
+/// The time to wait for a task to end after sending a cancel. If exceeded, the process is killed.
 const STOP: Duration = Duration::from_secs(5);
 const MAX_STDERR: usize = 16 * 1024;
 const REMOTE: &str = "remote-turn-";
 
 pub async fn start(config: Config) -> Result<Handle, Failure> {
-    // grok은 분기 자리를 정할 수 없고 곁질문도 기록을 남기지 않게 할 수 없어 지원하지 않는다.
+    // grok cannot determine a fork position, and side questions cannot be kept from leaving records, so it does not support them.
     if config.fork || config.cut.is_some() || config.ephemeral {
         return Err(Failure::Unsupported);
     }
@@ -47,9 +47,9 @@ pub async fn start(config: Config) -> Result<Handle, Failure> {
     Ok(Handle { commands, events: event_rx })
 }
 
-/// 켜져 있는 CLI 프로세스 하나.
+/// One running CLI process.
 struct Agent {
-    /// `child`보다 먼저 버려지게 맨 앞에 둔다.
+    /// Placed first so that it is dropped before `child`.
     reaper: proc::Reaper,
     child: Child,
     input: mpsc::UnboundedSender<Vec<u8>>,
@@ -59,7 +59,7 @@ struct Agent {
 }
 
 impl Agent {
-    /// 프로세스를 켜고 대화를 새로 열거나(`session`이 없을 때) 이어 연다.
+    /// Starts the process and either opens a new conversation (when there is no `session`) or continues one.
     async fn launch(config: &Config, session: Option<&str>) -> Result<(Agent, String), Failure> {
         let marker = proc::new_marker();
         let mut cmd = tokio::process::Command::new(&config.bin);
@@ -84,7 +84,7 @@ impl Agent {
             return Err(Failure::Failed);
         };
 
-        // 쓰기를 따로 돌려 CLI가 입력을 읽지 않아도 중계가 멈추지 않게 한다.
+        // Runs writing on its own so that relaying does not stop even if the CLI does not read its input.
         let (input, mut pending) = mpsc::unbounded_channel::<Vec<u8>>();
         tokio::spawn(async move {
             while let Some(line) = pending.recv().await {
@@ -132,7 +132,7 @@ impl Agent {
         let cwd = config.cwd.to_string_lossy();
         match session {
             Some(id) => {
-                // 예전 대화의 update가 다시 오지만 작업 중이 아니므로 모두 버린다.
+                // Updates from an older conversation arrive again, but since no task is running they are all discarded.
                 self.call("session/load", json!({"sessionId": id, "cwd": cwd, "mcpServers": []}))
                     .await?;
                 Ok(id.to_string())
@@ -163,7 +163,7 @@ impl Agent {
         match answer {
             Ok(result) => Ok(result),
             Err(error) => {
-                // 죽으면서 남긴 말을 마저 받는다.
+                // Collects the remaining messages left as it dies.
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 let lower = error.to_lowercase();
                 let missing = ["fs_not_found", "path not found", "session not found", "no session found"];
@@ -189,7 +189,7 @@ impl Agent {
         self.next_id
     }
 
-    /// CLI가 보낸 요청에 답한다. 권한 요청은 허락한다. 알림(id 없음)은 지나간다.
+    /// Answers requests the CLI sends. Permission requests are allowed. Notifications (no id) are passed over.
     fn answer(&self, message: &Value) {
         let Some(id) = message.get("id") else { return };
         if message["method"] == "session/request_permission" {
@@ -216,7 +216,7 @@ impl Agent {
     }
 }
 
-/// 한 줄을 읽는다. `MAX_LINE`을 넘는 줄은 통째로 버린다. 끝이면 None.
+/// Reads one line. Lines longer than `MAX_LINE` are discarded in full. None at the end.
 async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R) -> Option<Vec<u8>> {
     let mut line = Vec::new();
     let mut skipping = false;
@@ -248,17 +248,17 @@ async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R) -> Option<Vec<u8>> {
 
 #[derive(Default)]
 struct Turn {
-    /// 우리가 보낸 `session/prompt`의 번호. CLI가 스스로 시작한 작업이면 None.
+    /// The number of the `session/prompt` we sent. None if the CLI started the task on its own.
     prompt: Option<u64>,
-    /// CLI가 스스로 시작한 작업의 번호.
+    /// The number of a task the CLI started on its own.
     remote: Option<String>,
     text: String,
     length: usize,
-    /// 도구를 썼으므로 다음 말 앞에 빈 줄을 넣는다.
+    /// Tools were used, so an empty line is inserted before the next message.
     boundary: bool,
     status: &'static str,
     interjected: bool,
-    /// 취소를 보냈고 이 시각까지 끝나기를 기다린다.
+    /// A cancel was sent, and we wait for it to end until this time.
     stopping: Option<Instant>,
 }
 
@@ -267,21 +267,21 @@ struct Relay {
     session: String,
     events: mpsc::UnboundedSender<Event>,
     turn: Option<Turn>,
-    /// 남은 말의 작업이 먼저 돌아 뒤로 미룬 우리 작업.
+    /// Our task that was deferred behind remaining messages whose task ran first.
     deferred: Option<Turn>,
-    /// 끼워 넣지 못해 다음 작업으로 보낼 말.
+    /// A message that could not be inserted and will be sent as the next task.
     backlog: Vec<String>,
-    /// 답을 기다리는 `_x.ai/interject`: (번호, 말).
+    /// `_x.ai/interject` waiting for a reply: (number, message).
     interjects: HashSet<(u64, String)>,
-    /// 끝난 remote 작업.
+    /// A finished remote task.
     finished: HashSet<String>,
-    /// 처리되지 않은 끼워 넣은 말이 CLI 안에 남아 있을 수 있다.
+    /// Unprocessed inserted messages may still remain inside the CLI.
     dirty: bool,
     preamble: bool,
     effort: Option<String>,
 }
 
-/// 작업이 끝난 까닭.
+/// The reason the task ended.
 enum End {
     Ok,
     Stopped,
@@ -307,7 +307,7 @@ impl Relay {
                                     return;
                                 }
                             }
-                            // 관리자는 grok에 압축을 보내지 않는다(지원하지 않는다).
+                            // The manager does not send compaction to grok (it is not supported).
                             Some(Command::Compact) => {}
                             Some(Command::Close) | None => {
                                 agent.kill().await;
@@ -337,16 +337,16 @@ impl Relay {
                 }
             };
             let Some(message) = message else {
-                // 프로세스가 죽었다.
+                // The process died.
                 agent.kill().await;
                 let failure = classify(&[&agent.stderr_text()]);
                 self.finish(End::Failed(failure), &Value::Null);
-                // 미뤄 둔 작업이 있었으면 그것도 끝낸다.
+                // If there was a deferred task, it is ended too.
                 self.finish(End::Failed(failure), &Value::Null);
                 return;
             };
             if let Some(meta) = self.on_message(&agent, &message) {
-                // 멈추는 작업이 끝났다.
+                // The stopping task has ended.
                 let cancelled = meta["stopReason"].as_str().is_none_or(|r| r == "cancelled");
                 if self.dirty || !cancelled {
                     queue.clear();
@@ -363,7 +363,7 @@ impl Relay {
         }
     }
 
-    /// 프로세스를 끄고 같은 대화를 다시 연다. 멈춘 작업의 `Done`을 보낸다. 실패하면 false.
+    /// Kills the process and reopens the same conversation. Sends `Done` for the stopped task. Returns false on failure.
     async fn restart(&mut self, agent: &mut Agent, meta: &Value) -> bool {
         agent.kill().await;
         self.dirty = false;
@@ -376,7 +376,7 @@ impl Relay {
                 true
             }
             Err(failure) => {
-                // 기다리던 말이 사라지지 않게 실패를 알린다.
+                // Reports the failure so that a waiting message does not silently disappear.
                 if !self.backlog.is_empty() {
                     self.begin(Turn::default());
                     self.finish(End::Failed(failure), &Value::Null);
@@ -423,7 +423,7 @@ impl Relay {
         }
     }
 
-    /// 쉬는 중인데 끼워 넣은 말이 CLI에 남아 있을 수 있으면 true. 바로 다시 켜야 그 말이 돌지 않는다.
+    /// True if idle but inserted messages may remain in the CLI; they would run unless it is restarted right away.
     fn on_interrupt(&mut self, agent: &Agent) -> bool {
         self.backlog.clear();
         self.interjects.clear();
@@ -438,7 +438,7 @@ impl Relay {
         false
     }
 
-    /// CLI의 메시지 하나를 처리한다. 멈추는 중인 작업이 끝났으면 그 결과 정보를 돌려준다.
+    /// Handles one message from the CLI. If a task that was being stopped has ended, returns its result information.
     fn on_message(&mut self, agent: &Agent, message: &Value) -> Option<Value> {
         let Some(method) = message["method"].as_str() else {
             return self.on_response(agent, message);
@@ -469,11 +469,11 @@ impl Relay {
                 let id = params["_meta"]["promptId"].as_str();
                 self.remote(id);
                 let id = id.unwrap_or_default();
-                // 미뤄 둔 우리 작업의 말이 오기 시작하면 앞 작업은 끝난 것이다.
+                // When a message from our deferred task begins to arrive, the previous task is considered finished.
                 if self.deferred.is_some() && !id.is_empty() && !id.starts_with(REMOTE) {
                     self.finish(End::Ok, &Value::Null);
                 }
-                // 다른 remote 작업의 말은 지금 답에 섞지 않는다.
+                // Messages from other remote tasks are not mixed into the current answer.
                 let turn = self.turn.as_ref();
                 if !id.starts_with(REMOTE) || turn.is_some_and(|t| t.remote.as_deref() == Some(id)) {
                     self.on_update(update);
@@ -486,7 +486,7 @@ impl Relay {
                 if id.starts_with(REMOTE) {
                     self.finished.insert(id.to_string());
                 }
-                // 남은 말이 있으면 취소된 것이 보이는 즉시 끈다.
+                // If messages remain, kills the process as soon as the cancellation is seen.
                 if turn.stopping.is_some() && self.dirty && reason == "cancelled" {
                     return Some(json!({"stopReason": reason, "usage": update["usage"]}));
                 }
@@ -504,7 +504,7 @@ impl Relay {
         None
     }
 
-    /// CLI가 스스로 시작한 작업을 알아챈다.
+    /// Notices a task the CLI started on its own.
     fn remote(&mut self, id: Option<&str>) {
         let Some(id) = id.filter(|id| id.starts_with(REMOTE) && !self.finished.contains(*id)) else {
             return;
@@ -512,7 +512,7 @@ impl Relay {
         let remote = Turn { remote: Some(id.to_string()), ..Turn::default() };
         match &self.turn {
             None => self.begin(remote),
-            // 방금 보낸 말보다 남은 말이 먼저 돈다. 알린 작업은 그 답에 쓰고 우리 작업은 다음으로 미룬다.
+            // A remaining message runs before the one just sent. The reported task is used for that answer, and our task is deferred to next.
             Some(turn)
                 if turn.prompt.is_some()
                     && turn.stopping.is_none()
@@ -561,7 +561,7 @@ impl Relay {
             Some(error) => End::Failed(classify(&[&error.to_string(), &agent.stderr_text()])),
             None => self.outcome(agent, meta["stopReason"].as_str().unwrap_or_default()),
         };
-        // 이 작업 앞에 끼워 넣은 말은 순서상 모두 처리됐다.
+        // All messages inserted ahead of this task have been processed, in order.
         if matches!(end, End::Ok) && !turn.interjected {
             self.dirty = false;
         }
@@ -605,7 +605,7 @@ impl Relay {
         }
     }
 
-    /// 지금 작업의 `Done`을 보낸다. `meta`에는 CLI가 실제로 돌려준 값만 있다.
+    /// Sends `Done` for the current task. `meta` contains only values the CLI actually returned.
     fn finish(&mut self, end: End, meta: &Value) {
         let Some(turn) = self.turn.take() else { return };
         if let Some(id) = turn.remote {
@@ -625,9 +625,9 @@ impl Relay {
             model: meta["modelId"].as_str().map(str::to_string),
             effort: self.effort.clone(),
             thinking: usage["reasoningTokens"].as_u64(),
-            // 토큰은 모든 호출의 합이라 한 번만 부른 작업에서만 마지막 호출의 입력을 알 수 있다.
+            // Tokens are the sum of all calls, so the input of the last call can only be known for a task that called it once.
             context: usage["inputTokens"].as_u64().filter(|_| usage["modelCalls"] == 1),
-            // grok ACP는 컨텍스트 창 크기를 알려 주지 않는다.
+            // grok ACP does not report the context window size.
             window: None,
             cursor: None,
         })));

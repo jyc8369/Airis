@@ -1,7 +1,7 @@
-//! 앱 업데이트 목록과 파일 제공. 약속은 `API.md`의 "업데이트" 절에 있다.
+//! Serves the app update list and files. The contract is in the "Updates" section of `API.md`.
 //!
-//! 서버는 읽기만 한다. 게시는 `tools/publish_update.py`가 맡고, `manifest.json`을 원자적으로 바꾼다.
-//! 목록에는 형식이 맞고 파일 크기가 `manifest`와 같은 플랫폼만 든다(게시 중인 것은 없는 것으로 본다).
+//! The server only reads. Publishing is handled by `tools/publish_update.py`, which replaces `manifest.json` atomically.
+//! The list includes only platforms whose entry is well formed and whose file size matches `manifest` (a platform being published is treated as absent).
 
 use std::fs;
 use std::io::{self, Read};
@@ -10,19 +10,19 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
-/// 업데이트가 있을 수 있는 플랫폼과 파일 이름.
+/// The platforms that may have updates, and their file names.
 pub const PLATFORMS: [(&str, &str); 3] = [("android", "android.apk"), ("windows", "windows.exe"), ("macos", "macos.dmg")];
 pub const MANIFEST: &str = "manifest.json";
-/// 목록 파일의 최대 크기. 넘으면 읽지 않은 것으로 본다.
+/// Maximum size of the list file. If it is larger, it is treated as not read.
 const MANIFEST_LIMIT: u64 = 64 * 1024;
 
-/// 플랫폼 이름이 받을 수 있는 것인가에 따라 파일 이름을 준다.
+/// Gives the file name depending on whether the platform name is one that is accepted.
 pub fn file_name(platform: &str) -> Option<&'static str> {
     PLATFORMS.iter().find(|(name, _)| *name == platform).map(|(_, file)| *file)
 }
 
-/// 게시된 목록(`{"android":{...},...}`). 없거나 읽을 수 없으면 빈 객체다.
-/// 각 항목은 `version`, `size`, `sha256`이고 android는 `code`가 더 있다. 파일 크기가 다르면 뺀다.
+/// The published list (`{"android":{...},...}`). If it is absent or cannot be read, an empty object.
+/// Each entry has `version`, `size`, and `sha256`, and android has a `code` in addition. Entries whose file size differs are dropped.
 pub fn published(dir: &Path) -> io::Result<Map<String, Value>> {
     let Some(manifest) = read_manifest(dir)? else {
         return Ok(Map::new());
@@ -54,19 +54,19 @@ pub fn published(dir: &Path) -> io::Result<Map<String, Value>> {
     Ok(out)
 }
 
-/// 목록에 있는 플랫폼의 파일 크기. 없거나 일반 파일이 아니면 `None`.
+/// The file size for a platform in the list. `None` if it is missing or not a regular file.
 pub fn file_size(path: &Path) -> Option<u64> {
     let file = open_nofollow(path).ok()?;
     let meta = file.metadata().ok()?;
     meta.is_file().then(|| meta.len())
 }
 
-/// 링크를 따라가지 않고 연다. `O_NONBLOCK`은 FIFO를 열다 멈추지 않게 한다.
+/// Opens without following links. `O_NONBLOCK` keeps opening a FIFO from hanging.
 pub fn open_nofollow(path: &Path) -> io::Result<fs::File> {
     fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)
 }
 
-/// `manifest.json`을 읽는다. 없으면 `None`, 너무 크거나 JSON 객체가 아니면 `None`이다.
+/// Reads `manifest.json`. `None` if it is absent, too large, or not a JSON object.
 fn read_manifest(dir: &Path) -> io::Result<Option<Map<String, Value>>> {
     let file = match open_nofollow(&dir.join(MANIFEST)) {
         Ok(file) => file,
@@ -85,7 +85,7 @@ fn read_manifest(dir: &Path) -> io::Result<Option<Map<String, Value>>> {
     })
 }
 
-/// 없는 것으로 볼 오류인가(없음, 링크, 폴더가 아님).
+/// Is this an error that should be treated as missing (not found, a link, or not a folder)?
 fn missing(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::NotFound || matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR))
 }

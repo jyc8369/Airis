@@ -1,5 +1,5 @@
-//! 연결 받기. 요청을 보내기 전의 연결이 서버를 막지 못해야 하므로, 헤더를 기다리는 시간과
-//! 연결 수를 직접 정한다(`axum::serve`에는 타이머가 없다).
+//! Accepting connections. A connection that has not sent a request must not block the server, so the time spent waiting for headers and the
+//! connection count are set directly (`axum::serve` has no timer).
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -18,14 +18,14 @@ use tokio::task::JoinSet;
 
 use crate::sessions::Manager;
 
-/// 끌 때 남은 요청을 기다리는 시간.
+/// How long to wait for remaining requests when shutting down.
 const DRAIN: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
-    /// 동시에 여는 연결. 넘으면 자리가 날 때까지 받지 않는다.
+    /// Connections opened at the same time. Past this, no new ones are accepted until a slot frees up.
     pub connections: usize,
-    /// 요청 헤더가 다 올 때까지의 시간. 다음 요청 없이 쉬는 연결도 이만큼 지나면 닫는다.
+    /// Time allowed for all request headers to arrive. A connection that sits idle without a next request is also closed after this long.
     pub header: Duration,
 }
 
@@ -36,7 +36,7 @@ impl Default for Limits {
 }
 
 fn set(fd: RawFd, level: libc::c_int, name: libc::c_int, value: libc::c_int) {
-    // SAFETY: 열린 소켓에 크기가 맞는 정수 하나를 넘긴다.
+    // SAFETY: passes one integer of the right size for the open socket.
     let result = unsafe {
         libc::setsockopt(fd, level, name, (&raw const value).cast(), size_of_val(&value) as libc::socklen_t)
     };
@@ -45,19 +45,19 @@ fn set(fd: RawFd, level: libc::c_int, name: libc::c_int, value: libc::c_int) {
     }
 }
 
-/// 사라진 상대(휴대폰)의 연결이 남지 않게 한다.
+/// Keeps the connection of a peer that has disappeared (a phone) from lingering.
 fn tune(stream: &TcpStream) {
     let fd = stream.as_raw_fd();
     set(fd, libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1);
     set(fd, libc::IPPROTO_TCP, libc::TCP_KEEPIDLE, 60);
     set(fd, libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, 20);
     set(fd, libc::IPPROTO_TCP, libc::TCP_KEEPCNT, 3);
-    // 보낸 것을 이만큼 받지 않으면 끊는다(밀리초).
+    // Closes the connection if the sent data is not received within this long (milliseconds).
     set(fd, libc::IPPROTO_TCP, libc::TCP_USER_TIMEOUT, 120_000);
 }
 
-/// `stop`이 `true`가 될 때까지 받고, 그 뒤 열린 연결이 끝나면 돌아온다.
-/// 이 future를 버리면 남은 연결도 모두 끊긴다.
+/// Keeps accepting until `stop` becomes `true`, then returns once the open connections have ended.
+/// Dropping this future cuts off all remaining connections too.
 pub async fn serve(listener: TcpListener, router: Router, limits: Limits, mut stop: watch::Receiver<bool>) {
     let slots = Arc::new(Semaphore::new(limits.connections));
     let mut connections = JoinSet::new();
@@ -89,7 +89,7 @@ pub async fn serve(listener: TcpListener, router: Router, limits: Limits, mut st
                 .header_read_timeout(limits.header)
                 .serve_connection(TokioIo::new(stream), service);
             let mut connection = std::pin::pin!(connection);
-            // 상대가 끊거나 늦은 것은 알릴 일이 아니다.
+            // A peer disconnecting or being slow is not something to report.
             tokio::select! {
                 _ = connection.as_mut() => return,
                 _ = stop.wait_for(|stop| *stop) => connection.as_mut().graceful_shutdown(),
@@ -101,7 +101,7 @@ pub async fn serve(listener: TcpListener, router: Router, limits: Limits, mut st
     while connections.join_next().await.is_some() {}
 }
 
-/// 신호가 올 때까지 돌리고 관리자를 끈다. 신호 없이 관리자나 서버가 멈추면 `Err`.
+/// Runs until the signal arrives, then shuts down the manager. If the manager or server stops without a signal, returns `Err`.
 pub async fn run(
     listener: TcpListener,
     router: Router,
@@ -118,7 +118,7 @@ pub async fn run(
     };
     let _ = stop.send(true);
     manager.shutdown().await;
-    // 끝나지 않는 요청은 버린다.
+    // Drops requests that never finish.
     if !server.is_finished() && tokio::time::timeout(DRAIN, &mut server).await.is_err() {
         server.abort();
     }
@@ -137,7 +137,7 @@ mod tests {
         tune(&stream);
         let mut value: libc::c_int = 0;
         let mut size = size_of_val(&value) as libc::socklen_t;
-        // SAFETY: 열린 소켓에서 정수 하나를 읽는다.
+        // SAFETY: reads one integer from the open socket.
         let result = unsafe {
             libc::getsockopt(
                 stream.as_raw_fd(),

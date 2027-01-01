@@ -1,5 +1,5 @@
-//! 푸시 알림을 가짜 FCM, APNs, 토큰 주소로 시험한다. 진짜 Google, Apple과는 통신하지 않는다.
-//! 키는 시험할 때마다 `openssl`로 새로 만든 일회용 키다.
+//! Tests push notifications against fake FCM, APNs, and token endpoints. Does not talk to the real Google or Apple.
+//! The keys are one-off keys made with `openssl` fresh on every test run.
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -46,7 +46,7 @@ fn apns_token(n: u8) -> String {
     format!("{n:02x}").repeat(32)
 }
 
-// ---- 가짜 서버 -----------------------------------------------------------------
+// ---- Fake server -----------------------------------------------------------------
 
 #[derive(Clone, Debug)]
 struct Seen {
@@ -102,7 +102,7 @@ async fn read_request(socket: &mut TcpStream) -> Option<Seen> {
     Some(Seen { path, headers, body: String::from_utf8_lossy(&body).to_string() })
 }
 
-/// 받은 요청마다 `answer`가 정한 상태와 본문으로 답하는 가짜 HTTP/1.1 서버. 주소와 받은 요청 기록을 돌려준다.
+/// A fake HTTP/1.1 server that answers each request with the status and body chosen by `answer`. Returns its address and a log of the requests it received.
 async fn fake(answer: impl Fn(&Seen) -> (u16, String) + Send + Sync + 'static) -> (String, Log) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -134,7 +134,7 @@ fn count(log: &Log, path_part: &str) -> usize {
     log.lock().unwrap().iter().filter(|s| s.path.contains(path_part)).count()
 }
 
-/// 조건에 맞는 요청이 `n`개 쌓일 때까지 기다린다.
+/// Waits until `n` matching requests have piled up.
 async fn wait_for(log: &Log, path_part: &str, n: usize) {
     let start = tokio::time::Instant::now();
     while count(log, path_part) < n {
@@ -143,14 +143,14 @@ async fn wait_for(log: &Log, path_part: &str, n: usize) {
     }
 }
 
-// ---- 키와 설정 파일 --------------------------------------------------------------
+// ---- Keys and config files --------------------------------------------------------------
 
 fn openssl(args: &[&str]) {
     let status = Command::new("openssl").args(args).stderr(Stdio::null()).status().expect("openssl 실행");
     assert!(status.success(), "openssl {args:?}");
 }
 
-/// 일회용 RSA(FCM)와 P-256(APNs) 키를 PEM으로 만든다. 돌려주는 값은 (RSA PEM, EC PEM 경로).
+/// Makes one-off RSA (FCM) and P-256 (APNs) keys as PEM. Returns (RSA PEM, EC PEM path).
 fn keys(dir: &Path) -> (String, PathBuf) {
     let rsa = dir.join("rsa.pem");
     let ec = dir.join("apns.p8");
@@ -192,7 +192,7 @@ fn endpoints(fcm: &str, production: &str, sandbox: &str) -> Endpoints {
     Endpoints { fcm: fcm.into(), apns_production: production.into(), apns_sandbox: sandbox.into() }
 }
 
-/// 파일에 남은 기기 목록(토큰과 플랫폼)을 읽는다.
+/// Reads the device list (tokens and platforms) left in the file.
 fn stored(dir: &Path) -> Vec<(String, String)> {
     let value: Value = serde_json::from_slice(&std::fs::read(dir.join("push.devices")).unwrap()).unwrap();
     value
@@ -207,9 +207,9 @@ fn device(platform: &str, token: &str, sandbox: bool) -> Device {
     Device::parse(platform, token, sandbox).unwrap()
 }
 
-// ---- 어댑터와 대화 관리자 ---------------------------------------------------------
+// ---- Adapter and conversation manager ---------------------------------------------------------
 
-/// `hang`은 멈춤을 기다리고, `fail`로 시작하면 실패하며, 그 밖에는 성공한다.
+/// `hang` waits forever, `fail` fails when started, and anything else succeeds.
 fn scripted() -> Starter {
     Arc::new(|_, _| {
         Box::pin(async {
@@ -243,7 +243,7 @@ fn scripted() -> Starter {
     })
 }
 
-/// 턴이 끝날 때 푸시 발송기를 부르는 관리자. 시험마다 상태 폴더는 하나다.
+/// A manager that calls the push sender when a turn ends. Each test has one state folder.
 fn manager(dir: &Path, push: &Push) -> Manager {
     let mut options = Options::new(dir.join("state"), dir);
     let notifier = push.clone();
@@ -263,7 +263,7 @@ async fn wait_idle(manager: &Manager, id: u64) {
     }
 }
 
-/// 새 대화에 말을 보내고 턴이 끝날 때까지 기다린다.
+/// Sends a message to a new conversation and waits until the turn ends.
 async fn turn(manager: &Manager, text: &str) -> u64 {
     let info = manager.create(Engine::Claude, None, None, None).await.unwrap();
     manager.send(info.id, text).await.unwrap();
@@ -305,7 +305,7 @@ async fn call(router: &Router, method: &str, path: &str, body: &str) -> (StatusC
     (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
 }
 
-/// 조건이 참이 될 때까지 기다린다.
+/// Waits until the condition becomes true.
 async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
     let start = tokio::time::Instant::now();
     while !check() {
@@ -314,7 +314,7 @@ async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
     }
 }
 
-/// 서명 검증에 쓸 공개 키. RSA는 PKCS#1 공개 키, EC는 점 표기다.
+/// Public key used to verify signatures. RSA is a PKCS#1 public key; EC is in point notation.
 fn rsa_public(pem: &str) -> Vec<u8> {
     RsaKeyPair::from_pkcs8(&der(pem)).unwrap().public().as_ref().to_vec()
 }
@@ -325,7 +325,7 @@ fn ec_public(path: &Path) -> Vec<u8> {
     pair.public_key().as_ref().to_vec()
 }
 
-/// JWT 세 조각을 나눠 서명을 검증하고 헤더와 내용을 돌려준다.
+/// Splits the JWT into its three parts, verifies the signature, and returns the header and the content.
 fn check_jwt(token: &str, alg: &str, public: &[u8], algorithm: &'static dyn signature::VerificationAlgorithm) -> (Value, Value) {
     let parts: Vec<&str> = token.split('.').collect();
     assert_eq!(parts.len(), 3);
@@ -338,7 +338,7 @@ fn check_jwt(token: &str, alg: &str, public: &[u8], algorithm: &'static dyn sign
     (header, claims)
 }
 
-// ---- 시험 ---------------------------------------------------------------------------
+// ---- Tests ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn register_delete_and_limits() {
@@ -346,7 +346,7 @@ async fn register_delete_and_limits() {
     let push = Push::open(&dir.join("push"), None, None, Endpoints::default()).unwrap();
     let (router, _manager) = app(&dir, push);
 
-    // 설정이 없으면 두 곳 다 꺼진 채 보인다.
+    // With no config, both are shown as off.
     let (status, body) = call(&router, "GET", "/v1/push", "").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!({"fcm": false, "apns": false}));
@@ -354,11 +354,11 @@ async fn register_delete_and_limits() {
     let token = apns_token(0xab);
     let register = json!({"platform": "apns", "token": token.to_uppercase(), "sandbox": true}).to_string();
     assert_eq!(call(&router, "POST", "/v1/push/devices", &register).await, (StatusCode::OK, json!({"ok": true})));
-    // 같은 기기는 한 대로 친다.
+    // The same device counts as one.
     assert_eq!(call(&router, "POST", "/v1/push/devices", &register).await.0, StatusCode::OK);
     assert_eq!(stored(&dir.join("push")), vec![("apns".into(), token.clone())]);
 
-    // 값이 잘못되면 400이다.
+    // A bad value returns 400.
     for bad in [
         json!({"platform": "web", "token": token}),
         json!({"platform": "apns", "token": "abcd"}),
@@ -371,13 +371,13 @@ async fn register_delete_and_limits() {
         assert_eq!(body["error"], "invalid");
     }
 
-    // 지우기. 없는 기기를 지워도 ok다.
+    // Delete. Deleting a device that does not exist still returns ok.
     let remove = json!({"platform": "apns", "token": token}).to_string();
     assert_eq!(call(&router, "DELETE", "/v1/push/devices", &remove).await.1, json!({"ok": true}));
     assert_eq!(call(&router, "DELETE", "/v1/push/devices", &remove).await.1, json!({"ok": true}));
     assert!(stored(&dir.join("push")).is_empty());
 
-    // 스무 대를 넘으면 가장 오래된 것부터 버린다.
+    // Beyond twenty, the oldest are dropped first.
     for n in 0..22 {
         let body = json!({"platform": "fcm", "token": fcm_token(n)}).to_string();
         assert_eq!(call(&router, "POST", "/v1/push/devices", &body).await.0, StatusCode::OK);
@@ -387,12 +387,12 @@ async fn register_delete_and_limits() {
     assert_eq!(kept.first().unwrap().1, fcm_token(2));
     assert_eq!(kept.last().unwrap().1, fcm_token(21));
 
-    // 파일은 0600이다.
+    // The file is 0600.
     use std::os::unix::fs::PermissionsExt;
     let mode = std::fs::metadata(dir.join("push/push.devices")).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
 
-    // 다시 열어도 목록이 남는다.
+    // The list remains after reopening.
     let reopened = Push::open(&dir.join("push"), None, None, Endpoints::default()).unwrap();
     reopened.unregister(Platform::Fcm, &fcm_token(21)).unwrap();
     assert_eq!(stored(&dir.join("push")).len(), 19);
@@ -440,7 +440,7 @@ async fn fcm_sends_on_done_and_on_failure_without_the_text() {
     wait_for(&log, "messages:send", 2).await;
 
     let seen = log.lock().unwrap().clone();
-    // 접근 토큰은 한 번만 받는다.
+    // The access token is requested only once.
     assert_eq!(seen.iter().filter(|s| s.path == "/token").count(), 1);
     let sends: Vec<&Seen> = seen.iter().filter(|s| s.path.ends_with("messages:send")).collect();
     assert_eq!(sends[0].path, "/v1/projects/demo-project/messages:send");
@@ -457,7 +457,7 @@ async fn fcm_sends_on_done_and_on_failure_without_the_text() {
     let second: Value = serde_json::from_str(&sends[1].body).unwrap();
     assert_eq!(second["message"]["data"]["body"], "Claude 작업이 실패했습니다");
 
-    // 접근 토큰 요청은 RS256으로 서명되어 있고, 서명이 공개 키와 맞는다.
+    // The access token request is signed with RS256, and the signature matches the public key.
     let request = seen.iter().find(|s| s.path == "/token").unwrap();
     let assertion = request.body.split("assertion=").nth(1).unwrap();
     let (_, claims) = check_jwt(assertion, "RS256", &rsa_public(&rsa), &signature::RSA_PKCS1_2048_8192_SHA256);
@@ -524,7 +524,7 @@ async fn apns_uses_the_sandbox_host_per_device_and_drops_rejected_tokens() {
     wait_for(&sandbox_log, "/3/device/", 1).await;
     assert_eq!(count(&sandbox_log, &apns_token(0xcc)), 1);
     assert_eq!(count(&prod_log, &apns_token(0xcc)), 0);
-    // 거절된 두 기기는 목록에서 빠진다.
+    // The two rejected devices are removed from the list.
     let dir_push = dir.join("push");
     eventually("거절된 토큰이 남았습니다", || {
         stored(&dir_push) == vec![("apns".to_string(), apns_token(0xaa)), ("apns".to_string(), apns_token(0xcc))]
@@ -545,7 +545,7 @@ async fn apns_uses_the_sandbox_host_per_device_and_drops_rejected_tokens() {
     assert_eq!(payload["aps"]["alert"]["body"], "Grok 작업이 끝났습니다");
     assert_eq!(payload["conversation"], "9");
 
-    // 공급자 토큰은 20분 동안 그대로 쓴다.
+    // The provider token is reused as-is for 20 minutes.
     let again: Vec<String> = seen.iter().filter_map(|s| s.header("authorization").map(str::to_string)).collect();
     assert!(again.len() >= 2 && again.iter().all(|a| *a == again[0]));
 }
@@ -584,7 +584,7 @@ async fn fcm_drops_unregistered_tokens_only() {
 async fn unreachable_provider_does_not_hold_the_turn() {
     let dir = temp();
     let (rsa, _) = keys(&dir);
-    // 닫힌 포트: 잠깐 열었다가 닫은 주소.
+    // Closed port: an address that was opened briefly and then closed.
     let closed = {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         format!("http://{}", listener.local_addr().unwrap())
@@ -601,7 +601,7 @@ async fn unreachable_provider_does_not_hold_the_turn() {
 #[tokio::test]
 async fn everything_stays_off_without_config_files() {
     let dir = temp();
-    // 파일이 없음, 파일이 잘못됨, 키 파일이 없음: 모두 꺼진 채 열린다.
+    // No file, a bad file, or no key file: all open with push off.
     let broken = write(&dir.join("broken.json"), "{not json");
     let (rsa, _) = keys(&dir);
     let missing_key = apns_file(&dir, &dir.join("missing.p8"));
@@ -617,7 +617,7 @@ async fn everything_stays_off_without_config_files() {
     assert_eq!(push.configured(), (false, false));
     let _ = rsa;
 
-    // 기기가 있어도 보낼 곳이 없으면 아무 일도 하지 않고 턴도 정상이다.
+    // Even with devices registered, if there is nowhere to send, nothing happens and the turn still completes normally.
     push.register(device("fcm", &fcm_token(1), false)).unwrap();
     push.finished(1, Engine::Claude, true);
     let (router, _manager) = app(&dir, push);

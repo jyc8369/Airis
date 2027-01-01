@@ -1,17 +1,17 @@
-// 화면 상태. DOM을 만지지 않으므로 node로 시험한다.
+// Screen state. It does not touch the DOM, so it is tested with node.
 (function (root) {
   "use strict";
 
   function createStore() {
     const convs = new Map();
     const deleted = new Set();
-    const meta = new Map(); // id -> 마지막 작업에서 확인한 model, effort, context
+    const meta = new Map(); // id -> model, effort, context seen in the last job
     let open = null; // { id, loading, buffer, entries, partial, status, cursor }
 
     function putInfo(info) {
       if (deleted.has(info.id)) return;
       const old = convs.get(info.id);
-      // 늦게 도착한 옛 목록이 새 정보를 덮지 않는다.
+      // A stale list that arrives late does not overwrite new information.
       if (!old || info.updated >= old.updated) convs.set(info.id, info);
     }
 
@@ -22,18 +22,18 @@
       for (const id of deleted) convs.delete(id);
     }
 
-    // 열린 대화를 (다시) 읽기 시작한다. 읽는 동안의 알림은 모아 둔다.
+    // Starts (re)reading the open conversation. Notifications that arrive during the read are collected.
     function beginLoad(id) {
       if (!open || open.id !== id) {
         open = { id, entries: [], partial: "", status: null, cursor: 0 };
       }
       open.loading = true;
       open.buffer = [];
-      return open.buffer; // 이 읽기의 표
+      return open.buffer; // this read's table
     }
 
     function finishLoad(ticket, snapshot) {
-      if (!open || open.buffer !== ticket) return false; // 더 새로운 읽기가 있다
+      if (!open || open.buffer !== ticket) return false; // a newer read exists
       const buffered = open.buffer;
       open.loading = false;
       open.buffer = null;
@@ -84,13 +84,13 @@
       get open() { return open; },
       close() { open = null; },
       reset() { convs.clear(); deleted.clear(); meta.clear(); open = null; },
-      // 설정을 바꾸면 다음 작업 때까지 옛 확인값을 보이지 않는다.
+      // When settings change, the old confirmed values are not shown until the next action.
       forgetMeta(id) { meta.delete(id); },
       isRunning(id) {
         const c = convs.get(id);
         return !!c && (c.state === "running" || c.state === "queued");
       },
-      // 보관한 대화는 아카이브 구역에만 보인다. 진행 중인 것은 보관해도 진행 중 구역에 남긴다.
+      // Archived conversations show only in the archive section. A running one stays in the running section even if archived.
       grouped() {
         const all = [...convs.values()].sort((a, b) => b.updated - a.updated || b.id - a.id);
         const busy = (c) => c.state === "running" || c.state === "queued";
@@ -103,14 +103,14 @@
     };
   }
 
-  // 한글 조합 중의 Enter는 글자를 확정할 뿐 보내지 않는다.
-  // isComposing이 거짓이어도 keyCode 229면 입력기가 쓴 키다.
+  // Enter during Hangul IME composition only commits the character; it does not send.
+  // Even if isComposing is false, keyCode 229 means the key was handled by the input method.
   function isSendKey(e) {
     return e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229;
   }
 
-  // 모델과 추론 선택지. 첫 칸은 늘 기본값(아무것도 보내지 않음)이고,
-  // 목록에 없는 값은 고르지 않은 것으로 본다. 추론 수준은 고른 모델을 따른다.
+  // Model and effort choices. The first option is always the default (nothing is sent),
+  // and a value not in the list is treated as not chosen. Effort levels follow the chosen model.
   function choices(catalog, engine, model, effort) {
     const list = catalog && Array.isArray(catalog[engine]) ? catalog[engine] : [];
     const picked = list.find((m) => m.id === model);
@@ -124,7 +124,7 @@
     };
   }
 
-  // API 계약 버전이 맞지 않을 때 보일 말. info는 서버가 보낸 값이다(server는 없으면 null).
+  // Message to show when the API contract version does not match. info is the value the server sent (server is null if absent).
   function apiBlockText(info) {
     const server = info.server || "알 수 없음";
     const hint = {
@@ -141,7 +141,7 @@
     ].join("\n").trimEnd();
   }
 
-  // 컨텍스트 사용률: 70% 이상은 주의, 90% 이상은 위험. 창 크기를 모르면 없음(null).
+  // Context usage: 70% and above is caution, 90% and above is danger. Without a window size, none (null).
   function contextPercent(context) {
     if (!context || !context.window || context.window <= 0) return null;
     return Math.min(100, Math.max(0, (context.used / context.window) * 100));
@@ -154,7 +154,7 @@
     return "normal";
   }
 
-  // 컨텍스트 상세에 보일 줄. 서버가 준 값만 넣는다. 없는 값은 줄을 만들지 않는다.
+  // Lines shown in the context details. Only values the server gave are added; a missing value makes no line.
   function contextRows(info, meta) {
     const c = info && info.context;
     if (!c) return [];
@@ -187,7 +187,7 @@
     return `${d.getFullYear()}년 ${d.getMonth() + 1}월 ${d.getDate()}일 ${ampm} ${h12}:${p(d.getMinutes())}`;
   }
 
-  // 하위 에이전트 시간: "4분 48초", 1시간 이상이면 "1시간 2분".
+  // Sub-agent time: "4m 48s"; one hour or more: "1h 2m".
   function agentElapsed(agent, now) {
     const end = agent.ended == null ? now : agent.ended;
     const total = Math.max(Math.floor((end - agent.started) / 1000), 0);
@@ -205,12 +205,12 @@
     return AGENT_LABEL[state] || "완료";
   }
 
-  // 목록의 하위 에이전트 줄: 작업 중인 수.
+  // Sub-agent line in the list: the number working.
   function runningAgentCount(info) {
     return ((info && info.agents) || []).filter((a) => a.state === "running").length;
   }
 
-  // 첨부 규칙 (서버와 같은 값): 한 메시지 10개, 파일 하나 20MB.
+  // Attachment rules (same values as the server): 10 per message, 20MB per file.
   const MAX_ATTACHMENTS = 10;
   const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 
@@ -233,7 +233,7 @@
     return i > 0 && i < base.length - 1 ? base.slice(i + 1).toLowerCase() : "";
   }
 
-  // 카드에 찍는 확장자 글자. 없으면 "파일".
+  // Extension letters shown on the card. "file" if there is none.
   function attachmentExtension(name) {
     const ext = extOf(name);
     return ext ? ext.toUpperCase() : "파일";
@@ -245,17 +245,17 @@
     return `${(n / 1024 / 1024).toFixed(1)}MB`;
   }
 
-  // 입력창의 "/" 명령. 목록에 있는 이름만 명령이고, 나머지 "/..."는 그냥 글이다.
+  // "/" commands in the input box. Only names in the list are commands; any other "/..." is plain text.
   const COMMANDS = ["btw", "fork"];
 
-  // 글이 "/이름" 또는 "/이름 내용"이면 { name, arg }, 아니면 null.
+  // If the text is "/name" or "/name content", returns { name, arg }; otherwise null.
   function parseSlash(text) {
     const m = /^\/([a-z]+)(?:\s([\s\S]*))?$/.exec(text);
     if (!m || !COMMANDS.includes(m[1])) return null;
     return { name: m[1], arg: (m[2] || "").trim() };
   }
 
-  // 곁대화 칸 (메모리만). 원본 대화 id마다 탭 목록과 고른 탭을 둔다.
+  // Side conversation panel (memory only). Keeps a tab list and the selected tab for each original conversation id.
   function createSide() {
     const byConv = new Map();
     let seq = 0;
@@ -280,7 +280,7 @@
     function select(convId, tabId) {
       of(convId).active = tabId;
     }
-    // 닫은 탭 다음(없으면 앞) 탭을 고른다.
+    // After a tab is closed, selects the next tab (or the previous one if there is none).
     function closeTab(convId, tabId) {
       const s = of(convId);
       const i = s.tabs.findIndex((t) => t.id === tabId);
@@ -291,7 +291,7 @@
         s.active = next ? next.id : null;
       }
     }
-    // 이어 묻기에 보낼 앞선 문답 (답이 끝난 것만).
+    // Earlier Q&A to send with a follow-up question (only the finished answers).
     function history(tab) {
       return tab.turns.filter((t) => !t.pending && !t.error).map((t) => ({ question: t.question, answer: t.answer }));
     }
@@ -314,9 +314,9 @@
     return { tabsFor, activeTab, newTab, select, closeTab, history, ask, settle, title };
   }
 
-  // 곁대화 칸의 너비. 본 대화 칸(사이드바 250px)과 본 대화의 최소 너비(360px)를 뺀 만큼까지.
+  // Width of the side panel: up to the main conversation column (sidebar 250px) minus the main conversation's minimum width (360px).
   const SIDE_MIN = 320;
-  const SIDE_NARROW = 900; // 이보다 좁은 창에서는 칸이 본 대화 위에 덮인다
+  const SIDE_NARROW = 900; // in a window narrower than this, the panel overlays the main conversation
   function clampSideWidth(px, windowWidth) {
     const max = Math.max(SIDE_MIN, windowWidth - 250 - 360);
     return Math.round(Math.max(SIDE_MIN, Math.min(px, max)));

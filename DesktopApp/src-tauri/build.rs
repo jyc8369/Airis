@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-/// 저장소 안의 브라우저 도구 산출물(호스트 exe). 앱 exe 안에 넣는다. 확장은 넣지 않는다.
+/// Browser tool build output in the repository (host exe). Put inside the app exe. The extension is not included.
 const HOST_EXE_REL: &str = "../../Browser/target/release/airis-browser-host.exe";
 
 fn main() {
@@ -14,7 +14,7 @@ fn main() {
 
     let host = manifest_dir.join(HOST_EXE_REL);
 
-    // 호스트 exe가 바뀌면 앱을 다시 묶는다.
+    // Rebundles the app when the host exe changes.
     println!("cargo:rerun-if-changed={}", host.display());
     println!("cargo:rerun-if-changed=build.rs");
 

@@ -1,5 +1,5 @@
-//! 고를 수 있는 모델과 강도의 목록. 각 CLI에 물어 잠시 기억한다. 대화 관리자를 거치지 않는다.
-//! 알아내지 못한 엔진은 빈 목록이다.
+//! List of selectable models and effort levels. Asks each CLI and remembers the answer briefly. Does not go through the conversation manager.
+//! An engine whose list cannot be determined gets an empty list.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -16,13 +16,13 @@ use tokio::time::{Instant, timeout};
 use crate::proc;
 
 const KEEP: Duration = Duration::from_secs(10 * 60);
-/// 빠진 엔진이 있으면 곧 다시 묻는다.
+/// If an engine is missing, it is asked again soon.
 const KEEP_PARTIAL: Duration = Duration::from_secs(30);
-/// 파일과 CLI 출력에서 읽는 바이트 한도.
+/// Byte limit for reading files and CLI output.
 const MAX_OUTPUT: u64 = 8 * 1024 * 1024;
 const MAX_MODELS: usize = 200;
 
-/// 순서는 엔진이 앞세우는 차례다.
+/// Order is the order the engine lists them first.
 const CLAUDE: [(&str, &str); 4] = [("fable", "Fable"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")];
 
 #[derive(Debug, Clone, Serialize)]
@@ -43,15 +43,15 @@ pub struct Catalog {
 pub struct Sources {
     pub claude_bin: PathBuf,
     pub grok_bin: PathBuf,
-    /// 사용량 조회가 쓰는 Codex 실행 파일. 모델 목록은 `codex_cache`를 읽으므로 CLI를 켜지 않는다.
+    /// The Codex executable used for usage lookup. The model list reads `codex_cache`, so it does not start the CLI.
     pub codex_bin: PathBuf,
-    /// Codex가 받아 둔 모델 목록.
+    /// The model list Codex has cached.
     pub codex_cache: PathBuf,
-    /// CLI를 돌리는 폴더.
+    /// The folder the CLI runs in.
     pub cwd: PathBuf,
-    /// CLI 하나를 기다리는 시간.
+    /// Time to wait for one CLI.
     pub timeout: Duration,
-    /// 사용량 조회(`/v1/usage`)에서 CLI 하나를 기다리는 시간.
+    /// Time to wait for one CLI in usage lookup (`/v1/usage`).
     pub usage_timeout: Duration,
 }
 
@@ -79,7 +79,7 @@ impl Models {
         Models { sources, cache: Mutex::default() }
     }
 
-    /// 동시에 불러도 CLI는 한 번만 돌린다.
+    /// Even when called at the same time, the CLI runs only once.
     pub async fn get(&self) -> Arc<Catalog> {
         let mut cache = self.cache.lock().await;
         if let Some((until, catalog)) = cache.as_ref()
@@ -105,7 +105,7 @@ impl Models {
     }
 }
 
-/// 프로세스를 켠다. 돌려준 `Reaper`를 버리면 딸린 것까지 죽는다(시간 초과 포함).
+/// Starts the process. If the returned `Reaper` is dropped, its children are killed too (including on timeout).
 fn spawn(bin: &Path, args: &[&str], cwd: &Path) -> Option<(proc::Reaper, Child)> {
     let marker = proc::new_marker();
     let mut command = Command::new(bin);
@@ -117,7 +117,7 @@ fn spawn(bin: &Path, args: &[&str], cwd: &Path) -> Option<(proc::Reaper, Child)>
     Some((reaper, child))
 }
 
-/// `--effort <level> ... (low, medium, high)`의 괄호 안.
+/// The part inside the parentheses of `--effort <level> ... (low, medium, high)`.
 fn help_efforts(help: &str) -> Vec<String> {
     let inside = || {
         let rest = &help[help.find("--effort <")?..];
@@ -129,7 +129,7 @@ fn help_efforts(help: &str) -> Vec<String> {
     if words.iter().all(plain) { words } else { Vec::new() }
 }
 
-/// 별칭은 정해져 있고, CLI가 도는지와 강도는 `--help`로 본다.
+/// Aliases are fixed; whether the CLI runs and its effort levels are checked with `--help`.
 async fn claude(s: &Sources) -> Option<Vec<Model>> {
     let (_reaper, mut child) = spawn(&s.claude_bin, &["--help"], &s.cwd)?;
     drop(child.stdin.take());
@@ -143,7 +143,7 @@ async fn claude(s: &Sources) -> Option<Vec<Model>> {
     Some(CLAUDE.into_iter().map(model).collect())
 }
 
-/// 적은 필드만 읽고 나머지는 버린다.
+/// Reads only the fields it needs and discards the rest.
 #[derive(Deserialize)]
 struct CodexCache {
     models: Vec<CodexModel>,
@@ -165,7 +165,7 @@ struct CodexLevel {
 }
 
 async fn codex(path: &Path) -> Option<Vec<Model>> {
-    // 일반 파일이 아니면 여는 것부터 멈출 수 있다.
+    // If it is not a regular file, even opening it can block, so it is checked first.
     if !tokio::fs::metadata(path).await.ok()?.is_file() {
         return None;
     }
@@ -182,7 +182,7 @@ async fn codex(path: &Path) -> Option<Vec<Model>> {
     Some(cache.models.into_iter().map(model).collect())
 }
 
-/// ACP `initialize`의 답에 모델과 모델마다의 강도가 있다. 대화는 만들지 않는다.
+/// The ACP `initialize` reply includes the models and each model's effort levels. No conversation is created.
 async fn grok(s: &Sources) -> Option<Vec<Model>> {
     let (_reaper, mut child) = spawn(&s.grok_bin, &["agent", "--no-leader", "stdio"], &s.cwd)?;
     let request = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",

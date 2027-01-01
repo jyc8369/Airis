@@ -1,6 +1,6 @@
 import Foundation
 
-/// 머리말(frontmatter)을 떼고 `key: value` 줄만 읽는다.
+/// Strips the frontmatter and reads only \`key: value\` lines.
 public struct DocFrontmatter: Equatable, Sendable {
     public var fields: [String: String]
     public var body: String
@@ -27,13 +27,13 @@ public struct DocFrontmatter: Equatable, Sendable {
     }
 }
 
-/// 노트 크기: 머리말 node_size (1~100, 없거나 틀리면 15).
+/// Note size: frontmatter node_size (1–100; 15 if missing or invalid).
 public func nodeSize(fromFields fields: [String: String]) -> Int {
     guard let raw = fields["node_size"], let n = Int(raw.trimmingCharacters(in: .whitespaces)) else { return 15 }
     return min(max(n, 1), 100)
 }
 
-/// [[대상]], [[대상|표시]], [[대상#제목]] 에서 노트 이름을 꺼낸다.
+/// Extracts the note name from [[target]], [[target|label]], or [[target#heading]].
 public func wikiTargetName(_ inner: String) -> String {
     var target = inner
     if let bar = target.firstIndex(of: "|") { target = String(target[..<bar]) }
@@ -46,7 +46,7 @@ public func wikiTargetName(_ inner: String) -> String {
 
 private let wikiRegex = try! NSRegularExpression(pattern: #"(!?)\[\[([^\[\]\n]+)\]\]"#)
 
-/// 본문 안의 [[위키링크]]를 일반 링크 `[표시](airis-wiki:대상)`로 바꾼다. 그림 삽입(![[..]])은 그대로 둔다.
+/// Converts [[wikilinks]] in the body to plain links \`[label](airis-wiki:target)\`. Image embeds (![[..]]) are left as they are.
 func rewriteWikiLinks(_ text: String) -> String {
     let ns = text as NSString
     var out = ""
@@ -74,7 +74,7 @@ func rewriteWikiLinks(_ text: String) -> String {
     return out
 }
 
-/// 그림 삽입 ![[이름|너비]] 한 줄.
+/// One image embed line: ![[name|width]].
 public struct DocImageRef: Equatable, Sendable {
     public var name: String
     public var width: Int?
@@ -94,7 +94,7 @@ func parseImageEmbed(_ line: String) -> DocImageRef? {
     return name.isEmpty ? nil : DocImageRef(name: name, width: width)
 }
 
-/// 문서 화면이 보여 줄 블록. 체크 항목은 marker가 ☐/☑ 이다.
+/// Blocks shown by the docs screen. Checkbox items use ☐/☑ as their marker.
 public enum DocBlock: Equatable, Sendable {
     case heading(level: Int, text: String)
     case paragraph(String)
@@ -106,7 +106,7 @@ public enum DocBlock: Equatable, Sendable {
     case image(DocImageRef)
 }
 
-/// 문서용 Markdown 해석. 인라인 서식은 `parseInline`에 맡긴다.
+/// Markdown parsing for documents. Inline formatting is left to \`parseInline\`.
 public func parseDocMarkdown(_ source: String) -> [DocBlock] {
     let lines = source.components(separatedBy: "\n")
     var blocks: [DocBlock] = []

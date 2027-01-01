@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""리눅스에서 실제 앱 창을 띄워 가짜 릴레이로 끝까지 확인한다 (WebKitWebDriver 사용).
+"""Runs the real app window on Linux and checks the whole flow against a fake relay (uses WebKitWebDriver).
 
-    cargo build -p airis && xvfb-run -a python3 tools/e2e.py [스크린샷 폴더]
+    cargo build -p airis && xvfb-run -a python3 tools/e2e.py [screenshot folder]
 """
 import base64, json, os, pathlib, subprocess, sys, tempfile, time, urllib.request
 
@@ -10,7 +10,7 @@ APP = ROOT / "target" / "debug" / "Airis"
 SHOTS = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp())
 DRIVER = "http://127.0.0.1:4555"
 home = tempfile.mkdtemp()
-# AIRIS_UPDATE_PLATFORM: 리눅스 시험에서 데스크톱 업데이트 경로(받기, 띠)를 windows 로 흉내 낸다.
+# AIRIS_UPDATE_PLATFORM: on the Linux test, imitates the desktop update path (download, banner) as windows.
 env = {**os.environ, "HOME": home, "XDG_CONFIG_HOME": home + "/config", "XDG_DATA_HOME": home + "/data",
        "TAURI_WEBVIEW_AUTOMATION": "true", "TAURI_AUTOMATION": "true", "AIRIS_UPDATE_PLATFORM": "windows"}
 
@@ -39,7 +39,7 @@ def wait(script, what, seconds=20):
 
 
 def shot(name):
-    time.sleep(.6)  # 화면이 다 그려진 뒤에 찍는다 (직전 화면이 남는 일을 막는다)
+    time.sleep(.6)  # Shoots only after the whole screen is drawn (prevents the previous screen from remaining)
     (SHOTS / f"{name}.png").write_bytes(base64.b64decode(wd("GET", f"/session/{sid}/screenshot")))
 
 
@@ -90,7 +90,7 @@ try:
     js("document.getElementById('server').value=arguments[0];"
        "document.getElementById('settings-form').requestSubmit()", server)
     wait("document.getElementById('conn').textContent.includes('연결됨')", "저장 후 연결")
-    # 업데이트 띠: 새 버전 9.9.9을 받아 검증해 두고 "다시 시작" 단추를 보인다. 리눅스에서는 실제로 바꾸지 않아 안내가 뜬다.
+    # Update banner: downloads and verifies the new version 9.9.9 and shows the "restart" button. On Linux the files are not actually replaced, so a notice appears.
     wait("document.getElementById('update-current').textContent === '0.1.10'", "설정용 현재 버전 0.1.10")
     wait("!document.getElementById('update-band').hidden && document.getElementById('update-apply').textContent === '새 버전 9.9.9로 다시 시작'", "업데이트 띠: 새 버전 다시 시작 단추")
     js("document.getElementById('update-apply').click()")
@@ -117,13 +117,13 @@ try:
 
     key("KeyN", key="ㅜ", ctrlKey=True)
     wait("document.getElementById('title').textContent === '새 대화' && !document.querySelector('.user')", "Ctrl+N (한글 자판)")
-    # 정보가 없는 새 대화: 빈 막대, 누르면 안내
+    # New conversation with no info: empty bar; pressing it shows a notice
     wait("document.getElementById('ctx-meter').dataset.tip === '아직 정보가 없습니다' && document.querySelector('#ctx-meter .fill').getBoundingClientRect().width < 1", "새 대화: 빈 표시기")
     js("document.getElementById('ctx-meter').click()")
     wait("!document.getElementById('context-pop').hidden && document.getElementById('context-body').textContent.includes('아직 정보가 없습니다')", "새 대화: 누르면 정보 없음 안내")
     key("Escape", key="Escape")
     wait("document.getElementById('context-pop').hidden && document.activeElement.id === 'ctx-meter'", "Esc로 닫고 표시기로 돌아감")
-    # 모델 선택 창: 칩 → 목록. 모델과 추론은 누르면 바로 적용, 엔진 칸은 목록만 바꾼다
+    # Model picker: chip → list. Model and effort apply as soon as they are pressed; the engine column only changes the list
     pick = "[...document.querySelectorAll('#engine-menu {} button')].find(b => b.textContent.includes(arguments[0])).click()"
     names = "[...document.querySelectorAll('#model-list .mname')].map(x=>x.textContent).join()"
     efforts = "[...document.querySelectorAll('#effort-list button')].map(b=>b.textContent).join()"
@@ -136,7 +136,7 @@ try:
     wait(efforts + " === '기본값,low,high,max' && document.querySelector('#model-list .on .mname').textContent === 'Opus'",
          "추론 목록은 모델을 따름, 현재 모델 표시")
     shot("picker-dark")
-    # 밝은 테마: 운영체제 설정 대신 style.css 의 밝은 변수를 루트에 그대로 옮겨 찍는다
+    # Light theme: instead of the OS setting, copies the light variables from style.css onto the root as they are
     js("""for (const sh of document.styleSheets) for (const r of sh.cssRules)
             if (r.media && r.media.mediaText.includes('light')) for (const rule of r.cssRules)
               if (rule.selectorText === ':root') for (const p of rule.style)
@@ -151,7 +151,7 @@ try:
     wait("!document.getElementById('engine-menu').hidden && document.activeElement.closest('#engine-menu')", "칩을 누르면 창이 열리고 포커스가 안으로")
     key("Escape", key="Escape")
     wait("document.getElementById('engine-menu').hidden && document.activeElement.id === 'engine-chip'", "Esc로 닫고 칩으로 돌아감")
-    # 가장 작은 창(640x440, src-tauri의 min_inner_size): 모델 창과 상세 창이 창 밖으로 잘리지 않는다
+    # Smallest window (640x440, min_inner_size in src-tauri): the model and detail windows are not cut off outside the window
     win = wd("GET", f"/session/{sid}/window/rect")
     wd("POST", f"/session/{sid}/window/rect", {"width": 640, "height": 440})
     inside = "(r => r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && r.width > 0 && r.height > 0)"
@@ -182,11 +182,11 @@ try:
     wait("document.querySelector('#entries .md h2')", "Grok 답")
     js("[...document.querySelectorAll('#sessions .open')].find(b=>b.textContent.includes('첫 질문')).click()")
     wait("document.querySelectorAll('.user').length === 3", "이전 대화 다시 열기")
-    # 0.2: 대화 화면 위 사용량 줄, 컨텍스트 링과 상세, 하위 에이전트
+    # 0.2: usage line above the conversation, context ring and details, sub-agents
     wait("document.querySelectorAll('#usage-line .ul-item').length === 3", "대화 화면 위 사용량 줄")
     wait("[...document.querySelectorAll('#usage-line .ul-fill')].every(f => f.getBoundingClientRect().width > 1 && f.getBoundingClientRect().height > 1)", "사용량 줄의 막대가 채워짐")
     wait("document.getElementById('ctx-meter').dataset.tip === '컨텍스트 42% 사용'", "컨텍스트 표시기 42%")
-    # 모델 창이 열려 있으면 표시기를 누를 때 모델 창이 닫히고 상세 창이 하나만 열린다
+    # When the model window is open, pressing the indicator closes the model window, and only one detail window opens
     js("document.getElementById('engine-chip').click()")
     wait("!document.getElementById('engine-menu').hidden", "모델 창 열기")
     js("document.getElementById('ctx-meter').click()")
@@ -194,7 +194,7 @@ try:
     wait("document.getElementById('context-body').textContent.includes('남은 토큰 116,000')"
          " && document.getElementById('context-body').textContent.includes('압축 횟수')", "컨텍스트 상세")
     shot("context")
-    # 바깥을 누르면 닫힌다
+    # Clicking outside closes it
     js("document.body.dispatchEvent(new MouseEvent('mousedown', {bubbles: true}))")
     wait("document.getElementById('context-pop').hidden && document.getElementById('ctx-meter').getAttribute('aria-expanded') === 'false'", "바깥 클릭으로 닫힘")
     js("document.getElementById('ctx-meter').click()")
@@ -210,7 +210,7 @@ try:
     js("document.getElementById('agents-close').click()")
     wait("document.getElementById('agents-line').textContent.includes('하위 에이전트 2개') && !document.getElementById('agents-line').textContent.includes('작업 중')", "에이전트 끝남")
 
-    # 첨부: 올리기, 한도, 보내기, 큰 보기, 받기
+    # Attachments: upload, limit, send, large view, download
     js(UPLOAD, [["사진.png", list(png_bytes())], ["보고서.txt", list(b"hello")]])
     wait("document.querySelectorAll('.file-chip .fsize').length === 2 && document.querySelector('.file-chip img')", "첨부 두 개가 올라감", 30)
     js(UPLOAD, [[f"f{i}.txt", [65]] for i in range(9)])
@@ -236,7 +236,7 @@ try:
         raise SystemExit("FAIL 받은 파일이 저장 폴더에 없음: " + target)
     print("ok   받은 파일이 다운로드 폴더 Airis에 저장됨")
 
-    # 보관, 이름 바꾸기, 압축
+    # Archive, rename, compact
     js("document.getElementById('chat-more').click()")
     menu_click("아카이브")
     wait("document.querySelector('#sessions .fold') && document.querySelector('#sessions .fold').textContent.includes('아카이브 · 1')", "아카이브 구역")
@@ -250,14 +250,14 @@ try:
          " && document.getElementById('entries').textContent.includes('대화를 압축했습니다')", "컨텍스트 압축")
     shot("chat-menu-after")
 
-    # 삭제 (확인 창)
+    # Delete (confirmation dialog)
     js("document.getElementById('chat-more').click()")
     menu_click("삭제")
     wait("document.getElementById('confirm-dialog').open", "삭제 확인 창")
     js("document.getElementById('confirm-ok').click()")
     wait("document.querySelectorAll('#sessions .session').length === 1", "삭제")
 
-    # "/" 명령: 목록, /btw 곁질문 카드, /fork 분기 (기록과 원본은 그대로)
+    # "/" commands: list, /btw side-question card, /fork (history and the original stay as they are)
     def type_text(t):
         js("const i=document.getElementById('input'); i.value=arguments[0];"
            "i.dispatchEvent(new Event('input',{bubbles:true}))", t)
@@ -284,22 +284,22 @@ try:
     wait("getComputedStyle(document.getElementById('side')).position === 'relative' && document.getElementById('side').getBoundingClientRect().width > 300"
          " && document.getElementById('side').getBoundingClientRect().left > document.getElementById('main').getBoundingClientRect().left", "넓은 창: 칸이 본 대화 오른쪽에 나란히")
     shot("btw")
-    # 이어 묻기: 같은 탭의 앞선 문답을 함께 보낸다 (fake_relay는 앞선 개수를 답에 쓴다)
+    # Follow-up question: sends the earlier Q&A of the same tab along (fake_relay writes the number of earlier items into the answer)
     js("const i=document.getElementById('side-input'); i.value='이어서 물어요'; i.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',keyCode:13,bubbles:true,cancelable:true}))")
     wait("document.getElementById('side-list').textContent.includes('앞선 1개 문답을 이어 답했습니다')", "이어 묻기: 앞선 문답 1개를 보냄")
     shot("btw-followup")
-    # 탭: + 로 새 곁대화, 탭 닫기 (다음 탭이 고른 탭)
+    # Tabs: + opens a new side conversation, closing a tab (the next tab becomes the selected one)
     js("document.getElementById('side-new').click()")
     wait("[...document.querySelectorAll('#side-tabs .side-tab-name')].map(x=>x.textContent).join() === '이건 무슨 뜻?,새 곁대화'", "+ 로 새 곁대화 탭")
     js("[...document.querySelectorAll('#side-tabs .side-tab')].find(t => t.classList.contains('on')).querySelector('.side-tab-x').click()")
     wait("document.querySelectorAll('#side-tabs .side-tab').length === 1 && document.getElementById('side-list').textContent.includes('이어서 물어요')", "탭을 닫으면 남은 탭을 고름")
-    # 좁은 창: 칸이 본 대화 위에 덮이고 창 안에 들어온다
+    # Narrow window: the panel overlays the main conversation and fits inside the window
     wd("POST", f"/session/{sid}/window/rect", {"width": 700, "height": 760})
     wait("getComputedStyle(document.getElementById('side')).position === 'fixed' && document.getElementById('side').getBoundingClientRect().right <= innerWidth", "좁은 창: 칸이 위에 덮임")
     shot("btw-narrow")
     wd("POST", f"/session/{sid}/window/rect", {"width": win["width"], "height": win["height"]})
     wait("getComputedStyle(document.getElementById('side')).position === 'relative'", "넓은 창으로 돌아오면 나란히")
-    # "/btw" 만 치면 빈 곁대화, 새 대화에서는 칸이 안내만 한다
+    # Typing only "/btw" opens an empty side conversation; in a new conversation the panel only shows guidance
     type_text("/btw ")
     press("Enter", 13)
     wait("[...document.querySelectorAll('#side-tabs .side-tab-name')].map(x=>x.textContent).includes('새 곁대화')", "/btw 만 치면 빈 곁대화")
@@ -319,20 +319,20 @@ try:
          " && document.querySelectorAll('.user').length === 2", "분기: 새 대화로 옮겨 가고 첫 메시지를 보냄")
     wait("!document.getElementById('send').classList.contains('stop') && document.querySelectorAll('#entries .md').length >= 2", "분기한 대화의 답")
     shot("forked")
-    # 원본에 글을 더해도 분기본에는 들어가지 않는다
+    # Adding a message to the original does not carry over into the fork
     js("[...document.querySelectorAll('#sessions .open')].find(b => b.textContent.includes('분기 원본') && !b.textContent.includes('(분기)')).click()")
     wait("document.getElementById('title').textContent === '분기 원본' && document.querySelectorAll('.user').length === 1", "원본 대화 열기")
     say("원본만")
     wait("!document.getElementById('send').classList.contains('stop') && document.getElementById('entries').textContent.includes('원본만')", "원본에 글 추가")
     js("[...document.querySelectorAll('#sessions .open')].find(b => b.textContent.includes('(분기)')).click()")
     wait("document.getElementById('title').textContent === '분기 원본 (분기)' && !document.getElementById('entries').textContent.includes('원본만')", "분기본에는 원본 이후 글이 없음")
-    # 대화 메뉴의 분기
+    # Fork from the conversation menu
     js("document.getElementById('chat-more').click()")
     menu_click("분기")
     wait("document.getElementById('title').textContent === '분기 원본 (분기) (분기)' && document.querySelectorAll('.user').length === 2", "대화 메뉴의 분기")
     print("ok   곁질문과 분기 확인 끝")
 
-    # 문서: 받기, 폴더, 읽기, 위키링크, 그림, 그래프 (fake_relay의 볼트 복사본)
+    # Docs: download, folders, reading, wikilinks, images, graph (fake_relay's vault copy)
     def click_row(text):
         js(f"[...document.querySelectorAll('#docs-list .docs-row')].find(b=>b.textContent.includes({json.dumps(text)})).click()")
     js("document.getElementById('docs-open').click()")
@@ -356,7 +356,7 @@ try:
     js("document.getElementById('docs-graph-btn').click()")
     wait("!document.getElementById('docs-graph-wrap').hidden && document.getElementById('docs-canvas').width > 0", "문서: 그래프 그리기")
     shot("docs-graph")
-    # 그래프를 연 뒤 창 크기를 바꾸면 캔버스가 새 크기를 따라가야 한다.
+    # After opening the graph, resizing the window must make the canvas follow the new size.
     fits = ("Math.abs(document.getElementById('docs-canvas').getBoundingClientRect().width"
             " - document.getElementById('docs-graph-wrap').getBoundingClientRect().width) < 2"
             " && Math.abs(document.getElementById('docs-canvas').getBoundingClientRect().height"

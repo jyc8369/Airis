@@ -1,5 +1,5 @@
-//! 데스크톱 자동 업데이트 (Windows, macOS). 판단·검증·교체 순서는 airis_core::update 에 있고,
-//! 여기서는 받기와 운영체제 호출만 한다. 실패해도 앱은 계속 쓸 수 있어야 하므로 오류는 띠와 설정 화면에만 보인다.
+//! Desktop auto-update (Windows, macOS). The order of decision, verification and replacement is in airis_core::update,
+//! and this file only does the downloading and OS calls. The app must keep working even if this fails, so errors show only in the banner and the settings screen.
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -13,7 +13,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
-/// 앞으로 돌아올 때의 확인 간격. 이보다 자주 묻지 않는다.
+/// Interval for rechecking when coming back to the front. Does not ask more often than this.
 const RECHECK: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Default)]
@@ -23,17 +23,17 @@ pub struct Updates(Mutex<Inner>);
 struct Inner {
     busy: bool,
     last_check: Option<Instant>,
-    /// 서버가 알린 새 버전.
+    /// New version announced by the server.
     version: Option<String>,
-    /// 받아 검증해 둔 새 파일(Windows exe, macOS app).
+    /// New file downloaded and verified in advance (Windows exe, macOS app).
     staged: Option<PathBuf>,
     /// none · downloading · ready · manual · failed
     phase: &'static str,
-    /// 사람에게 보일 말 (수동 설치 안내, 받기 실패, 교체 오류).
+    /// Message to show the user (manual install guidance, download failure, replacement error).
     message: Option<String>,
 }
 
-/// 화면에 보이는 상태. `state` 값은 ui/app.js 가 읽는다.
+/// State shown on screen. The `state` value is read by ui/app.js.
 #[derive(Serialize, Clone, Debug)]
 pub struct Status {
     current: &'static str,
@@ -67,7 +67,7 @@ fn set_phase(app: &AppHandle, phase: &'static str, message: Option<String>) -> S
     s
 }
 
-/// 받기 실패의 두 갈래: 자동으로 바꿀 수 없음(안내만) / 실패.
+/// The two kinds of download failure: cannot be replaced automatically (guidance only) / failure.
 #[derive(Debug)]
 pub enum Failure {
     Manual(String),
@@ -86,7 +86,7 @@ fn io_failure(e: io::Error, what: &str) -> Failure {
     }
 }
 
-/// 이 실행 파일이 받을 플랫폼 키. 개발 빌드(리눅스 시험)는 AIRIS_UPDATE_PLATFORM=windows 로 흉내 낸다.
+/// The platform key this executable downloads. Development builds (the Linux test) imitate it with AIRIS_UPDATE_PLATFORM=windows.
 fn platform_key() -> Option<&'static str> {
     if cfg!(windows) {
         return Some("windows");
@@ -139,7 +139,7 @@ fn install_dir() -> Result<PathBuf, String> {
         .ok_or_else(|| "실행 파일 폴더를 찾을 수 없습니다.".to_string())
 }
 
-/// 교체할 exe와 같은 폴더에 새 파일을 둔다(이름 바꾸기는 같은 폴더 안에서만 된다).
+/// Puts the new file in the same folder as the exe being replaced (renaming only works within one folder).
 #[cfg(windows)]
 fn stage(_app: &AppHandle, bytes: &[u8]) -> Result<PathBuf, Failure> {
     let path = install_dir().map_err(Failure::Failed)?.join("Airis.new.exe");
@@ -147,7 +147,7 @@ fn stage(_app: &AppHandle, bytes: &[u8]) -> Result<PathBuf, Failure> {
     Ok(path)
 }
 
-/// 네트워크 드라이브에서 실행 중이면 바꾸지 않는다(이름 바꾸기가 실패할 수 있고, 바뀌는 것은 서버의 파일이다).
+/// Does not replace while running from a network drive (the rename can fail, and what changes is the server's file).
 #[cfg(windows)]
 fn manual_reason() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
@@ -173,7 +173,7 @@ fn on_network(path: &Path) -> bool {
         return false;
     };
     let root: Vec<u16> = format!("{letter}:\\").encode_utf16().chain([0]).collect();
-    // SAFETY: NUL로 끝나는 UTF-16 문자열을 넘긴다.
+    // SAFETY: passes a NUL-terminated UTF-16 string.
     unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
 }
 
@@ -184,7 +184,7 @@ fn leftovers() {
     }
 }
 
-/// 실행 파일을 바꾸고 새 것을 띄운다. 띄우지 못하면 되돌린다.
+/// Replaces the executable and starts the new one. If it cannot start, it rolls back.
 #[cfg(windows)]
 fn apply(staged: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
@@ -194,7 +194,7 @@ fn apply(staged: &Path) -> Result<(), String> {
     let backup = install_dir()?.join("Airis.old.exe");
     let _ = fs::remove_file(&backup);
     update::swap(&exe, staged, &backup).map_err(|e| format!("실행 파일을 바꾸지 못했습니다: {e}"))?;
-    // 지금 프로세스가 끝난 뒤에 새 것을 띄운다(단일 실행 창이 옛 프로세스를 보지 않도록 잠깐 기다린다).
+    // Starts the new one after the current process ends (waits a moment so the single-instance window does not see the old process).
     let line = format!("/C ping -n 3 127.0.0.1 >nul & start \"\" \"{}\"", exe.display());
     let launched = Command::new("cmd").raw_arg(line).creation_flags(NO_WINDOW).spawn();
     if launched.is_err() {
@@ -215,7 +215,7 @@ fn bundle_path() -> Result<PathBuf, String> {
         .ok_or_else(|| "앱 묶음 위치를 찾을 수 없습니다.".to_string())
 }
 
-/// /Applications 밖(읽기 전용 dmg 등)에서 실행 중이면 바꾸지 않고 알린다.
+/// If running outside /Applications (such as a read-only dmg), does not replace and only notifies.
 #[cfg(target_os = "macos")]
 fn manual_reason() -> Option<String> {
     match bundle_path() {
@@ -231,7 +231,7 @@ fn team_of(path: &Path) -> Result<Option<String>, Failure> {
     Ok(update::team_id(&text))
 }
 
-/// dmg를 붙여 Airis.app을 꺼내고, 서명과 Team ID 를 확인한 뒤 옆에 숨김 이름으로 둔다.
+/// Mounts the dmg, takes out Airis.app, checks the signature and Team ID, and places it next to it under a hidden name.
 #[cfg(target_os = "macos")]
 fn copy_from_dmg(dmg: &Path, mnt: &Path, bundle: &Path, staged: &Path) -> Result<(), Failure> {
     fs::create_dir_all(mnt).map_err(|e| Failure::Failed(e.to_string()))?;
@@ -302,7 +302,7 @@ fn apply(staged: &Path) -> Result<(), String> {
     Ok(())
 }
 
-// ---- 그 밖의 운영체제 (개발 시험용: 실제 교체는 하지 않는다) ----
+// ---- Other OS (development test only: no real replacement) ----
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn stage(app: &AppHandle, bytes: &[u8]) -> Result<PathBuf, Failure> {
@@ -326,28 +326,28 @@ fn apply(_staged: &Path) -> Result<(), String> {
     Err("이 운영체제에서는 자동으로 바꾸지 않습니다.".into())
 }
 
-// ---- 흐름 ----
+// ---- Flow ----
 
-/// 시작할 때 한 번: 옛 파일을 지우고, 같은 버전을 여러 번 시도했는지 정리한다.
+/// Once at startup: deletes old files and cleans up the record of whether the same version was tried many times.
 pub fn startup(app: &AppHandle) {
     leftovers();
     if let Ok(path) = attempts_path(app) {
         if Attempts::parse(&fs::read_to_string(&path).unwrap_or_default()).version == CURRENT {
-            // 이 버전으로 살아났다: 시도 기록을 지운다.
+            // This version came back alive: clears the attempt record.
             let _ = fs::remove_file(&path);
         }
     }
 }
 
-/// 현재 상태만 돌려준다.
+/// Returns only the current state.
 pub fn current(app: &AppHandle) -> Status {
     let state = app.state::<Updates>();
     let inner = state.0.lock().unwrap();
     status(&inner)
 }
 
-/// 서버에 묻고 새 버전이 있으면 받아 검증해 둔다.
-/// `force`가 아니면 마지막 확인 뒤 한 시간이 지나야 묻는다. `startup`이면 받은 뒤 바로 바꾸고 다시 띄운다.
+/// Asks the server and, if there is a new version, downloads it and verifies it.
+/// Unless `force` is set, it asks only after an hour has passed since the last check. With `startup`, it replaces and restarts right after downloading.
 pub async fn check(app: AppHandle, force: bool, startup: bool) -> Status {
     let Some(key) = platform_key() else {
         return current(&app);
@@ -380,7 +380,7 @@ async fn refresh(app: &AppHandle, key: &'static str) {
     let Ok(Some(value)) = api.updates().await else { return };
     let Some(manifest) = Manifest::from_value(&value) else { return };
     let Some(entry) = update::offered(CURRENT, manifest.entry(key)).cloned() else {
-        // 새 버전이 없다: 이전에 알린 것도 내린다.
+        // No new version: also withdraws the one announced earlier.
         let state = app.state::<Updates>();
         let mut inner = state.0.lock().unwrap();
         *inner = Inner { busy: inner.busy, last_check: inner.last_check, ..Inner::default() };
@@ -457,7 +457,7 @@ async fn download(app: &AppHandle, key: &str, entry: &airis_core::update::Entry)
         .map_err(|_| Failure::Failed("업데이트 준비가 중단되었습니다.".into()))?
 }
 
-/// 받아 둔 새 버전으로 바꾸고 다시 띄운다. 성공하면 이 프로세스는 끝난다.
+/// Replaces with the downloaded new version and starts it again. On success this process ends.
 pub async fn apply_now(app: &AppHandle) -> Result<(), String> {
     let (version, staged) = {
         let state = app.state::<Updates>();

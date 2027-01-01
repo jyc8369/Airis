@@ -1,7 +1,7 @@
 import AirisCore
 import SwiftUI
 
-/// 구독 사용량. 열 때, 새로고침을 누를 때, 앱이 앞으로 돌아올 때만 읽는다.
+/// Subscription usage. Read only when opened, when refresh is pressed, and when the app returns to the foreground.
 struct UsageView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var phase

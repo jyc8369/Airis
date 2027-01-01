@@ -1,4 +1,4 @@
-//! 가짜 starter로 대화 관리자를 시험한다. 진짜 CLI는 켜지 않는다.
+//! Tests the conversation manager with a fake starter. Does not start the real CLI.
 use std::collections::VecDeque;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -144,7 +144,7 @@ impl Rig {
         .expect("state not reached");
     }
 
-    /// 새 대화를 만들어 작업을 돌리고 있는 어댑터를 돌려준다.
+    /// Creates a new conversation and returns an adapter that is running its work.
     async fn running(&mut self) -> (Id, Fake) {
         let id = self.new_conversation().await;
         self.manager.send(id, "go").await.unwrap();
@@ -228,7 +228,7 @@ async fn death_before_turn_started_resends_exactly_once() {
     assert_eq!(f.sent().await, "one");
     assert_eq!(f.sent().await, "two");
     f.quiet().await;
-    // 두 번째에도 시작 전에 죽으면 포기한다.
+    // If it dies before starting a second time too, it gives up.
     drop(f);
     assert_eq!(r.done(id).await.error, Some(Failure::Failed));
     r.no_start().await;
@@ -261,7 +261,7 @@ async fn death_during_turn_does_not_resend() {
     let done = r.done(id).await;
     assert_eq!((done.ok, done.text.as_str()), (false, "half"));
     r.no_start().await;
-    // Done 없이 죽어도 끝을 만들어 준다.
+    // Even if it dies without Done, an end is produced for it.
     r.manager.send(id, "again").await.unwrap();
     let mut f = r.fake().await;
     f.sent().await;
@@ -282,7 +282,7 @@ async fn fourth_closes_least_recently_used_idle() {
         all.push((id, f));
         sleep(Duration::from_millis(20)).await;
     }
-    // 첫째를 다시 써서 둘째가 가장 오래된 것이 된다.
+    // Rewriting the first makes the second the oldest.
     r.manager.send(all[0].0, "touch").await.unwrap();
     all[0].1.sent().await;
     all[0].1.turn("ok");
@@ -290,7 +290,7 @@ async fn fourth_closes_least_recently_used_idle() {
     let fourth = r.new_conversation().await;
     r.manager.send(fourth, "new").await.unwrap();
     all[1].1.closed().await;
-    r.no_start().await; // 닫힐 때까지는 자리가 없다.
+    r.no_start().await; // There is no room until it closes.
     assert_eq!(r.state(fourth).await, State::Queued);
     all[0].1.quiet().await;
     all[2].1.quiet().await;
@@ -332,7 +332,7 @@ async fn idle_close_then_resume() {
     f.done("ok");
     r.done(id).await;
     f.closed().await;
-    r.manager.send(id, "back").await.unwrap(); // 닫히는 중에 온 말
+    r.manager.send(id, "back").await.unwrap(); // A message that arrives while it is closing.
     r.no_start().await;
     drop(f);
     let mut f = r.fake().await;
@@ -371,7 +371,7 @@ async fn no_session_clears_saved_id() {
     r.done(id).await;
     drop(f);
     sleep(QUIET).await;
-    // start가 NoSession으로 실패해도 지운다.
+    // Deletes it even if start fails with NoSession.
     r.failures.lock().unwrap().push_back(Failure::NoSession);
     r.manager.send(id, "y").await.unwrap();
     assert_eq!(r.done(id).await.error, Some(Failure::NoSession));
@@ -421,7 +421,7 @@ async fn steered_message_protects_adapter_until_settled() {
     r.manager.send(other, "wait").await.unwrap();
     f.done("first");
     r.done(id).await;
-    f.quiet().await; // 끼워 넣은 말이 다음 작업이 될 수 있다.
+    f.quiet().await; // An inserted message can become the next task.
     f.turn("second");
     r.done(id).await;
     f.closed().await;
@@ -463,7 +463,7 @@ async fn delete_busy_conversation() {
     assert!(r.manager.list().await.unwrap().is_empty());
     assert_eq!(std::fs::read_dir(&r.dir).unwrap().count(), 0);
     assert_eq!(r.manager.delete(id).await, Err(Error::NotFound));
-    // 닫히는 동안의 이벤트는 버린다.
+    // Events during closing are discarded.
     f.done("late");
 }
 
@@ -538,7 +538,7 @@ async fn failed_resave_while_loading_is_not_fatal() {
     let (id, _f) = r.running().await;
     sleep(QUIET).await;
     r.manager.shutdown().await;
-    // 임시 파일 자리에 폴더가 있으면 다시 저장할 수 없다.
+    // If a folder is in the place of the temp file, it cannot be saved again.
     std::fs::create_dir(r.dir.join(format!("{id}.tmp"))).unwrap();
     let again = rig_at(r.dir.clone(), |_| {});
     assert_eq!(again.state(id).await, State::Interrupted);
@@ -562,7 +562,7 @@ async fn turn_right_after_done_is_not_evicted() {
 }
 
 impl Rig {
-    /// 이력의 `info`가 조건을 채울 때까지 기다린다.
+    /// Waits until the history's `info` fills in the condition.
     async fn info_until(&self, id: Id, ok: impl Fn(&Info) -> bool) -> Info {
         timeout(WAIT, async {
             loop {
@@ -632,7 +632,7 @@ async fn subagents_are_kept_after_the_turn_and_reset_by_the_next() {
     assert_eq!((inner.state, inner.parent.as_deref(), inner.status.as_deref()), (AgentState::Running, Some("t1"), Some("읽는 중")));
     f.emit(Event::Agent(AgentUpdate::Ended { id: "t2".into(), ok: false }));
     r.info_until(id, |i| i.agents.get(1).is_some_and(|a| a.state == AgentState::Failed)).await;
-    // 작업이 끝나도 목록은 남고, 남은 에이전트는 모두 끝난다(성공한 작업이면 done).
+    // Even when the work ends, the list remains and all remaining agents end (done if the work succeeded).
     f.done("끝");
     r.done(id).await;
     let info = r.manager.history(id, 0).await.unwrap().info;
@@ -641,7 +641,7 @@ async fn subagents_are_kept_after_the_turn_and_reset_by_the_next() {
     assert!(info.agents.iter().all(|a| a.ended.is_some()), "{info:?}");
     assert_eq!(info.agents[1].parent.as_deref(), Some("t1"));
 
-    // 다음 작업이 시작되면 지난 목록은 비운다.
+    // When the next task starts, the previous list is cleared.
     r.manager.send(id, "다음").await.unwrap();
     assert_eq!(f.sent().await, "다음");
     f.emit(Event::TurnStarted);

@@ -1,17 +1,17 @@
-//! Chrome 연결 설정 중 플랫폼과 무관한 부분: 경로, 설정 JSON, 매니페스트 JSON, 버전 비교.
-//! 파일 복사와 레지스트리 쓰기는 앱 쪽(src-tauri)이 한다.
+//! The platform-independent parts of Chrome connection setup: paths, setup JSON, manifest JSON, version comparison.
+//! File copying and registry writes are done by the app side (src-tauri).
 
 use std::path::{Path, PathBuf};
 
 use reqwest::Url;
 use serde_json::json;
 
-/// 네이티브 메시징 호스트 이름. 확장과 레지스트리 키가 같이 쓴다.
+/// Native messaging host name. The extension and the registry key share it.
 pub const HOST_NAME: &str = "app.airis.browser";
 pub const HOST_EXE: &str = "airis-browser-host.exe";
 pub const HOST_CONFIG: &str = "airis-browser-host.json";
 pub const NATIVE_MANIFEST: &str = "app.airis.browser.json";
-/// 브라우저 도구 서버(airis-browser)의 호스트 연결 포트. 릴레이 서버와 같은 호스트에 있다.
+/// Host connection port of the browser tool server (airis-browser). It is on the same host as the relay server.
 pub const BROWSER_PORT: u16 = 8790;
 
 /// `%LOCALAPPDATA%\Airis\browser`.
@@ -19,26 +19,26 @@ pub fn browser_dir(local_data: &Path) -> PathBuf {
     local_data.join("Airis").join("browser")
 }
 
-/// 확장 ID 파일을 읽는다. 앞뒤 공백을 떼고 Chrome 형식(a~p 32자)인지 확인한다.
+/// Reads the extension ID file. Trims surrounding spaces and checks the Chrome format (32 characters, a to p).
 pub fn extension_id(file: &str) -> Result<String, String> {
     let id = file.trim();
     let valid = id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b));
     if valid { Ok(id.to_string()) } else { Err("확장 ID 형식이 맞지 않습니다.".into()) }
 }
 
-/// 릴레이 서버 주소(`http://100.64.0.1:8788`)에서 브라우저 호스트 주소(`ws://100.64.0.1:8790/host`)를 만든다.
+/// Builds the browser host address (`ws://100.64.0.1:8790/host`) from the relay server address (`http://100.64.0.1:8788`).
 pub fn host_ws_url(server: &str) -> Result<String, String> {
     let url = Url::parse(server.trim()).map_err(|_| "서버 주소를 해석하지 못했습니다.".to_string())?;
     let host = url.host_str().filter(|h| !h.is_empty()).ok_or("서버 주소에 호스트가 없습니다.")?;
     Ok(format!("ws://{host}:{BROWSER_PORT}/host"))
 }
 
-/// 호스트가 읽는 `airis-browser-host.json`. 확장 폴더는 적지 않는다(확장은 공유 폴더에서 직접 읽는다).
+/// `airis-browser-host.json`, which the host reads. It does not list the extension folder (the extension is read directly from the shared folder).
 pub fn host_config_json(ws_url: &str) -> String {
     json!({ "server": ws_url }).to_string()
 }
 
-/// Chrome 네이티브 메시징 매니페스트. 이 확장만 호스트를 부를 수 있다.
+/// Chrome native messaging manifest. Only this extension may call the host.
 pub fn native_manifest_json(host_exe: &Path, extension_id: &str) -> String {
     json!({
         "name": HOST_NAME,
@@ -50,7 +50,7 @@ pub fn native_manifest_json(host_exe: &Path, extension_id: &str) -> String {
     .to_string()
 }
 
-/// 파일 내용이 다를 때만 쓴다. 현재 내용이 없으면 쓴다.
+/// Writes only when the content differs. If there is no current content, it writes.
 pub fn needs_write(wanted: &[u8], current: Option<&[u8]>) -> bool {
     current != Some(wanted)
 }

@@ -1,8 +1,8 @@
 import Foundation
 
-/// 한 메시지에 붙일 수 있는 파일 수.
+/// Maximum number of files per message.
 public let maxAttachments = 10
-/// 파일 하나의 최대 크기(20MB).
+/// Maximum size of one file (20MB).
 public let maxAttachmentBytes = 20 * 1024 * 1024
 
 /// Why these files cannot be attached, in a sentence for the user. Nil when they can.
@@ -52,7 +52,7 @@ public func attachmentKind(_ name: String) -> AttachmentKind {
     }
 }
 
-/// Upper-case extension for the file icon, or "파일" when there is none.
+/// Upper-case extension for the file icon, or the Korean label for "file" when there is none.
 public func attachmentExtension(_ name: String) -> String {
     let ext = (name as NSString).pathExtension
     return ext.isEmpty ? "파일" : ext.uppercased()

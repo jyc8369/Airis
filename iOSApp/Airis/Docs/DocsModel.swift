@@ -2,7 +2,7 @@ import AirisCore
 import Foundation
 import Observation
 
-/// 문서 화면의 상태. 저장본은 항상 먼저 보여 주고, 서버와 맞추는 일은 뒤에서 한다.
+/// State of the docs screen. Always shows the saved copy first; syncing with the server happens afterward.
 @MainActor
 @Observable
 final class DocsModel {
@@ -10,9 +10,9 @@ final class DocsModel {
         case idle
         case syncing
         case synced
-        /// 연결 실패. 저장본을 보여 준다.
+        /// Connection failed. Shows the saved copy.
         case offline(String)
-        /// 서버가 /v1/docs를 모른다(예전 서버).
+        /// The server does not know /v1/docs (old server).
         case unsupported
         case noServer
     }
@@ -21,9 +21,9 @@ final class DocsModel {
     private(set) var entries: [DocEntry] = []
     private(set) var fetchedAt: Date?
     private(set) var graph: DocGraph?
-    /// airis-graph.json. 없거나 깨졌으면 nil.
+    /// airis-graph.json. nil if missing or broken.
     private(set) var graphConfig: GraphConfig?
-    /// 문서를 읽는 동안 앞에 둔 노트 경로 스택은 화면(NavigationStack)이 가진다. 여기는 그래프 다시 만들기 신호만 둔다.
+    /// The stack of note paths opened while reading is kept by the screen (NavigationStack). Here we only hold the signal to rebuild the graph.
     private(set) var graphRevision = 0
 
     let store: DocsStore
@@ -39,7 +39,7 @@ final class DocsModel {
         reloadLocal()
     }
 
-    /// 저장본에서 목록과 시각을 읽는다. 동기화 중에도 읽을 수 있다.
+    /// Reads the list and timestamps from the saved copy. Can be read during sync.
     func reloadLocal() {
         let saved = store.saved()
         entries = (saved?.manifest.files ?? []).filter(DocsModel.wanted)
@@ -48,7 +48,7 @@ final class DocsModel {
         rebuildGraph()
     }
 
-    /// 화면이 쓰는 파일: 노트, 그림, 그래프 설정.
+    /// Files the screen uses: notes, images, graph config.
     static func wanted(_ e: DocEntry) -> Bool {
         if DocPath.isNote(e.path) || e.path == "airis-graph.json" { return true }
         return DocPath.imageExtensions.contains((e.path as NSString).pathExtension.lowercased())
@@ -56,12 +56,12 @@ final class DocsModel {
 
     var notes: [DocEntry] { entries.filter { DocPath.isNote($0.path) } }
 
-    /// 바로가기 점 색. 그래프 설정의 폴더 색을 따르고, 설정이 없으면 `fallback`.
+    /// Shortcut dot color. Follows the folder colors in the graph config; uses \`fallback\` when there is no config.
     func shortcutColor(_ folders: [String], fallback: String) -> String {
         GraphConfig.shortcutColor(graphConfig, folders: folders, fallback: fallback)
     }
 
-    /// 서버와 맞춘다. 같은 시점에 한 번만 돈다.
+    /// Syncs with the server. Only one sync runs at a time.
     func sync() async {
         guard let config, !running else { return }
         running = true
@@ -78,7 +78,7 @@ final class DocsModel {
         reloadLocal()
     }
 
-    /// 노트 이름(파일 이름에서 .md를 뺀 것)으로 찾는다. 같은 이름이면 경로 순서의 첫 노트.
+    /// Finds by note name (file name without .md). On duplicate names, the first note in path order.
     func note(named name: String) -> DocEntry? {
         notes.first { DocPath.noteName($0.path) == name }
     }
@@ -87,12 +87,12 @@ final class DocsModel {
         entries.first { $0.path == path }
     }
 
-    /// 본문 Markdown. 없으면 nil.
+    /// Body Markdown. nil if missing.
     func body(_ path: String) -> String? {
         store.read(path).flatMap { String(data: $0, encoding: .utf8) }
     }
 
-    /// 그림 파일 위치. 이름만 적힌 그림 삽입은 같은 이름의 첫 파일로 찾는다.
+    /// Image file location. An image embedded by name alone is found as the first file with that name.
     func imageURL(named name: String) -> URL? {
         let match = entries.first { $0.path == name || DocPath.name($0.path) == name }
         return match.flatMap { store.fileURL($0.path) }
@@ -116,9 +116,9 @@ final class DocsModel {
     }
 }
 
-/// 폴더 화면과 바로가기가 쓰는 계산. UI와 떼어 둔다.
+/// Calculations for the folder screen and shortcuts. Kept separate from the UI.
 enum DocsListing {
-    /// 경로의 폴더 `prefix` 바로 아래 하위 폴더 이름들.
+    /// Names of the subfolders directly under folder \`prefix\` in the path.
     static func subfolders(_ entries: [DocEntry], in prefix: [String]) -> [String] {
         var seen = Set<String>()
         var out: [String] = []
@@ -131,7 +131,7 @@ enum DocsListing {
         return out.sorted()
     }
 
-    /// 폴더 아래(하위 폴더 포함) 노트 수.
+    /// Number of notes under the folder (including subfolders).
     static func noteCount(_ entries: [DocEntry], in prefix: [String]) -> Int {
         entries.filter { e in
             guard DocPath.isNote(e.path) else { return false }
@@ -140,20 +140,20 @@ enum DocsListing {
         }.count
     }
 
-    /// `prefix` 폴더 바로 안의 노트.
+    /// Notes directly inside folder \`prefix\`.
     static func notesDirectly(_ entries: [DocEntry], in prefix: [String]) -> [DocEntry] {
         entries.filter { e in
             DocPath.isNote(e.path) && DocPath.folders(e.path) == prefix
         }.sorted { $0.path < $1.path }
     }
 
-    /// 경로 어디든 '진행 중' 폴더가 있는 노트.
+    /// Notes with an in-progress folder anywhere in the path.
     static func inProgress(_ entries: [DocEntry]) -> [DocEntry] {
         entries.filter { DocPath.isNote($0.path) && DocPath.folders($0.path).contains("진행 중") }
             .sorted { $0.path < $1.path }
     }
 
-    /// '계획' 폴더 또는 '40 Roadmap' 아래 노트.
+    /// Notes under the "계획" (plan) folder or "40 Roadmap".
     static func plans(_ entries: [DocEntry]) -> [DocEntry] {
         entries.filter { e in
             let f = DocPath.folders(e.path)

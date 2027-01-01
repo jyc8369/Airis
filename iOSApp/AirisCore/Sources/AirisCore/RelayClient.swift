@@ -46,7 +46,7 @@ public protocol RelayAPI: PushAPI {
     func attachment(_ id: String) async throws -> Data
     func switchEngine(_ id: Int, engine: Engine, model: String?, effort: String?) async throws -> Conversation
     func delete(_ id: Int) async throws
-    /// 구독 사용량. 404는 예전 서버라는 뜻이다.
+    /// Subscription usage. A 404 means an old server.
     func usage(refresh: Bool) async throws -> UsageResponse
     /// Ends or throws when the connection does; the caller reconnects.
     func events(ping: Int) -> AsyncThrowingStream<StreamItem, Error>

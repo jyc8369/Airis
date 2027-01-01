@@ -66,11 +66,11 @@ fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications:
         openId = state.chat?.id
         state.chat?.id?.let { Notifications.cancel(context, it) }
     }
-    // 사용량은 화면을 열 때와 앱이 앞으로 돌아올 때만 읽는다. 주기적으로 묻지 않는다.
+    // Usage is read only when the screen opens and when the app returns to the foreground. It is not polled.
     LaunchedEffect(usageOpen, foreground) {
         if (usageOpen && foreground) app.session.loadUsage(false)
     }
-    // 문서는 화면을 열 때와 앱이 앞으로 돌아올 때 받는다(문서 화면일 때만).
+    // Docs are received when the screen opens and when the app returns to the foreground (only on the docs screen).
     LaunchedEffect(docsOpen, foreground) {
         if (docsOpen && foreground) app.docs.refresh()
     }

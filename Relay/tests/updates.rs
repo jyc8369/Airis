@@ -1,4 +1,4 @@
-//! 업데이트 주소(`/v1/updates`, `/v1/updates/{platform}`)를 시험한다. 임시 폴더만 쓴다.
+//! Tests the update endpoints (`/v1/updates`, `/v1/updates/{platform}`). Uses only a temporary folder.
 use std::net::{IpAddr, SocketAddr};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -32,7 +32,7 @@ fn temp() -> PathBuf {
     dir
 }
 
-/// 대화는 시험하지 않으므로 아무것도 하지 않는 어댑터다.
+/// Conversations are not tested here, so this adapter does nothing.
 fn idle() -> Starter {
     Arc::new(|_, _| {
         Box::pin(async {
@@ -72,7 +72,7 @@ fn rig(dir: &Path) -> Router {
     })
 }
 
-/// 요청 하나. 기본은 루프백에서 온 GET이다.
+/// One request. By default, a GET from loopback.
 async fn send(router: &Router, path: &str, ip: IpAddr, headers: &[(&str, &str)]) -> (StatusCode, HeaderMap, Vec<u8>) {
     let mut request = Request::builder().method("GET").uri(path).header("host", BIND);
     for (name, value) in headers {
@@ -100,7 +100,7 @@ fn json(bytes: &[u8]) -> Value {
     serde_json::from_slice(bytes).unwrap()
 }
 
-/// 게시 폴더와 `manifest.json`을 만든다. 파일 내용은 주어진 바이트다.
+/// Creates the publish folder and `manifest.json`. The file contents are the given bytes.
 fn publish(dir: &Path, platform: &str, file: &str, bytes: &[u8], extra: Value) {
     std::fs::create_dir_all(dir).unwrap();
     std::fs::write(dir.join(file), bytes).unwrap();
@@ -133,7 +133,7 @@ async fn list_has_only_complete_platforms_with_code_for_android() {
     let router = rig(&dir);
     let apk = vec![7u8; 1000];
     publish(&dir.join("updates"), "android", "android.apk", &apk, json!({"code": 6, "extra": "drop me"}));
-    // 파일이 없는 windows, 크기가 다른 macos, code 없는 android 항목은 뺀다.
+    // Drops the windows entry when its file is missing, the macos entry when its size differs, and the android entry without a code.
     let manifest_path = dir.join("updates/manifest.json");
     let mut manifest = json(&std::fs::read(&manifest_path).unwrap());
     manifest["windows"] = json!({"version": "0.1.2", "size": 500, "sha256": "aa"});
@@ -148,7 +148,7 @@ async fn list_has_only_complete_platforms_with_code_for_android() {
         json!({"android": {"version": "0.1.2", "code": 6, "size": 1000, "sha256": sha256_hex(&apk)}})
     );
 
-    // code 없는 android 항목은 목록에 없다.
+    // An android entry without a code is not in the list.
     let mut manifest = json(&std::fs::read(&manifest_path).unwrap());
     manifest["android"].as_object_mut().unwrap().remove("code");
     std::fs::write(&manifest_path, manifest.to_string()).unwrap();
@@ -187,7 +187,7 @@ async fn size_mismatch_hides_the_platform() {
     let dir = temp();
     let router = rig(&dir);
     publish(&dir.join("updates"), "android", "android.apk", b"0123456789", json!({"code": 6}));
-    // 게시 중처럼 파일만 바뀌면 그 플랫폼은 없는 것으로 본다.
+    // As during publishing, if only the file changes, that platform is treated as absent.
     std::fs::write(dir.join("updates/android.apk"), b"01234").unwrap();
     assert_eq!(json(&get(&router, "/v1/updates").await.2), json!({}));
     assert_eq!(get(&router, "/v1/updates/android").await.0, StatusCode::NOT_FOUND);

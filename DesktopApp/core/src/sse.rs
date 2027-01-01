@@ -1,4 +1,4 @@
-//! `/v1/events` 읽기와 다시 연결하기.
+//! Reading `/v1/events` and reconnecting.
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -9,7 +9,7 @@ use crate::contract::{self, Side, Verdict};
 
 const MAX_EVENT: usize = 8 * 1024 * 1024;
 
-/// 바이트 조각을 받아 `data:` 이벤트를 꺼낸다.
+/// Takes byte chunks and pulls out `data:` events.
 #[derive(Default)]
 pub struct Parser {
     line: Vec<u8>,
@@ -17,7 +17,7 @@ pub struct Parser {
 }
 
 impl Parser {
-    /// 너무 큰 이벤트면 Err. 연결을 새로 해야 한다.
+    /// Returns Err for an event that is too large. The connection must be made again.
     #[allow(clippy::result_unit_err)]
     pub fn push(&mut self, chunk: &[u8]) -> Result<Vec<String>, ()> {
         let mut out = Vec::new();
@@ -54,20 +54,20 @@ impl Parser {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Signal {
-    /// 연결됐다. 받는 쪽은 목록과 열린 대화를 다시 읽는다.
+    /// Connected. The receiver rereads the list and the open conversation.
     Connected,
     Offline,
     Unauthorized,
-    /// 서버의 API 계약 버전이 앱과 다르다. 연결을 멈춘다.
+    /// The server's API contract version differs from the app's. Stops the connection.
     Mismatch { server: Option<String>, side: Side },
     Event(Value),
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct Timing {
-    /// 서버에 청하는 ping 간격(초).
+    /// Ping interval requested from the server (seconds).
     pub ping: u64,
-    /// 이 시간 동안 아무것도 안 오면 끊긴 것으로 본다.
+    /// If nothing arrives for this long, the connection is considered dropped.
     pub idle: Duration,
     pub backoff_min: Duration,
     pub backoff_max: Duration,
@@ -84,8 +84,8 @@ impl Default for Timing {
     }
 }
 
-/// 끊길 때마다 늘어나는 간격으로 다시 연결한다. 서버가 거부하면(401) 멈추고,
-/// API 계약 버전이 다르면 멈춘다. 읽기 전에 매번 버전을 확인한다.
+/// Reconnects with an interval that grows after each drop. If the server refuses (401), it stops,
+/// and it also stops if the API contract version differs. The version is checked before every read.
 pub async fn run(api: Api, timing: Timing, mut sink: impl FnMut(Signal) + Send) {
     let mut wait = timing.backoff_min;
     loop {
@@ -105,7 +105,7 @@ pub async fn run(api: Api, timing: Timing, mut sink: impl FnMut(Signal) + Send) 
                     let mut stream = response.bytes_stream();
                     let mut parser = Parser::default();
                     while let Ok(Some(Ok(chunk))) = tokio::time::timeout(timing.idle, stream.next()).await {
-                        // 무언가 받았으면 살아 있는 연결이었다.
+                        // If anything was received, the connection was alive.
                         wait = timing.backoff_min;
                         let Ok(events) = parser.push(&chunk) else { break };
                         for data in events {

@@ -27,7 +27,7 @@ const ID: &str = "dev.airis.desktop";
 struct Relay {
     api: Mutex<Option<Api>>,
     stream: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
-    /// API 계약 버전이 맞지 않는 서버에 묻지 않도록 막는 표. 다시 확인이 맞으면 내린다.
+    /// Table that blocks asking the user when the server's API contract version does not match. Lowered once a recheck matches.
     blocked: Mutex<bool>,
 }
 
@@ -60,7 +60,7 @@ fn load_server(app: &AppHandle) -> String {
         .unwrap_or_else(|| DEFAULT_SERVER.to_string())
 }
 
-/// 화면의 요청용. API 버전이 맞지 않는 서버에는 아무것도 보내지 않는다.
+/// For requests from the screen. Nothing is sent to a server whose API version does not match.
 pub(crate) fn api(app: &AppHandle) -> Result<Api, String> {
     if *app.state::<Relay>().blocked.lock().unwrap() {
         return Err(BLOCKED.into());
@@ -68,7 +68,7 @@ pub(crate) fn api(app: &AppHandle) -> Result<Api, String> {
     build_api(app)
 }
 
-/// 다시 확인하는 쪽이 쓴다. 막힌 상태에서도 서버를 찾아가야 하기 때문이다.
+/// Used by the recheck path, since it must still reach the server while blocked.
 fn build_api(app: &AppHandle) -> Result<Api, String> {
     let relay = app.state::<Relay>();
     let mut cached = relay.api.lock().unwrap();
@@ -102,12 +102,12 @@ async fn save_settings(app: AppHandle, server: String) -> Result<(), String> {
     write().map_err(|_| "설정을 저장하지 못했습니다.")?;
     browser::sync(&app, &server_saved);
     *app.state::<Relay>().api.lock().unwrap() = None;
-    // 주소가 바뀌었으니 다시 확인하기 전까지 옛 판정을 믿지 않는다.
+    // The address changed, so do not trust the old verdict until it is checked again.
     *app.state::<Relay>().blocked.lock().unwrap() = false;
     Ok(())
 }
 
-/// 이벤트 스트림을 (다시) 시작한다. `epoch`로 화면이 옛 스트림의 알림을 가려낸다.
+/// Starts (or restarts) the event stream. `epoch` lets the screen ignore notifications from the old stream.
 #[tauri::command]
 async fn connect(app: AppHandle, relay: State<'_, Relay>, epoch: u64) -> Result<(), String> {
     let mut stream = relay.stream.lock().unwrap();
@@ -118,7 +118,7 @@ async fn connect(app: AppHandle, relay: State<'_, Relay>, epoch: u64) -> Result<
     let handle = app.clone();
     *stream = Some(tauri::async_runtime::spawn(async move {
         let mut titles: HashMap<u64, String> = HashMap::new();
-        // 목록은 API 버전을 확인한 뒤에만 읽는다.
+        // The list is read only after the API version has been checked.
         if matches!(contract::verify(&api).await, Ok(Verdict::Match)) {
             if let Ok(Value::Array(list)) = api.list().await {
                 for info in &list {
@@ -264,7 +264,7 @@ async fn delete_conversation(app: AppHandle, id: u64) -> Result<Value, String> {
     text(api(&app)?.delete(id).await)
 }
 
-/// 구독 사용량. 화면에 바로 그릴 결과로 돌려준다.
+/// Subscription usage. Returns the result the screen draws directly.
 #[tauri::command]
 async fn usage(app: AppHandle, refresh: bool) -> Result<usage::View, String> {
     let now = std::time::SystemTime::now()
@@ -293,13 +293,13 @@ async fn compact_conversation(app: AppHandle, id: u64) -> Result<Value, String> 
     text(api(&app)?.compact(id).await)
 }
 
-/// 분기. 새 대화 JSON을 돌려준다. 첫 메시지는 화면이 따로 보낸다.
+/// Fork. Returns the new conversation JSON. The first message is sent separately by the screen.
 #[tauri::command]
 async fn fork_conversation(app: AppHandle, id: u64, title: Option<String>) -> Result<Value, String> {
     text(api(&app)?.fork(id, title.as_deref()).await)
 }
 
-/// 곁질문. 답 글만 돌려주고, 대화 기록에는 남기지 않는다.
+/// Side question. Returns only the answer text and does not keep it in the conversation history.
 #[tauri::command]
 async fn ask_btw(app: AppHandle, id: u64, text: String, history: Vec<Turn>) -> Result<String, String> {
     let question = text.trim();
@@ -309,7 +309,7 @@ async fn ask_btw(app: AppHandle, id: u64, text: String, history: Vec<Turn>) -> R
     api(&app)?.btw(id, question, &history).await.map_err(|e| e.to_string())
 }
 
-/// 올린 결과 한 개. 실패한 파일은 `error`만 채운다.
+/// One uploaded result. A failed file fills in only `error`.
 #[derive(Serialize)]
 struct Uploaded {
     name: String,
@@ -322,7 +322,7 @@ fn failed(name: String, size: u64, message: String) -> Uploaded {
     Uploaded { name, size, id: None, error: Some(message) }
 }
 
-/// 끌어다 놓은 파일 경로를 읽어 올린다. 폴더와 한도를 넘는 파일은 올리지 않는다.
+/// Reads the file paths that were dropped in and uploads them. Folders and files over the limit are not uploaded.
 #[tauri::command]
 async fn upload_paths(app: AppHandle, paths: Vec<String>) -> Result<Vec<Uploaded>, String> {
     if let Some(message) = attachments::count_problem(paths.len()) {
@@ -365,7 +365,7 @@ async fn upload_paths(app: AppHandle, paths: Vec<String>) -> Result<Vec<Uploaded
     Ok(out)
 }
 
-/// 파일 선택 창이 준 내용을 올린다. 이름은 `x-file-name` 헤더에 퍼센트 인코딩으로 온다.
+/// Uploads the content given by the file picker. The name comes in the `x-file-name` header, percent-encoded.
 #[tauri::command]
 async fn upload_bytes(app: AppHandle, request: Request<'_>) -> Result<Uploaded, String> {
     let InvokeBody::Raw(bytes) = request.body() else {
@@ -390,16 +390,16 @@ async fn upload_bytes(app: AppHandle, request: Request<'_>) -> Result<Uploaded, 
     })
 }
 
-/// 첨부 내용을 화면에 보일 이미지용으로 돌려준다(JSON이 아닌 원본 바이트).
+/// Returns attachment content for showing as an image on screen (the original bytes, not JSON).
 #[tauri::command]
 async fn attachment_bytes(app: AppHandle, id: String) -> Result<Response, String> {
     let bytes = api(&app)?.download(&id).await.map_err(|e| e.to_string())?;
     Ok(Response::new(bytes))
 }
 
-/// 받은 파일의 저장 폴더: 내 다운로드 폴더 아래 Airis.
+/// Save folder for received files: Airis under the user's Downloads folder.
 fn save_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    // 리눅스처럼 다운로드 폴더 설정이 없으면 홈 아래 Downloads를 쓴다.
+    // On Linux and similar systems with no Downloads setting, use Downloads under the home folder.
     let downloads = app
         .path()
         .download_dir()
@@ -414,7 +414,7 @@ struct Saved {
     openable: bool,
 }
 
-/// 첨부를 받아 다운로드 폴더에 새 파일로 저장한다. 이름은 다듬고, 덮어쓰지 않는다.
+/// Saves an attachment as a new file in the Downloads folder. The name is cleaned up, and existing files are not overwritten.
 #[tauri::command]
 async fn save_attachment(app: AppHandle, id: String, name: String) -> Result<Saved, String> {
     let bytes = api(&app)?.download(&id).await.map_err(|e| e.to_string())?;
@@ -429,7 +429,7 @@ async fn save_attachment(app: AppHandle, id: String, name: String) -> Result<Sav
     })
 }
 
-/// 저장 폴더 안의 파일만 연다(또는 폴더에서 보여 준다). 안전한 확장자가 아니면 열지 않는다.
+/// Only opens (or shows in its folder) files inside the save folder. Files without a safe extension are not opened.
 #[tauri::command]
 async fn open_saved(app: AppHandle, path: String, reveal: bool) -> Result<(), String> {
     let root = save_dir(&app)?
@@ -455,19 +455,19 @@ async fn open_saved(app: AppHandle, path: String, reveal: bool) -> Result<(), St
     }
 }
 
-/// 업데이트 상태 (설정 화면과 띠가 읽는다).
+/// Update state (read by the settings screen and the banner).
 #[tauri::command]
 async fn update_status(app: AppHandle) -> update::Status {
     update::current(&app)
 }
 
-/// 업데이트 확인. `force`가 아니면 마지막 확인 뒤 한 시간이 지났을 때만 서버에 묻는다.
+/// Update check. Unless `force` is set, it asks the server only when an hour has passed since the last check.
 #[tauri::command]
 async fn check_update(app: AppHandle, force: bool) -> update::Status {
     update::check(app.clone(), force, false).await
 }
 
-/// 받아 둔 새 버전으로 바꾸고 다시 시작한다.
+/// Switches to the new version that was downloaded and restarts.
 #[tauri::command]
 async fn apply_update(app: AppHandle) -> Result<(), String> {
     update::apply_now(&app).await
@@ -489,7 +489,7 @@ async fn open_link(app: AppHandle, url: String) -> Result<(), String> {
         .map_err(|_| "주소를 열지 못했습니다.".to_string())
 }
 
-/// 설치하지 않은 exe도 알림이 뜨도록 알림에 쓰는 앱 ID를 현재 사용자에 등록한다.
+/// Registers the app ID used for notifications under the current user, so notifications show even for an exe that is not installed.
 #[cfg(windows)]
 fn register_notification_id() {
     let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
@@ -510,7 +510,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .manage(Relay::default())
         .manage(update::Updates::default())
-        // 파일을 창 위에 끌어다 놓으면 화면에 알린다. 실제 읽기는 Rust가 한다.
+        // When a file is dropped on the window, show it on screen. The actual reading is done by Rust.
         .on_window_event(|window, event| {
             if let WindowEvent::DragDrop(drop) = event {
                 match drop {
@@ -533,7 +533,7 @@ fn main() {
             register_notification_id();
             let server = load_server(app.handle());
             browser::sync(app.handle(), &server);
-            // 시작 때 업데이트를 확인한다(Windows, macOS). 실패해도 앱은 계속 뜬다.
+            // Checks for updates at startup (Windows, macOS). The app keeps running even if this fails.
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 update::startup(&handle);
@@ -545,7 +545,7 @@ fn main() {
                 .min_inner_size(640.0, 440.0)
                 .theme(Some(tauri::Theme::Dark))
                 .background_color(tauri::window::Color(25, 25, 25, 255))
-                // 앱 화면 밖으로는 이동하지 않는다.
+                // Never moves the app outside the screen.
                 .on_navigation(|url| url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost"))
                 .build()?;
             Ok(())

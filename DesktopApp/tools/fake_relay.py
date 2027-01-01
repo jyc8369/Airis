@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""시험용 가짜 릴레이. Relay/API.md의 모양만 흉내 낸다.
+"""Fake relay for testing. It only imitates the shape of Relay/API.md.
 
-메시지에 "느리게"가 있으면 멈출 때까지(최대 60초) 답을 이어 쓴다.
+If the message contains the trigger word (the Korean word for "slow"), it keeps writing the reply until stopped (up to 60 seconds).
 """
 import argparse, copy, hashlib, json, os, pathlib, queue, secrets, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -9,7 +9,7 @@ from urllib.parse import unquote
 
 lock = threading.RLock()
 convs, streams = {}, []
-files = {}  # 첨부 번호 -> {"name", "data"}
+files = {}  # attachment number -> {"name", "data"}
 counter = {"n": 0, "id": 100, "events": 0}
 
 REPLY = """## 답
@@ -27,7 +27,7 @@ echo "<hi>"
 [링크](https://example.com)
 """
 
-# 데스크톱 업데이트 시험용 파일. /v1/updates 의 sha256 과 크기가 이것과 맞아야 앱이 쓴다.
+# Test file for desktop update. The sha256 and size in /v1/updates must match this, or the app will not use it.
 UPDATE_FILES = {"windows": b"AIRIS-FAKE-EXE\n" * 64, "macos": b"AIRIS-FAKE-DMG\n" * 64}
 UPDATE_VERSION = "9.9.9"
 
@@ -67,7 +67,7 @@ def now():
     return int(time.time() * 1000)
 
 
-btw_active = {"n": 0}  # 곁질문이 도는 수. 2개를 넘으면 429 full
+btw_active = {"n": 0}  # number of side questions running. Over 2 returns 429 full
 
 
 def branch(cid, action, body):
@@ -79,7 +79,7 @@ def branch(cid, action, body):
         if action == "fork":
             entries = list(c["entries"])
             if c["info"]["state"] == "running":
-                # 돌고 있는 turn 은 빼고, 마지막으로 끝난 답까지 나눈다.
+                # Splits off the replies that have finished, leaving out the one still running.
                 last = max((i for i, e in enumerate(entries) if e["role"] == "assistant"), default=None)
                 if last is None:
                     return 409, {"error": "busy", "message": "끝난 답이 없어 나눌 수 없습니다."}
@@ -105,7 +105,7 @@ def branch(cid, action, body):
         btw_active["n"] += 1
         seen = len(c["entries"])
     try:
-        time.sleep(0.5)  # 답을 기다리는 동안의 화면을 볼 수 있게 잠깐 쉰다
+        time.sleep(0.5)  # a short pause so the screen can be seen while waiting for the reply
         answer = (f"**곁답**: `{text[:30]}` 에 대한 답입니다. 앞선 {len(history)}개 문답을 이어 답했습니다.\n\n"
                   f"- 지금까지 메시지 {seen}개를 보고 답했습니다.\n- 이 답은 기록에 남지 않습니다.")
         return 200, {"answer": answer}
@@ -146,7 +146,7 @@ def turn(cid):
             {"id": "a2", "title": "테스트 작성", "state": "running", "started": now(), "ended": None, "status": "관련 문서 찾는 중"},
         ]
         notify(cid, "changed", info=dict(info))
-        c["stop"].wait(3)  # 하위 에이전트가 3초 동안 작업 중이도록
+        c["stop"].wait(3)  # so the subagent keeps working for 3 seconds
     slow = any("느리게" in e["text"] for e in c["entries"][-1:])
     pieces = ["계속 "] * 600 if slow else [REPLY[i:i + 7] for i in range(0, len(REPLY), 7)]
     for piece in pieces:
@@ -379,7 +379,7 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = do_DELETE = do_PATCH = handle_any
 
 
-# 문서: 볼트 목록은 요청마다 읽는다(Relay/API.md의 "문서" 절과 같은 규칙).
+# Docs: the vault list is read on every request (same rule as the "Documents" section of Relay/API.md).
 VAULT = os.environ.get("AIRIS_FAKE_VAULT") or str(pathlib.Path(__file__).resolve().parent / "docs_fixture")
 DOC_TYPES = {".md": "text/markdown; charset=utf-8", ".json": "application/json", ".png": "image/png",
              ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
@@ -410,12 +410,12 @@ parser.add_argument("--flaky", action="store_true")
 parser.add_argument("--refuse", action="store_true")
 parser.add_argument("--no-models", action="store_true")
 parser.add_argument("--no-usage", action="store_true")
-# 업데이트 목록을 404로 답한다(예전 서버 흉내). 기본은 windows/macos 새 버전 9.9.9를 알린다.
+# Answers the update list with 404 (imitates an old server). By default announces the new version 9.9.9 for windows/macos.
 parser.add_argument("--no-updates", action="store_true")
-# API 계약 버전. --api 0.2로 불일치를 흉내 내고, --no-api로 예전 서버(필드 없음)를 흉내 낸다.
+# API contract version. `--api 0.2` imitates a mismatch; `--no-api` imitates an old server (no field).
 parser.add_argument("--api", default="0.1")
 parser.add_argument("--no-api", action="store_true")
-# 분기와 곁질문 경로를 404로 답한다(예전 서버 흉내).
+# Answers the fork and side-question paths with 404 (imitates an old server).
 parser.add_argument("--no-branch", action="store_true")
 args = parser.parse_args()
 server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)

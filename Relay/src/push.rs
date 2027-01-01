@@ -1,11 +1,11 @@
-//! 대화 턴이 끝났을 때 보내는 푸시 알림. 기기 목록, FCM과 APNs 발송, 설정 파일을 맡는다.
+//! Push notifications sent when a conversation turn ends. Handles the device list, FCM and APNs sending, and the config files.
 //!
-//! 알림은 턴이 끝난 뒤 따로 보내며 기다리지 않는다. 발송이 늦거나 실패해도 턴은 그대로 끝난다.
-//! 알림 내용에는 엔진 이름과 대화 번호만 든다(제목이나 글은 Google, Apple을 거치므로 넣지 않는다).
-//! 기기 목록은 상태 폴더의 `push.devices`에 0600으로 둔다.
+//! Notifications are sent separately after the turn ends and are not awaited. Even if sending is slow or fails, the turn still ends normally.
+//! Notification content holds only the engine name and the conversation number (no title or text, since it passes through Google and Apple).
+//! The device list is stored as `push.devices` in the state folder, with mode 0600.
 //!
-//! 설정은 파일 두 개다(`README.md`). 파일이 없으면 그 보내는 곳은 꺼진 채 서버는 정상으로 돈다.
-//! 파일이 있는데 잘못됐으면 경고를 내고 그 보내는 곳만 끈다.
+//! Config is two files (see `README.md`). If a file is missing, that sending route stays off and the server runs normally.
+//! If a file exists but is invalid, a warning is logged and only that sending route is turned off.
 
 use std::fs;
 use std::io::{self, Write};
@@ -24,7 +24,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use crate::sessions::Engine;
 
-/// 기기는 이만큼만 남긴다. 넘으면 가장 오래 등록된 것부터 버린다.
+/// Devices are capped at this count. Beyond it, the longest-registered ones are dropped first.
 pub const MAX_DEVICES: usize = 20;
 const TITLE: &str = "Airis";
 const DEVICES_FILE: &str = "push.devices";
@@ -33,12 +33,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CONFIG_BYTES: u64 = 64 * 1024;
 const FCM_SCOPE: &str = "https://www.googleapis.com/auth/firebase.messaging";
 const FCM_TOKEN_LIFE: u64 = 3600;
-/// 접근 토큰은 1시간짜리이므로 50분이 지나면 새로 받는다.
+/// An access token lasts 1 hour, so a new one is fetched after 50 minutes.
 const FCM_TOKEN_AGE: Duration = Duration::from_secs(50 * 60);
-/// 공급자 토큰은 20분마다 새로 만든다. Apple은 20분에서 60분 사이를 권한다.
+/// Provider tokens are regenerated every 20 minutes. Apple recommends between 20 and 60 minutes.
 const APNS_TOKEN_AGE: Duration = Duration::from_secs(20 * 60);
 
-/// 발송 주소. 실제 값은 `Endpoints::default()`이고, 시험에서만 다른 주소로 바꾼다.
+/// Sending addresses. The real values are `Endpoints::default()`; tests swap in other addresses.
 #[derive(Debug, Clone)]
 pub struct Endpoints {
     pub fcm: String,
@@ -72,8 +72,8 @@ pub struct Device {
 }
 
 impl Device {
-    /// 요청의 값을 검사해 기기로 만든다. FCM 토큰은 32~4096자의 영숫자와 `:_-`이고,
-    /// APNs 토큰은 16진수 64자리다(소문자로 바꾼다). 맞지 않으면 `None`.
+    /// Validates the values in the request and builds a device. FCM tokens are 32–4096 characters of alphanumerics and `:_-`,
+    /// APNs tokens are 64 hex digits (converted to lowercase). Otherwise `None`.
     pub fn parse(platform: &str, token: &str, sandbox: bool) -> Option<Device> {
         let (platform, token) = match platform {
             "fcm" => (
@@ -89,13 +89,13 @@ impl Device {
             ),
             _ => return None,
         };
-        // FCM은 샌드박스가 없으므로 그 값은 버린다.
+        // FCM has no sandbox, so that value is discarded.
         let sandbox = platform == Platform::Apns && sandbox;
         Some(Device { platform, token, sandbox })
     }
 }
 
-/// 기기 목록. 앞이 가장 오래 등록된 것이다.
+/// Device list. The front is the longest-registered.
 struct Store {
     path: PathBuf,
     devices: Vec<Device>,
@@ -113,7 +113,7 @@ impl Store {
         Store { path, devices }
     }
 
-    /// 임시 파일에 쓰고 이름을 바꾼다. 권한은 0600이다.
+    /// Writes to a temporary file and renames it. Permissions are 0600.
     fn save(&self, devices: &[Device]) -> io::Result<()> {
         let tmp = self.path.with_extension("tmp");
         let bytes = serde_json::to_vec(devices)?;
@@ -130,7 +130,7 @@ impl Store {
     }
 }
 
-/// 보내는 곳 세 개(FCM, APNs 설정과 기기 목록)를 함께 쥔다. 복제는 값싸다.
+/// Holds the three sending parts together (FCM, APNs config, and device list). Cloning is cheap.
 #[derive(Clone)]
 pub struct Push {
     inner: Arc<Inner>,
@@ -144,11 +144,11 @@ struct Inner {
     endpoints: Endpoints,
 }
 
-/// 발송 한 번의 결과. 토큰을 지워야 하는지만 중요하다.
+/// Result of one send. Only whether the token should be deleted matters.
 #[derive(Debug, PartialEq, Eq)]
 enum Outcome {
     Sent,
-    /// 공급자가 이 토큰은 더 쓸 수 없다고 했다.
+    /// The provider said this token can no longer be used.
     Invalid,
     Failed,
 }
@@ -171,7 +171,7 @@ impl Message {
 }
 
 impl Push {
-    /// 기기 목록을 `dir`에서 읽고, 설정 파일 두 개를 읽는다. 설정이 없는 쪽은 끈다.
+    /// Reads the device list from `dir` and the two config files. A route without a config is turned off.
     pub fn open(dir: &Path, fcm: Option<&Path>, apns: Option<&Path>, endpoints: Endpoints) -> io::Result<Push> {
         fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
         let client = reqwest::Client::builder()
@@ -194,12 +194,12 @@ impl Push {
         })
     }
 
-    /// 어느 보내는 곳이 켜졌는지(`GET /v1/push`).
+    /// Which sending routes are on (`GET /v1/push`).
     pub fn configured(&self) -> (bool, bool) {
         (self.inner.fcm.is_some(), self.inner.apns.is_some())
     }
 
-    /// 기기를 등록한다. 같은 기기는 다시 등록해도 한 대다. 넘치면 가장 오래된 것을 버린다.
+    /// Registers a device. Registering the same device again still counts as one. If full, the oldest is dropped.
     pub fn register(&self, device: Device) -> io::Result<()> {
         let mut store = lock(&self.inner.store);
         let mut next: Vec<Device> = store.devices.iter().filter(|d| !same(d, &device)).cloned().collect();
@@ -212,7 +212,7 @@ impl Push {
         Ok(())
     }
 
-    /// 기기를 지운다. 없으면 아무 일도 하지 않는다.
+    /// Deletes a device. Does nothing if it is absent.
     pub fn unregister(&self, platform: Platform, token: &str) -> io::Result<()> {
         let mut store = lock(&self.inner.store);
         let next: Vec<Device> =
@@ -225,8 +225,8 @@ impl Push {
         Ok(())
     }
 
-    /// 턴이 끝났다는 것을 기기들에게 알린다. 기다리지 않고 기기마다 따로 보낸다.
-    /// 멈춘 턴은 부르지 않는다(호출하는 쪽이 거른다).
+    /// Tells all devices that a turn ended. Sends to each device separately without waiting.
+    /// Does not call this for a stopped turn (the caller filters it out).
     pub fn finished(&self, conversation: u64, engine: Engine, ok: bool) {
         let devices = lock(&self.inner.store).devices.clone();
         if devices.is_empty() {
@@ -239,7 +239,7 @@ impl Push {
             tokio::spawn(async move {
                 let outcome = push.send(&device, &message).await;
                 if outcome == Outcome::Invalid {
-                    // 공급자가 거부한 토큰은 다시 쓰지 않는다. 토큰은 기록하지 않는다.
+                    // Tokens the provider rejected are not used again. Tokens are not logged.
                     if let Err(e) = push.unregister(device.platform, &device.token) {
                         eprintln!("푸시 기기 목록 저장 실패: {}", e.kind());
                     }
@@ -270,7 +270,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// 설정 파일 하나를 읽는다. 없으면 조용히 `None`, 있는데 잘못됐으면 경고를 내고 `None`.
+/// Reads one config file. If it is absent, quietly returns `None`; if it is present but invalid, logs a warning and returns `None`.
 fn read_config<T>(path: &Path, name: &str, load: impl FnOnce(&Path) -> Result<T, String>) -> Option<T> {
     match fs::metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -300,13 +300,13 @@ fn unix_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// PEM 한 덩이를 DER로 바꾼다. 머리와 꼬리 줄은 버린다.
+/// Converts one PEM block to DER. Drops the header and footer lines.
 fn pem_to_der(pem: &str) -> Result<Vec<u8>, String> {
     let body: String = pem.lines().filter(|l| !l.starts_with("-----") && !l.trim().is_empty()).collect();
     STANDARD.decode(body.trim()).map_err(|_| "PEM을 해석할 수 없습니다".to_string())
 }
 
-/// `ring`의 서명 결과를 JWT 조각으로 만든다. 헤더와 내용은 base64url로 잇는다.
+/// Turns the `ring` signature result into the JWT part. Joins the header and content with base64url.
 fn jwt(header: Value, claims: Value, sign: impl FnOnce(&[u8]) -> Option<Vec<u8>>) -> Option<String> {
     let input = format!(
         "{}.{}",
@@ -317,13 +317,13 @@ fn jwt(header: Value, claims: Value, sign: impl FnOnce(&[u8]) -> Option<Vec<u8>>
     Some(format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature)))
 }
 
-/// FCM HTTP v1. 서비스 계정 키로 JWT를 만들어 접근 토큰을 받고, 1시간 동안 기억한다.
+/// FCM HTTP v1. Builds a JWT from the service account key to get an access token, and remembers it for one hour.
 struct Fcm {
     project: String,
     client_email: String,
     key: RsaKeyPair,
     token_uri: String,
-    /// 접근 토큰과 받은 때.
+    /// The access token and when it was received.
     cache: AsyncMutex<Option<(String, Instant)>>,
 }
 
@@ -349,7 +349,7 @@ impl Fcm {
     }
 
     async fn access_token(&self, inner: &Inner) -> Option<String> {
-        // 기다리는 동안 잠가 두어, 동시에 온 발송이 토큰을 여러 번 받지 않게 한다.
+        // Holds the lock while waiting, so that simultaneous sends do not each fetch a token.
         let mut cache = self.cache.lock().await;
         if let Some((token, _)) = cache.as_ref().filter(|(_, at)| at.elapsed() < FCM_TOKEN_AGE) {
             return Some(token.clone());
@@ -367,7 +367,7 @@ impl Fcm {
                 Some(signature)
             },
         )?;
-        // 값은 base64url과 `.`뿐이므로 따로 옮기지 않는다.
+        // The values are only base64url and `.`, so they are not escaped separately.
         let body = format!("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion={assertion}");
         let response = inner
             .client
@@ -396,7 +396,7 @@ impl Fcm {
         let payload = json!({
             "message": {
                 "token": device.token,
-                // 데이터 메시지로 보낸다. 알림 메시지는 앱이 뒤에 있을 때 Android가 직접 띄워 앱의 알림과 겹친다.
+                // Sent as a data message. A notification message would be shown directly by Android when the app is in the background and would overlap the app's own notifications.
                 "data": {"title": TITLE, "body": message.body, "conversation": message.conversation.to_string()},
                 "android": {"priority": "high", "collapse_key": format!("conversation-{}", message.conversation)},
             }
@@ -433,7 +433,7 @@ struct ApnsFile {
     topic: String,
 }
 
-/// APNs HTTP/2. ES256 공급자 토큰을 20분마다 새로 만든다.
+/// APNs HTTP/2. Regenerates the ES256 provider token every 20 minutes.
 struct Apns {
     key: EcdsaKeyPair,
     key_id: String,

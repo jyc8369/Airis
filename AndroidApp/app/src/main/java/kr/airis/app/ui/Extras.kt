@@ -361,7 +361,7 @@ private fun TreeRow(row: AgentRow, now: Long, onClick: () -> Unit) {
             // The elbow starts under the parent card and runs into this card's left edge.
             val x = agentTrunkDp(row.level - 1).dp.toPx()
             val left = agentCardLeftDp(row.level).dp.toPx()
-            // 카드 사이 여백만큼 위로 올려 부모 카드 끝에 닿게 한다. 1단계는 이미 닿아 있다.
+            // Raise by the gap between cards so it touches the parent card's edge. Level 1 already touches.
             val top = if (row.level > 1) -6.dp.toPx() else 0f
             val path = Path().apply {
                 moveTo(x, top)

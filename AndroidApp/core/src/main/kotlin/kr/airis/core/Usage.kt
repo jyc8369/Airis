@@ -4,7 +4,7 @@ import java.io.IOException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-/** `GET /v1/usage`: 구독 사용량. 세 엔진이 늘 같은 순서로 온다. */
+/** `GET /v1/usage`: subscription usage. The three engines always arrive in the same order. */
 @Serializable
 data class UsageResponse(val time: Long = 0, val providers: List<UsageProvider> = emptyList())
 
@@ -26,7 +26,7 @@ data class UsageLimit(
 
 enum class UsageLevel { NORMAL, WARN, DANGER }
 
-/** 80% 이상은 경고, 95% 이상은 위험. */
+/** 80% or more is a warning, 95% or more is danger. */
 fun usageLevel(percent: Double): UsageLevel = when {
     percent >= 95.0 -> UsageLevel.DANGER
     percent >= 80.0 -> UsageLevel.WARN
@@ -37,7 +37,7 @@ fun clampPercent(value: Double): Double = if (value.isNaN()) 0.0 else value.coer
 
 fun usagePercentText(percent: Double): String = "${Math.round(clampPercent(percent))}% 사용"
 
-/** 한국 시간(UTC+9) 기준. 하루 안이면 "3시간 12분 뒤", 그 밖이면 날짜와 시각. */
+/** Based on Korea Standard Time (UTC+9). Within one day: "in 3h 12m"; otherwise the date and time. */
 fun resetText(now: Long, at: Long): String {
     val left = at - now
     if (left <= MINUTE) return "곧 초기화"
@@ -55,7 +55,7 @@ fun resetText(now: Long, at: Long): String {
 
 data class CivilTime(val year: Long, val month: Long, val day: Long, val hour: Long, val minute: Long)
 
-/** 밀리초 → 달력 값. 날짜는 days-from-civil의 역산(Howard Hinnant)으로 구한다. */
+/** Milliseconds to calendar values. The date is computed by inverting days-from-civil (Howard Hinnant). */
 private fun civil(ms: Long): CivilTime {
     val secs = Math.floorDiv(ms, 1000L)
     val days = Math.floorDiv(secs, 86_400L)
@@ -76,7 +76,7 @@ private const val MINUTE = 60_000L
 private const val DAY = 86_400_000L
 private const val ZONE = 9 * 3_600_000L
 
-/** 화면에 그릴 한 줄. */
+/** One line to draw. */
 data class UsageRow(
     val name: String,
     val percent: Double,
@@ -85,7 +85,7 @@ data class UsageRow(
     val reset: String?,
 )
 
-/** 화면에 그릴 카드 하나. 실패했으면 [error]만 채운다. */
+/** One card to draw. If the request failed, only [error] is filled. */
 data class UsageCard(
     val engine: Engine?,
     val name: String,
@@ -114,17 +114,17 @@ fun usageCards(response: UsageResponse, now: Long): List<UsageCard> = response.p
     )
 }
 
-/** 화면 상태. */
+/** Screen state. */
 sealed interface UsageState {
     data object Loading : UsageState
     data class Ready(val cards: List<UsageCard>) : UsageState
-    /** 서버가 /v1/usage를 모른다(404). */
+    /** The server does not know /v1/usage (404). */
     data object Old : UsageState
     data object Offline : UsageState
     data class Failed(val message: String) : UsageState
 }
 
-/** 요청이 실패한 이유를 화면 상태로 바꾼다. */
+/** Converts the reason a request failed into a screen state. */
 fun usageFailure(e: Throwable): UsageState = when (e) {
     is ApiException -> when (e.status) {
         404 -> UsageState.Old

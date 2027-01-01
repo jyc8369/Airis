@@ -1,38 +1,38 @@
-//! 릴레이 HTTP API (Relay/API.md). 인증은 쓰지 않는다. 접근은 Tailscale 주소로 막는다.
+//! Relay HTTP API (Relay/API.md). No authentication is used. Access is limited by the Tailscale address.
 use std::time::Duration;
 
 use reqwest::{Client, Method, StatusCode, Url, redirect};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-/// 곁대화에서 앞서 주고받은 한 쌍. 이어 묻기에 함께 보낸다.
+/// A pair of earlier messages from the side conversation. Sent along with follow-up questions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Turn {
     pub question: String,
     pub answer: String,
 }
 
-/// 서버의 /v1/health 답.
+/// Reply from the server's /v1/health.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Health {
     pub ok: bool,
     pub version: Option<String>,
-    /// 서버가 알리는 API 계약 버전. 없으면 None.
+    /// API contract version the server reports. None if absent.
     pub api: Option<String>,
 }
 
-/// 정해 둔 서버는 없다. 사용자가 입력한다.
+/// No server is set by default. The user enters one.
 pub const DEFAULT_SERVER: &str = "";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Error {
-    /// 서버가 요청을 거부했다(401).
+    /// The server rejected the request (401).
     Unauthorized,
-    /// 서버가 거절했다. 사람에게 보일 말.
+    /// The server refused. A message to show the user.
     Refused(String),
-    /// 서버에 닿지 못했다.
+    /// Could not reach the server.
     Offline,
-    /// 서버가 이 경로를 모른다(404). 예전 서버라는 뜻이다.
+    /// The server does not know this path (404). It means an older server.
     Missing,
 }
 
@@ -47,7 +47,7 @@ impl std::fmt::Display for Error {
     }
 }
 
-/// 주소를 `scheme://host[:port]` 꼴로 다듬는다.
+/// Trims the address into the form `scheme://host[:port]`.
 pub fn normalize_server(input: &str) -> Result<String, Error> {
     let bad = || Error::Refused("서버 주소는 http://호스트:포트 형식이어야 합니다.".into());
     let url = Url::parse(input.trim()).map_err(|_| bad())?;
@@ -64,7 +64,7 @@ pub fn normalize_server(input: &str) -> Result<String, Error> {
     Ok(url.as_str().trim_end_matches('/').to_string())
 }
 
-/// 쿼리 값용 퍼센트 인코딩. 글자 그대로 둘 것은 ASCII 영숫자와 `-._~`뿐이다.
+/// Percent-encoding for query values. Only ASCII letters, digits and `-._~` are left as they are.
 fn percent_encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
@@ -77,7 +77,7 @@ fn percent_encode(s: &str) -> String {
     out
 }
 
-/// 문서 한 파일의 상한(바이트).
+/// Upper limit for one document file (bytes).
 const MAX_DOC_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone)]
@@ -91,7 +91,7 @@ impl Api {
         let base = normalize_server(server)?;
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(10))
-            // Tailscale 주소는 시스템 프록시를 거치지 않는다. 요청이 다른 곳으로 따라가지 않게 한다.
+            // Tailscale addresses do not go through the system proxy. This keeps requests from going anywhere else.
             .no_proxy()
             .redirect(redirect::Policy::none())
             .build()
@@ -115,7 +115,7 @@ impl Api {
             .map_err(|_| Error::Refused("서버의 답을 읽을 수 없습니다.".into()))
     }
 
-    /// API 계약 버전 (GET /v1/health). 404나 JSON이 아닌 답은 `api`가 없는 예전 서버로 본다.
+    /// API contract version (GET /v1/health). A 404 or a non-JSON reply is treated as an older server without `api`.
     pub async fn health(&self) -> Result<Health, Error> {
         let response = self
             .http
@@ -127,7 +127,7 @@ impl Api {
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(Health::default());
         }
-        // 읽다가 끊기면 연결 문제이고, JSON이 아니면 예전 서버로 본다.
+        // A read that breaks off is a connection problem; a non-JSON reply means an older server.
         let text = check(response).await?.text().await.map_err(|_| Error::Offline)?;
         let body: Value = serde_json::from_str(&text).unwrap_or_default();
         Ok(Health {
@@ -141,12 +141,12 @@ impl Api {
         self.call(Method::GET, "/v1/conversations", None).await
     }
 
-    /// 엔진별 모델 목록. 아직 없는 서버는 404로 답한다.
+    /// Model list per engine. Servers that do not have it yet answer 404.
     pub async fn models(&self) -> Result<Value, Error> {
         self.call(Method::GET, "/v1/models", None).await
     }
 
-    /// 구독 사용량 (GET /v1/usage). `refresh`는 서버 캐시를 건너뛴다.
+    /// Subscription usage (GET /v1/usage). `refresh` skips the server cache.
     pub async fn usage(&self, refresh: bool) -> Result<Value, Error> {
         let path = if refresh { "/v1/usage?refresh=1" } else { "/v1/usage" };
         let response = self
@@ -166,7 +166,7 @@ impl Api {
             .map_err(|_| Error::Refused("서버의 답을 읽을 수 없습니다.".into()))
     }
 
-    /// 업데이트 목록 (GET /v1/updates). 404는 업데이트 기능이 없는 서버이므로 None.
+    /// Update list (GET /v1/updates). A 404 means the server has no update feature, so None.
     pub async fn updates(&self) -> Result<Option<Value>, Error> {
         let response = self
             .http
@@ -186,7 +186,7 @@ impl Api {
             .map_err(|_| Error::Refused("서버의 답을 읽을 수 없습니다.".into()))
     }
 
-    /// 업데이트 파일 내용 (GET /v1/updates/{platform}). 한도보다 크면 거절한다.
+    /// Update file content (GET /v1/updates/{platform}). Rejected if larger than the limit.
     pub async fn update_file(&self, platform: &str) -> Result<Vec<u8>, Error> {
         if !matches!(platform, "android" | "windows" | "macos") {
             return Err(Error::Refused("업데이트 종류가 올바르지 않습니다.".into()));
@@ -228,7 +228,7 @@ impl Api {
             .await
     }
 
-    /// 글과 첨부(업로드가 준 번호들)를 보낸다. 글이 비면 첨부만 보낸다.
+    /// Sends the message text and attachments (the numbers the uploads returned). If the text is empty, only attachments are sent.
     pub async fn send(&self, id: u64, text: &str, attachments: &[String]) -> Result<Value, Error> {
         let path = format!("/v1/conversations/{id}/messages");
         let mut body = json!({});
@@ -241,7 +241,7 @@ impl Api {
         self.call(Method::POST, &path, Some(body)).await
     }
 
-    /// 제목과 보관 상태를 고친다. 둘 중 하나 이상이어야 한다. 제목은 빈 글이면 서버가 400을 준다.
+    /// Changes the title and archive state. At least one of them must be given. An empty title makes the server return 400.
     pub async fn update(&self, id: u64, title: Option<&str>, archived: Option<bool>) -> Result<Value, Error> {
         let mut body = json!({});
         if let Some(title) = title {
@@ -254,13 +254,13 @@ impl Api {
             .await
     }
 
-    /// 대화를 줄인다(Claude만). 작업 중이면 409다.
+    /// Compacts the conversation (Claude only). Returns 409 if a task is running.
     pub async fn compact(&self, id: u64) -> Result<Value, Error> {
         self.call(Method::POST, &format!("/v1/conversations/{id}/compact"), None)
             .await
     }
 
-    /// 파일 내용을 그대로 올린다. 응답은 `{id, name, size}`.
+    /// Uploads the file content as it is. The response is `{id, name, size}`.
     pub async fn upload(&self, name: &str, bytes: Vec<u8>) -> Result<Value, Error> {
         let url = format!(
             "{}/v1/attachments?name={}",
@@ -283,7 +283,7 @@ impl Api {
             .map_err(|_| Error::Refused("서버의 답을 읽을 수 없습니다.".into()))
     }
 
-    /// 문서 목록 (GET /v1/docs). 404는 문서 기능이 없는 서버다.
+    /// Document list (GET /v1/docs). A 404 means the server has no document feature.
     pub async fn docs_manifest(&self) -> Result<crate::docs::Manifest, Error> {
         let response = self
             .http
@@ -299,9 +299,9 @@ impl Api {
         serde_json::from_str(&text).map_err(|_| Error::Refused("문서 목록을 읽을 수 없습니다.".into()))
     }
 
-    /// 문서 파일 하나 (GET /v1/docs/file). 경로는 쿼리로 퍼센트 인코딩한다.
+    /// One document file (GET /v1/docs/file). The path is percent-encoded in the query.
     pub async fn docs_file(&self, path: &str) -> Result<Vec<u8>, Error> {
-        // 서버는 `+`를 글자 그대로 읽으므로 공백은 %20으로 쓴다(폼 인코딩 금지).
+        // The server reads `+` literally, so spaces are written as %20 (no form encoding).
         let response = self
             .http
             .get(format!("{}/v1/docs/file?path={}", self.base, percent_encode(path)))
@@ -320,7 +320,7 @@ impl Api {
         Ok(bytes.to_vec())
     }
 
-    /// 올린 파일을 내려받는다. 한도보다 크면 거절한다.
+    /// Downloads an uploaded file. Rejected if larger than the limit.
     pub async fn download(&self, id: &str) -> Result<Vec<u8>, Error> {
         if !id.chars().all(|c| c.is_ascii_hexdigit()) || id.is_empty() {
             return Err(Error::Refused("첨부 파일 번호가 올바르지 않습니다.".into()));
@@ -360,8 +360,8 @@ impl Api {
             .await
     }
 
-    /// 대화 분기 (POST /v1/conversations/{id}/fork). 새 대화 JSON을 돌려준다.
-    /// 404는 예전 서버이므로 기능이 없다는 말로 바꾼다.
+    /// Conversation fork (POST /v1/conversations/{id}/fork). Returns the new conversation JSON.
+    /// A 404 means an older server, so it is turned into a message that the feature is missing.
     pub async fn fork(&self, id: u64, title: Option<&str>) -> Result<Value, Error> {
         let mut body = json!({});
         if let Some(title) = title.map(str::trim).filter(|t| !t.is_empty()) {
@@ -376,8 +376,8 @@ impl Api {
         .await
     }
 
-    /// 곁질문 (POST /v1/conversations/{id}/btw). `history`는 같은 곁대화의 앞선 문답이다.
-    /// 답 글만 돌려준다. 최대 5분이 걸릴 수 있다.
+    /// Side question (POST /v1/conversations/{id}/btw). `history` is the earlier Q&A of the same side conversation.
+    /// Returns only the answer text. It can take up to 5 minutes.
     pub async fn btw(&self, id: u64, text: &str, history: &[Turn]) -> Result<String, Error> {
         let body = self
             .feature(
@@ -393,7 +393,7 @@ impl Api {
             .ok_or_else(|| Error::Refused("서버의 답을 읽을 수 없습니다.".into()))
     }
 
-    /// 새 기능 경로 호출. 404이면 서버가 기능을 모르는 것이다.
+    /// Calls a new feature path. A 404 means the server does not know the feature.
     async fn feature(&self, method: Method, path: &str, body: Value, timeout: Duration) -> Result<Value, Error> {
         let response = self
             .http
@@ -418,7 +418,7 @@ impl Api {
             .await
     }
 
-    /// 이벤트 스트림을 연다. 전체 시간 제한은 두지 않고, 읽는 쪽이 무응답을 잰다.
+    /// Opens the event stream. No overall time limit; the reader measures silence instead.
     pub(crate) async fn events(&self, ping: u64) -> Result<reqwest::Response, Error> {
         let url = format!("{}/v1/events?ping={ping}", self.base);
         let response = tokio::time::timeout(Duration::from_secs(20), self.http.get(url).send())

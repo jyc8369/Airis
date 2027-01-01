@@ -37,7 +37,7 @@ fun attachmentKind(name: String): AttachmentKind = when (extension(name).lowerca
     else -> AttachmentKind.OTHER
 }
 
-/** Upper-case extension for the file icon, or "파일" when there is none. */
+/** Upper-case extension for the file icon, or "file" when there is none. */
 fun attachmentExtension(name: String): String = extension(name).uppercase().ifEmpty { "파일" }
 
 private fun extension(name: String): String {
@@ -45,7 +45,7 @@ private fun extension(name: String): String {
     return if (dot <= 0 || dot == name.length - 1) "" else name.substring(dot + 1)
 }
 
-/** Bytes as a short Korean size, e.g. "587바이트", "1.5MB". */
+/** Bytes as a short human-readable size, e.g. "587 bytes", "1.5MB". */
 fun sizeText(bytes: Long): String = when {
     bytes < 1024 -> "${bytes}바이트"
     bytes < 1024 * 1024 -> String.format(java.util.Locale.US, "%.1fKB", bytes / 1024.0)

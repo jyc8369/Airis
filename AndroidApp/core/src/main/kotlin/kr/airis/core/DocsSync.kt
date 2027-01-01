@@ -13,11 +13,11 @@ import kotlinx.serialization.Serializable
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
-/** 마지막으로 받은 목록. 파일 내용과 같은 폴더에 두지 않고 앱 전용 저장소의 루트에 둔다. */
+/** Last received list. Kept at the root of app-private storage, not in the same folder as the file contents. */
 @Serializable
 data class LocalState(val syncedAt: Long, val revision: String, val files: List<DocEntry>)
 
-/** 서버 쪽 문서 목록과 파일. 실패는 IOException(또는 DocsHttpException)으로 올린다. */
+/** Server-side doc list and files. Failures are thrown as IOException (or DocsHttpException). */
 interface DocsRemote {
     suspend fun manifest(): DocManifest
     suspend fun file(path: String): ByteArray
@@ -33,14 +33,14 @@ private val docsHttp = OkHttpClient.Builder()
     .readTimeout(30, TimeUnit.SECONDS)
     .build()
 
-/** Relay의 /v1/docs를 부른다. 주소 검사는 호출하는 쪽(ServerAddress)이 이미 했다고 본다. */
+/** Calls Relay's /v1/docs. Assumes the caller (ServerAddress) has already validated the address. */
 class RelayDocsRemote(private val baseUrl: String) : DocsRemote {
     override suspend fun manifest(): DocManifest = withContext(Dispatchers.IO) {
         parseManifest(get("$baseUrl/v1/docs").decodeToString())
     }
 
     override suspend fun file(path: String): ByteArray = withContext(Dispatchers.IO) {
-        // URLEncoder는 공백을 +로 쓴다. 서버는 +를 글자 그대로 읽으므로 %20으로 바꾼다.
+        // URLEncoder writes spaces as +. The server reads + literally, so replace it with %20.
         val encoded = URLEncoder.encode(path, "UTF-8").replace("+", "%20")
         get("$baseUrl/v1/docs/file?path=$encoded")
     }
@@ -55,8 +55,8 @@ class RelayDocsRemote(private val baseUrl: String) : DocsRemote {
 }
 
 /**
- * 앱 전용 저장소. 파일은 임시 이름으로 쓴 뒤 이름을 바꾼다. 이름 바꾸기는 원자적이다.
- * 경로는 DocPaths.isSafe를 통과한 것만 받는다.
+ * App-private storage. Files are written under a temporary name and then renamed. The rename is atomic.
+ * Only paths that pass DocPaths.isSafe are accepted.
  */
 class DocsStore(val root: File) {
     private val stateFile get() = File(root, STATE_NAME)
@@ -85,7 +85,7 @@ class DocsStore(val root: File) {
         move(temp, target)
     }
 
-    /** 파일을 지우고, 비게 된 폴더도 루트 전까지 지운다. */
+    /** Deletes a file, and also deletes folders that become empty, up to the root. */
     fun delete(path: String) {
         val target = file(path)
         target.delete()
@@ -108,15 +108,15 @@ class DocsStore(val root: File) {
     }
 
     companion object {
-        /** 점으로 시작하므로 볼트 경로와 겹칠 수 없다. */
+        /** Starts with a dot, so it cannot collide with a vault path. */
         const val STATE_NAME = ".manifest.json"
     }
 }
 
 /**
- * 목록과 바뀐 파일만 받는다. 내용은 목록의 해시와 맞아야 저장한다.
- * 실패하면 목록 저장본은 그대로 남아 이전 상태로 읽을 수 있고, 다음 동기화가 이어서 한다.
- * 목록은 모든 파일을 받은 뒤 마지막에 저장한다.
+ * Fetches only the list and the changed files. Contents must match the hash in the list before they are saved.
+ * On failure, the saved list stays, so the previous state can still be read; the next sync picks up from there.
+ * The list is saved last, after all files are fetched.
  */
 class DocsSync(
     private val store: DocsStore,

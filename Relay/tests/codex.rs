@@ -1,4 +1,4 @@
-//! 가짜 app-server로 codex 어댑터를 시험한다.
+//! Tests the codex adapter with a fake app-server.
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -173,7 +173,7 @@ async fn next(h: &mut Handle) -> Option<Event> {
         .expect("no event")
 }
 
-/// Done까지의 이벤트.
+/// Events up to Done.
 async fn turn(h: &mut Handle) -> (Vec<Event>, Done) {
     let mut seen = Vec::new();
     loop {
@@ -192,7 +192,7 @@ async fn until_running(h: &mut Handle) {
     while !matches!(next(h).await, Some(Event::Status(_))) {}
 }
 
-/// 닫고 정리가 끝날 때까지 기다린다. 그냥 끝내면 런타임이 먼저 꺼진다.
+/// Waits for close and cleanup to finish. Simply ending would shut the runtime down first.
 async fn close(mut h: Handle) {
     h.commands.send(Command::Close).unwrap();
     while next(&mut h).await.is_some() {}
@@ -223,7 +223,7 @@ async fn new_thread_turns() {
     assert_eq!(events[0], Event::TurnStarted);
     assert!(events.contains(&Event::Text("answer 1".into())));
     assert!(events.contains(&Event::Status("생각 중".into())));
-    // 자동 압축은 `contextCompaction` 항목으로 온다.
+    // Automatic compaction arrives as a `contextCompaction` item.
     assert!(events.contains(&Event::Compacted), "{events:?}");
     assert_eq!(
         done,
@@ -281,7 +281,7 @@ async fn steer_and_late_steer() {
     let mut h = start(config(&dir)).await.unwrap();
     next(&mut h).await;
     send(&h, "HOLD");
-    // 번호를 알기 전에 보낸 말도 끼워 넣는다.
+    // A message sent before the number is known is inserted as well.
     send(&h, "more");
     let (_, done) = turn(&mut h).await;
     assert_eq!(done.text, "steered more");
@@ -309,7 +309,7 @@ async fn interrupt_kills_commands_and_keeps_thread() {
     let dir = temp_dir();
     let mut h = start(config(&dir)).await.unwrap();
     next(&mut h).await;
-    h.commands.send(Command::Interrupt).unwrap(); // 쉬는 중에는 아무것도 하지 않는다
+    h.commands.send(Command::Interrupt).unwrap(); // Does nothing while idle.
     send(&h, "HOLD");
     until_running(&mut h).await;
     assert!(alive(&dir));
@@ -321,7 +321,7 @@ async fn interrupt_kills_commands_and_keeps_thread() {
     send(&h, "next");
     assert!(turn(&mut h).await.1.ok);
 
-    // 번호를 알기 전에 멈춰도 멈추고, 끼워 넣은 말은 버린다.
+    // Even if it stops before the number is known, it stops, and the inserted message is discarded.
     send(&h, "HOLD");
     send(&h, "dropped");
     h.commands.send(Command::Interrupt).unwrap();
@@ -395,7 +395,7 @@ async fn close_kills_everything() {
     assert!(!alive(&dir));
 }
 
-/// HOLD 작업에 `steer`를 끼워 넣고 그 작업이 끝날 때까지 기다린다.
+/// Inserts `steer` into a HOLD task and waits until that task ends.
 async fn finished_with(dir: &Path, steer: &str) -> Handle {
     let mut h = start(config(dir)).await.unwrap();
     next(&mut h).await;
@@ -462,7 +462,7 @@ async fn leftover_announced_before_next_turn_is_suppressed() {
     let done = turn(&mut h).await.1;
     assert!(done.ok);
     assert_eq!(done.text, "answer 2");
-    // 끄기 요청은 보냈어도 가짜 CLI가 아직 읽어 적기 전일 수 있다.
+    // Even if a stop request was sent, the fake CLI may not have written yet.
     tokio::time::timeout(Duration::from_secs(5), async {
         while !interrupted(&dir, "turn-left") {
             tokio::time::sleep(Duration::from_millis(10)).await;

@@ -1,4 +1,4 @@
-//! 업데이트 판단·검증·교체 순서. 교체는 임시 폴더에서 실패 복구까지 본다.
+//! Order of decision, verification and replacement for updates. Replacement is checked through failure recovery, in a temporary folder.
 use std::fs;
 use std::path::PathBuf;
 
@@ -8,7 +8,7 @@ use airis_core::update::{
 };
 use serde_json::json;
 
-/// 이 시험 전용의 빈 폴더. 이름이 겹치지 않게 프로세스 번호와 이름을 섞는다.
+/// An empty folder used only by this test. The process number and the name are mixed so names do not collide.
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("airis-update-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);

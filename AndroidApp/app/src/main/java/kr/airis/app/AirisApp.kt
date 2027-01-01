@@ -45,7 +45,7 @@ class AirisApp : Application() {
     /** Checks for and installs newer Android builds from the Airis server. */
     lateinit var updates: UpdateController
         private set
-    /** 문서 화면의 동기화와 저장본. */
+    /** Sync and saved copy for the docs screen. */
     lateinit var docs: DocsController
         private set
     val foreground = MutableStateFlow(false)

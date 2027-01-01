@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-/// airis-graph.json. 없거나 깨지면 `nil`이고, 모든 점은 회색이 된다.
+/// airis-graph.json. If missing or broken, returns \`nil\` and all dots are gray.
 public struct GraphConfig: Equatable, Sendable {
     public struct FolderRule: Equatable, Sendable {
         public var match: String
@@ -26,8 +26,8 @@ public struct GraphConfig: Equatable, Sendable {
         var notes: [String: Note]?
     }
 
-    /// 깨진 항목은 그 항목만 버린다. 파일 전체가 JSON으로 깨졌으면 nil.
-    /// 바로가기 점 색: 폴더 규칙 가운데 `folders` 이름과 맞는 첫 규칙. 설정이 없거나 맞는 게 없으면 `fallback`.
+    /// A broken entry is dropped on its own. nil if the whole file is broken JSON.
+    /// Shortcut dot color: the first folder rule that matches a \`folders\` name. Uses \`fallback\` when there is no config or no match.
     public static func shortcutColor(_ config: GraphConfig?, folders: [String], fallback: String) -> String {
         guard let config else { return fallback }
         return config.folders.first(where: { folders.contains($0.match) })?.color ?? fallback
@@ -59,10 +59,10 @@ public struct DocGraphNode: Equatable, Sendable {
     public var path: String
     public var color: String
     public var size: Int
-    /// 반지름(pt) = 3 + size * 0.09
+    /// Radius (pt) = 3 + size * 0.09
     public var radius: CGFloat
     public var position: CGPoint
-    /// 위키링크로 이어진 노트인지. 아니면 바깥 원에 놓인다.
+    /// Whether the note is linked by wikilinks. If not, it is placed on the outer ring.
     public var linked: Bool
 
     public init(name: String, path: String, color: String, size: Int, radius: CGFloat, position: CGPoint, linked: Bool) {
@@ -86,7 +86,7 @@ public struct DocGraphEdge: Equatable, Sendable, Hashable {
     }
 }
 
-/// 점 = 노트, 선 = 위키링크(그림 삽입 제외, 중복 제거, 방향 없음).
+/// Dots are notes, lines are wikilinks (image embeds excluded, duplicates removed, undirected).
 public struct DocGraph: Equatable, Sendable {
     public var nodes: [DocGraphNode]
     public var edges: [DocGraphEdge]
@@ -97,10 +97,10 @@ public struct DocGraph: Equatable, Sendable {
     }
 
     public static let ringStep: CGFloat = 70
-    /// 세로로 늘린 타원 배치. 화면이 세로로 긴 점에 맞춘다.
+    /// Elliptical layout stretched vertically. Fits the screen for tall dots.
     public static let ellipseY: CGFloat = 1.6
 
-    /// notes: 볼트 경로와 본문 전체(머리말 포함)
+    /// notes: vault path and full body (including frontmatter)
     public static func build(notes: [(path: String, source: String)], config: GraphConfig?) -> DocGraph {
         let sorted = notes.sorted { $0.path < $1.path }
         var nodes: [DocGraphNode] = []
@@ -140,7 +140,7 @@ public struct DocGraph: Equatable, Sendable {
         return graph
     }
 
-    /// 본문의 [[링크]] 대상 이름들. 그림 삽입(![[..]])은 뺀다.
+    /// Link target names from [[links]] in the body. Image embeds (![[..]]) are excluded.
     static func wikiLinkTargets(_ body: String) -> [String] {
         guard let regex = try? NSRegularExpression(pattern: #"(?<!!)\[\[([^\[\]\n]+)\]\]"#) else { return [] }
         let ns = body as NSString
@@ -149,8 +149,8 @@ public struct DocGraph: Equatable, Sendable {
         }
     }
 
-    /// 'Airis' 노트를 가운데 두는 방사형 트리(BFS, 잎 수에 비례해 각도를 나눈다). 연결 없는 노트는 바깥 원.
-    /// 물리 시뮬레이션 없이 항상 같은 배치가 나온다.
+    /// Radial tree centered on the 'Airis' note (BFS; angles split in proportion to leaf count). Unconnected notes go on the outer ring.
+    /// No physics simulation, so the layout is always the same.
     mutating func layout() {
         guard !nodes.isEmpty else { return }
         var adjacency = Array(repeating: [Int](), count: nodes.count)

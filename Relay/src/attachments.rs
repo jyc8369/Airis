@@ -1,10 +1,10 @@
-//! 첨부 파일 저장소. 업로드 하나는 `<상태 폴더>/attachments/<번호>/` 폴더 하나다.
+//! Attachment storage. Each upload is one folder at `<state folder>/attachments/<id>/`.
 //!
-//! - `<번호>`는 무작위 16바이트의 16진수 32자다. 경로에 들어가는 것은 이 번호뿐이므로 사용자가 준 이름은
-//!   경로가 되지 않는다.
-//! - `name`에 원래 이름(UTF-8)을 둔다. `data`에 내용을 둔다. 확장자는 이름 끝의 짧은 영숫자만 `data.<확장자>`로
-//!   붙인다. CLI는 확장자로 이미지와 PDF를 가리므로, 그것만 살린다.
-//! - 폴더와 파일 권한은 0700과 0600이다.
+//! - `<id>` is 32 hex characters (16 random bytes). Only this id goes into the path, so the name the user gave
+//!   never becomes part of a path.
+//! - The original name (UTF-8) goes in `name`, and the content goes in `data`. Only the short alphanumeric extension at the end of the name is kept, as `data.<extension>`.
+//!   The CLI detects images and PDFs by extension, so only that is kept.
+//! - Folder and file permissions are 0700 and 0600.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -13,16 +13,16 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// 메시지 하나에 붙일 수 있는 파일 수.
+/// The number of files that can be attached to one message.
 pub const MAX_FILES: usize = 10;
-/// 파일 하나의 최대 크기(20MB).
+/// The maximum size of one file (20MB).
 pub const MAX_BYTES: usize = 20 * 1024 * 1024;
-/// 이름의 최대 글자 수.
+/// The maximum number of characters in a name.
 const MAX_NAME: usize = 200;
-/// 확장자의 최대 글자 수.
+/// The maximum number of characters in an extension.
 const MAX_EXT: usize = 8;
 
-/// 대화 기록과 응답에 실리는 첨부 파일 정보. `id`로 내려받는다.
+/// Attachment info carried in the conversation history and responses. Downloaded by `id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Attached {
     pub id: String,
@@ -30,7 +30,7 @@ pub struct Attached {
     pub size: u64,
 }
 
-/// 저장된 파일 하나와 그 경로.
+/// One stored file and its path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stored {
     pub file: Attached,
@@ -43,12 +43,12 @@ pub struct Store {
 }
 
 impl Store {
-    /// 상대 경로는 절대 경로로 고쳐, CLI가 어느 폴더에서 읽어도 맞게 한다. 폴더는 첫 저장 때 만든다.
+    /// Relative paths are converted to absolute paths, so the CLI gets the right file no matter which folder it reads from. The folder is created on first save.
     pub fn open(dir: PathBuf) -> io::Result<Store> {
         Ok(Store { dir: std::path::absolute(&dir)? })
     }
 
-    /// 새 파일을 저장한다. 크기 검사는 부르는 쪽이 한다.
+    /// Saves a new file. The caller does the size check.
     pub fn put(&self, name: &str, data: &[u8]) -> io::Result<Attached> {
         fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.dir)?;
         let id = random_id()?;
@@ -63,7 +63,7 @@ impl Store {
         Ok(Attached { id, name, size: data.len() as u64 })
     }
 
-    /// 번호로 파일을 찾는다. 번호 모양이 아니거나 없으면 `None`.
+    /// Finds a file by id. `None` if the id is not in id form or does not exist.
     pub fn get(&self, id: &str) -> Option<Stored> {
         if !valid_id(id) {
             return None;
@@ -79,7 +79,7 @@ impl Store {
         Some(Stored { file: Attached { id: id.into(), name, size }, path })
     }
 
-    /// 번호로 파일의 내용을 읽는다. 아니면 `None`.
+    /// Reads a file's content by id. `None` otherwise.
     pub fn read(&self, id: &str) -> io::Result<Option<(Attached, Vec<u8>)>> {
         let Some(stored) = self.get(id) else {
             return Ok(None);
@@ -102,14 +102,14 @@ fn write(folder: &Path, name: &str, data: &[u8]) -> io::Result<()> {
     out.sync_all()
 }
 
-/// 제어 문자를 빼고 길이를 자른다. 빈 이름은 `file`이다.
+/// Removes control characters and truncates to length. An empty name becomes `file`.
 pub fn clean_name(name: &str) -> String {
     let cleaned: String = name.chars().filter(|c| !c.is_control()).take(MAX_NAME).collect();
     let cleaned = cleaned.trim();
     if cleaned.is_empty() { "file".into() } else { cleaned.into() }
 }
 
-/// 이름 끝의 확장자 가운데 짧은 영숫자만 쓴다(소문자).
+/// Keeps only a short alphanumeric extension from the end of the name (lowercased).
 fn extension(name: &str) -> Option<String> {
     let (stem, ext) = name.rsplit_once('.')?;
     let ext = ext.to_ascii_lowercase();
@@ -117,7 +117,7 @@ fn extension(name: &str) -> Option<String> {
     ok.then_some(ext)
 }
 
-/// 번호 모양인가: 소문자 16진수 32자.
+/// Is it in id form: 32 lowercase hex characters.
 pub fn valid_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
@@ -128,7 +128,7 @@ fn random_id() -> io::Result<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// CLI에 넘기는 첨부 목록. 파일의 경로를 적어, CLI의 읽기 도구로 열게 한다.
+/// The attachment list passed to the CLI. Writes each file's path so the CLI's read tool can open it.
 pub fn note(files: &[Stored]) -> String {
     let mut out = String::from("[첨부 파일] 아래 경로의 파일을 읽을 수 있습니다.");
     for file in files {

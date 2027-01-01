@@ -1,4 +1,4 @@
-//! tools/fake_relay.py를 띄워 실제 HTTP와 SSE로 확인한다.
+//! Starts tools/fake_relay.py and checks it with real HTTP and SSE.
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -91,7 +91,7 @@ async fn model_catalog_or_missing() {
     assert!(Api::new(&old.1).unwrap().models().await.is_err());
 }
 
-/// 대화가 쉴 때까지 기다린다(분기는 끝난 turn까지만 된다).
+/// Waits until the conversation goes idle (a fork can only be made up to the finished turn).
 async fn settle(api: &Api, id: u64) {
     for _ in 0..200 {
         if api.history(id).await.unwrap()["info"]["state"] == "idle" {
@@ -116,11 +116,11 @@ async fn fork_and_btw_or_unsupported() {
     let new_id = forked["id"].as_u64().unwrap();
     assert_ne!(new_id, id);
     assert_eq!(api.history(new_id).await.unwrap()["entries"].as_array().unwrap().len(), 3);
-    // 분기 뒤 원본에 생긴 글은 분기본에 들어가지 않는다
+    // Text added to the original after the fork does not enter the forked copy.
     api.send(id, "원본만", &[]).await.unwrap();
     settle(&api, id).await;
     assert_eq!(api.history(new_id).await.unwrap()["entries"].as_array().unwrap().len(), 3);
-    // 곁질문은 답만 돌려주고 기록에 남기지 않는다
+    // A side question returns only the answer and is not kept in the history.
     let answer = api.btw(id, "이건 무슨 뜻?", &[]).await.unwrap();
     assert!(answer.contains("곁답"));
     let earlier = [airis_core::api::Turn { question: "첫".into(), answer: "답".into() }];
@@ -128,7 +128,7 @@ async fn fork_and_btw_or_unsupported() {
     let before = api.history(id).await.unwrap()["entries"].as_array().unwrap().len();
     assert_eq!(api.history(id).await.unwrap()["entries"].as_array().unwrap().len(), before);
     assert_eq!(api.btw(id, "  ", &[]).await.unwrap_err(), Error::Refused("질문이 비어 있습니다.".into()));
-    // 404는 기능이 없다는 뜻으로 통일한다(없는 대화도 404)
+    // 404 is used uniformly to mean "no such feature" (a missing conversation is also 404).
     let unsupported = Error::Refused("서버가 이 기능을 지원하지 않습니다.".into());
     assert_eq!(api.fork(9999, None).await.unwrap_err(), unsupported);
     let old = fake(&["--no-branch"]);
@@ -166,7 +166,7 @@ async fn next(rx: &mut mpsc::UnboundedReceiver<Signal>) -> Signal {
 
 #[tokio::test]
 async fn stream_reconnects_after_drop_and_silence() {
-    // 첫 연결은 이벤트 하나 뒤에 끊고, 둘째는 아무것도 안 보내고, 셋째부터 정상.
+    // The first connection is dropped after one event, the second sends nothing, and from the third on it works normally.
     let server = fake(&["--flaky"]);
     let api = Api::new(&server.1).unwrap();
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -193,7 +193,7 @@ async fn stream_stops_when_refused() {
 
 #[tokio::test]
 async fn api_contract_is_checked_before_reading() {
-    // 서버가 다른 계약 버전을 말하면 목록도 이벤트도 읽지 않고 멈춘다.
+    // If the server reports a different contract version, it stops without reading the list or the events.
     let newer = fake(&["--api", "0.2"]);
     let api = Api::new(&newer.1).unwrap();
     assert!(matches!(verify(&api).await, Ok(Verdict::Mismatch { side: Side::AppOlder, .. })));
@@ -204,13 +204,13 @@ async fn api_contract_is_checked_before_reading() {
         [Signal::Mismatch { server: Some("0.2".into()), side: Side::AppOlder }]
     );
 
-    // 예전 서버는 api 필드를 보내지 않는다.
+    // An older server does not send the api field.
     let old = fake(&["--no-api"]);
     let mut seen = Vec::new();
     run(Api::new(&old.1).unwrap(), quick(), |s| seen.push(s)).await;
     assert_eq!(seen, [Signal::Mismatch { server: None, side: Side::Unknown }]);
 
-    // 닿지 못하는 것은 불일치가 아니다.
+    // Failing to reach the server is not a mismatch.
     let nobody = Api::new("http://127.0.0.1:1").unwrap();
     assert_eq!(verify(&nobody).await.unwrap_err(), Error::Offline);
 }

@@ -409,7 +409,7 @@ parser.add_argument("--no-models", action="store_true")
 parser.add_argument("--no-usage", action="store_true")
 # --no-push: a server without /v1/push, like an old one.
 parser.add_argument("--no-push", action="store_true")
-# API 계약 버전. --api 0.2로 불일치를 흉내 내고, --no-api로 예전 서버(필드 없음)를 흉내 낸다.
+# API contract version. --api 0.2 simulates a mismatch; --no-api simulates an old server (no fields).
 parser.add_argument("--api", default="0.1")
 parser.add_argument("--no-api", action="store_true")
 parser.add_argument("--seed", action="store_true", help="화면 촬영용 대화를 미리 넣는다")

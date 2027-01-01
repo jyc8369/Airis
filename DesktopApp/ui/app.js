@@ -18,28 +18,28 @@
 
   let epoch = 0;
   let connected = false;
-  let draft = { engine: "claude", model: "", effort: "" }; // 새 대화의 설정
-  const drafts = new Map(); // 대화별 작성 중인 글과 첨부 { text, files }
-  let files = []; // 지금 작성 칸의 첨부 { name, size, id, error, uploading, url }
-  let catalog = {}; // 엔진별 모델 목록 (/v1/models)
-  let tab = "claude"; // 모델 선택 창에서 보고 있는 엔진 (누르기만 해서는 적용되지 않는다)
+  let draft = { engine: "claude", model: "", effort: "" }; // settings for a new conversation
+  const drafts = new Map(); // text being written and attachments per conversation { text, files }
+  let files = []; // attachments in the current compose box { name, size, id, error, uploading, url }
+  let catalog = {}; // model list per engine (/v1/models)
+  let tab = "claude"; // engine being viewed in the model picker (only pressing it does not apply it)
   let sending = false;
-  let usageOpen = false; // 사용량 화면이 떠 있는지
-  let docsOpen = false; // 문서 화면이 떠 있는지 (docs.js가 알린다)
-  let usageTicket = 0; // 늦게 온 사용량 응답은 버린다
-  let usageProviders = null; // 대화 화면 위의 사용량 줄
-  let blocked = null; // API 계약 버전이 맞지 않을 때 서버가 보낸 값
-  let hasServer = false; // 서버 주소가 정해져 있는지
-  let archiveOpen = false; // 아카이브 구역을 펼쳤는지
-  let menuOwner = null; // 메뉴를 연 버튼
+  let usageOpen = false; // whether the usage screen is open
+  let docsOpen = false; // whether the docs screen is open (docs.js notifies)
+  let usageTicket = 0; // late usage responses are discarded
+  let usageProviders = null; // usage line above the conversation screen
+  let blocked = null; // value the server sent when the API contract version does not match
+  let hasServer = false; // whether a server address is set
+  let archiveOpen = false; // whether the archive section is expanded
+  let menuOwner = null; // the button that opened the menu
   let renameId = null;
   let confirmAction = null;
   let agentsTimer = null;
-  let quick = null; // 큰 보기 { owned, url, savable, id, name }
+  let quick = null; // large view { owned, url, savable, id, name }
   let noticePath = null;
   let noticeTimer = null;
-  const side = Airis.createSide(); // 곁대화 탭 (메모리만)
-  let sideOpen = false; // 곁대화 칸을 열었는지
+  const side = Airis.createSide(); // side conversation tabs (memory only)
+  let sideOpen = false; // whether the side conversation panel is open
   const SIDE_KEY = "airis.sideWidth";
 
   function el(tag, cls, text) {
@@ -68,7 +68,7 @@
     return !!document.querySelector("dialog[open]");
   }
 
-  // ---- 마크다운: Rust가 만든 나무만 그린다 ----
+  // ---- Markdown: draws only the tree that Rust built ----
   const TAGS = new Set("p h1 h2 h3 h4 h5 h6 blockquote pre code ul ol li em strong del a br hr table tr th td".split(" "));
 
   function build(node) {
@@ -114,7 +114,7 @@
   });
   document.addEventListener("auxclick", (e) => e.target.closest("a") && e.preventDefault());
 
-  // ---- 메뉴 (오른쪽 클릭, ⋯) ----
+  // ---- Menu (right click, ⋯) ----
   function openMenu(x, y, items, owner) {
     const menu = $("menu");
     menu.replaceChildren(
@@ -155,7 +155,7 @@
     if (!e.target.closest("#menu, .more, #engine-menu, #engine-chip")) {
       if (!$("menu").hidden) closeMenu();
     }
-    // 항목은 누르는 즉시 다시 그려질 수 있어 e.target 대신 누른 순간의 경로를 본다.
+    // Items can be redrawn right after a press, so instead of e.target it looks at the path at the moment of the press.
     if (!e.composedPath().some((n) => n.id === "engine-menu" || n.id === "engine-chip")) closePicker();
     if (!e.target.closest("#context-pop, #ctx-meter")) closeContext();
   });
@@ -185,15 +185,15 @@
     return items;
   }
 
-  // ---- 그리기 ----
+  // ---- Drawing ----
   const scroll = $("scroll");
   const atBottom = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 40;
   const toBottom = () => (scroll.scrollTop = scroll.scrollHeight);
 
-  const drawn = new Map(); // seq -> 요소
+  const drawn = new Map(); // seq -> element
   let drawnId = null;
 
-  // 서버가 준 첨부 목록. 글 내용은 textContent로만 넣는다.
+  // Attachment list from the server. Message text is inserted only with textContent.
   function attachmentList(list) {
     const box = el("div", "msg-files");
     for (const a of list) {
@@ -253,7 +253,7 @@
     }
     for (const entry of entries) {
       let node = drawn.get(entry.seq);
-      // 서버가 다시 시작하면 같은 번호에 다른 글이 올 수 있다.
+      // If the server restarts, a different message can come under the same number.
       if (node && node.time !== entry.time) {
         node.remove();
         node = null;
@@ -276,7 +276,7 @@
     if (bottom) toBottom();
   }
 
-  // 흘러오는 답은 100ms에 한 번만 다시 그린다.
+  // Streamed replies are redrawn only once every 100ms.
   let streamTimer = null;
   function streamLater() {
     if (streamTimer) return;
@@ -354,7 +354,7 @@
     return store.open ? store.convs.get(store.open.id) : null;
   }
 
-  // ---- 컨텍스트 표시기 (입력창 아래 파란 막대) ----
+  // ---- Context indicator (blue bar below the input) ----
   function renderMeter() {
     const c = current();
     const ctx = c && c.context;
@@ -453,7 +453,7 @@
     renderUsageLine();
   }
 
-  // ---- 하위 에이전트 줄과 패널 ----
+  // ---- Sub-agent line and panel ----
   function renderAgentsLine() {
     const c = current();
     const agents = c && !usageOpen && !docsOpen ? c.agents || [] : [];
@@ -494,7 +494,7 @@
     agentsTimer = setInterval(renderAgentsDialog, 1000);
   }
 
-  // ---- 사용량 줄 (대화 화면 위) ----
+  // ---- Usage line (above the conversation) ----
   const USAGE_LABEL = { claude: "Claude", codex: "Codex", grok: "Grok" };
 
   async function loadUsageLine() {
@@ -537,8 +537,8 @@
     renderControls();
   }
 
-  // ---- 동작 ----
-  let created = 0; // 이 화면에서 만든 대화 수
+  // ---- Actions ----
+  let created = 0; // number of conversations created on this screen
 
   async function refreshList() {
     const at = epoch;
@@ -548,7 +548,7 @@
       if (at !== epoch) return;
       if (before !== created) return refreshList();
       store.setList(list);
-      // 끊긴 사이에 다른 기기에서 지운 대화는 닫는다.
+      // Conversations deleted on another device while disconnected are closed.
       if (store.open && !list.some((c) => c.id === store.open.id)) store.close();
       render();
     } catch (e) {
@@ -572,7 +572,7 @@
     }
   }
 
-  // 작성 칸의 글과 첨부를 대화별로 나눠 둔다.
+  // Keeps the draft text and attachments of the compose box separate per conversation.
   function switchDraft(toId) {
     drafts.set(store.open ? store.open.id : 0, { text: $("input").value, files });
     const next = drafts.get(toId) || { text: "", files: [] };
@@ -616,7 +616,7 @@
     if (!message.trim() && !files.length) return;
     sending = true;
     showError("");
-    const bucket = files; // 보내는 동안 대화를 바꿔도 이 첨부 목록에서 뺀다
+    const bucket = files; // even if the conversation changes during sending, removes from this attachment list
     const sent = files.filter((f) => f.id);
     try {
       let id = store.open && store.open.id;
@@ -633,7 +633,7 @@
         if (i >= 0) bucket.splice(i, 1);
         if (f.url) URL.revokeObjectURL(f.url);
       }
-      // 보내는 동안 더 쓴 글은 남긴다.
+      // Text typed while sending is kept.
       if (store.open && store.open.id === id) {
         const now = $("input").value;
         $("input").value = now.startsWith(message) ? now.slice(message.length) : now;
@@ -650,9 +650,9 @@
     }
   }
 
-  // ---- "/" 명령: /btw, /fork ----
+  // ---- "/" commands: /btw, /fork ----
 
-  // ---- 곁대화 칸: 오른쪽에 본 대화와 나란히 (탭마다 질문과 답) ----
+  // ---- Side panel: on the right, side by side with the main conversation (question and answer per tab) ----
   function sideWidth() {
     let saved = 0;
     try {
@@ -727,7 +727,7 @@
     renderSide();
   }
 
-  // 같은 탭의 앞선 문답을 함께 보내 이어 묻는다. 답이 오기 전에도 칸은 다시 그려진다.
+  // Sends the earlier Q&A of the same tab along to continue the question. The panel is redrawn even before the answer arrives.
   async function askSide(question) {
     const id = sideConv();
     if (!id) return showError("대화를 먼저 시작하세요.");
@@ -745,7 +745,7 @@
     renderSide();
   }
 
-  // 분기한 뒤 새 대화로 옮겨 간다. 첫 메시지가 있으면 보낸다. 실패하면 false.
+  // After forking, moves to the new conversation. If there is a first message, sends it. Returns false on failure.
   async function fork(id, first) {
     showError("");
     try {
@@ -770,7 +770,7 @@
       $("input").value = "";
       grow();
         if (!slash.arg) {
-        // "/btw" 만 치면 빈 곁대화를 연다
+        // Typing only "/btw" opens an empty side conversation
         openSide();
         side.newTab(store.open.id);
         renderSide();
@@ -797,7 +797,7 @@
     }
   }
 
-  // ---- 이름 바꾸기, 보관, 압축, 삭제 ----
+  // ---- Rename, archive, compact, delete ----
   function askRename(id) {
     const c = store.convs.get(id);
     renameId = id;
@@ -891,7 +891,7 @@
     }
   }
 
-  // ---- API 계약 버전: 맞지 않으면 막는 창. 다시 확인이 맞으면 사라진다 ----
+  // ---- API contract version: a window that blocks when it does not match. It disappears when the recheck matches ----
   function showApiBlock() {
     if (!blocked || $("settings").open) return;
     $("api-block-text").textContent = Airis.apiBlockText(blocked);
@@ -903,13 +903,13 @@
     if ($("api-block").open) $("api-block").close();
   }
 
-  $("api-block").addEventListener("cancel", (e) => e.preventDefault()); // Esc로도 닫히지 않는다
+  $("api-block").addEventListener("cancel", (e) => e.preventDefault()); // Esc does not close it either
   $("api-block-retry").addEventListener("click", () => connect());
   $("api-block-settings").addEventListener("click", () => {
     $("api-block").close();
     openSettings();
   });
-  // 설정 창을 닫으면 아직 맞지 않는 서버라면 막는 창을 다시 띄운다.
+  // If the settings window is closed while the server still does not match, the blocking window is shown again.
   $("settings").addEventListener("close", showApiBlock);
 
   function onRelay({ payload }) {
@@ -940,13 +940,13 @@
     }
     store.apply(ev);
     if (ev.type === "done") loadUsageLine();
-    // 글 조각은 화면 일부만 다시 그린다.
+    // Text fragments redraw only part of the screen.
     if (ev.type === "text") {
       if (store.open && store.open.id === ev.id) renderChat();
     } else render();
   }
 
-  // ---- 첨부 ----
+  // ---- Attachments ----
   function basename(path) {
     return String(path).split(/[\\/]/).pop() || "파일";
   }
@@ -998,7 +998,7 @@
     if (!item.id) item.error = "올리지 못했습니다.";
   }
 
-  // 파일 선택 창이나 끌어놓기로 들어온 파일을 올린다. 올리는 동안 칩에 상태가 보인다.
+  // Uploads files that come in through the file picker or drag-and-drop. The chip shows the status while it uploads.
   function reserve(count) {
     const problem = Airis.attachmentProblem(files.length + count, []);
     if (problem) showError(problem);
@@ -1053,7 +1053,7 @@
     renderFiles();
   }
 
-  // 받은 첨부: 이미지는 큰 보기, 나머지는 저장 폴더에 받아 안전한 것만 연다.
+  // Received attachments: images open in the large view; the rest are saved to the save folder, and only safe ones are opened.
   async function quicklookServer(a) {
     showError("");
     try {
@@ -1126,7 +1126,7 @@
   });
   listen("files-dropped", ({ payload }) => addPaths(payload));
 
-  // ---- 입력 ----
+  // ---- Input ----
   function grow() {
     const input = $("input");
     input.style.height = "auto";
@@ -1176,7 +1176,7 @@
       try {
         localStorage.setItem(SIDE_KEY, String(parseInt($("side").style.width, 10)));
       } catch (err) {
-        // 저장이 안 돼도 너비는 이번 실행 동안 유지된다
+        // Even if saving fails, the width is kept for the rest of this run.
       }
     };
     document.addEventListener("pointermove", move);
@@ -1212,7 +1212,7 @@
       return;
     }
     const mod = mac ? e.metaKey : e.ctrlKey;
-    // 한글 자판에서도 되도록 글자가 아니라 자리(code)로 본다.
+    // Even with a Hangul keyboard layout, look at the key position (code) rather than the character.
     if (mod && e.code === "KeyN") {
       e.preventDefault();
       if (!dialogOpen()) newChat();
@@ -1226,8 +1226,8 @@
     }
   });
 
-  // ---- 모델 선택 창 ----
-  // 엔진 칸은 목록만 바꾼다. 모델이나 추론을 누르면 바로 적용하고, 엔진은 모델을 고를 때만 바뀐다.
+  // ---- Model picker ----
+  // The engine column only changes the list. Pressing a model or effort applies it immediately; the engine changes only when a model is picked.
   function currentSel() {
     const c = current();
     return c ? { engine: c.engine, model: c.model || "", effort: c.effort || "" } : { ...draft };
@@ -1235,7 +1235,7 @@
 
   function renderPicker() {
     const cur = currentSel();
-    const same = tab === cur.engine; // 보고 있는 엔진이 지금 엔진일 때만 현재 값을 표시한다
+    const same = tab === cur.engine; // only show the current value when the engine being viewed is the current engine
     const c = Airis.choices(catalog, tab, same ? cur.model : "", same ? cur.effort : "");
     for (const b of $("engine-menu").querySelectorAll("[data-engine]")) {
       b.setAttribute("aria-pressed", String(b.dataset.engine === tab));
@@ -1273,7 +1273,7 @@
     renderPicker();
     $("engine-menu").hidden = false;
     $("engine-chip").setAttribute("aria-expanded", "true");
-    // 목록이 새로 오면 항목을 다시 그리므로, 받은 뒤에 포커스를 둔다.
+    // The list is redrawn when it arrives, so focus is placed after it is received.
     loadModels().then(() => {
       if ($("engine-menu").hidden) return;
       const first = $("engine-menu").querySelector(".model.on") || $("engine-menu").querySelector(".model");
@@ -1288,7 +1288,7 @@
     if (refocus) $("engine-chip").focus();
   }
 
-  // 고른 뒤에도 창을 열어 둔다(모델과 추론을 이어서 고른다). 바깥을 누르거나 Esc 로 닫는다.
+  // Stays open after a pick (to keep choosing model and effort). Closes when clicking outside or pressing Esc.
   async function applyPick(next) {
     showError("");
     const cur = currentSel();
@@ -1300,7 +1300,7 @@
       redrawPicker();
       return;
     }
-    $("engine-menu").inert = true; // 바뀌는 동안 옛 선택지로 다시 누르지 않게 한다
+    $("engine-menu").inert = true; // prevents pressing an old option again while this changes
     try {
       const info = await invoke("switch_engine", { id: c.id, engine: next.engine, model: next.model || null, effort: next.effort || null });
       store.forgetMeta(c.id);
@@ -1327,7 +1327,7 @@
     try {
       next = await invoke("list_models");
     } catch {
-      next = {}; // 목록이 없는 서버: 기본값만
+      next = {}; // server with no list: defaults only
     }
     if (at !== epoch) return;
     catalog = next || {};
@@ -1344,7 +1344,7 @@
     tab = seg.dataset.engine;
     renderPicker();
   });
-  // 방향키로 옮기고, Enter(버튼의 기본 동작)로 고른다.
+  // Moves with the arrow keys and picks with Enter (the button's default action).
   $("engine-menu").addEventListener("keydown", (e) => {
     const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
     if (!step) return;
@@ -1356,7 +1356,7 @@
     items[at < 0 ? (step > 0 ? 0 : n - 1) : (at + step + n) % n].focus();
   });
 
-  // ---- 사용량 화면 ----
+  // ---- Usage screen ----
   function usageCard(provider) {
     const card = el("article", "usage-card " + provider.engine);
     const head = el("div", "usage-head");
@@ -1452,7 +1452,7 @@
 
   $("open-usage").addEventListener("click", () => (usageOpen ? leaveUsage() : openUsage()));
 
-  // 문서 화면이 뜨면 대화 화면을 가리고, 닫히면 되돌린다(docs.js가 알린다).
+  // When the docs screen appears, it covers the conversation screen; it is restored when closed (docs.js notifies).
   document.addEventListener("docs-open", () => {
     docsOpen = true;
     renderSide();
@@ -1471,17 +1471,17 @@
     renderUsageLine();
   });
   $("usage-refresh").addEventListener("click", () => loadUsage(true));
-  // 앱이 다시 앞으로 올 때만 새로 읽는다. 주기적으로 묻지 않는다.
-  // 앞으로 돌아올 때마다 API 버전과 연결을 다시 확인한다.
+  // Reloads only when the app comes back to the front. It does not ask periodically.
+  // Rechecks the API version and the connection every time the app comes back to the front.
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) return;
     if (hasServer) connect();
     if (usageOpen) loadUsage(false);
-    // 1시간에 한 번 이하로만 서버에 묻는다(명세).
+    // Asks the server at most once an hour (per spec).
     checkUpdate(false);
   });
 
-  // ---- 자동 업데이트 (Windows, macOS): 띠와 설정 화면 ----
+  // ---- Auto-update (Windows, macOS): banner and settings screen ----
   const UPDATE_TEXT = {
     none: "최신 버전을 쓰고 있습니다.",
     downloading: "새 버전을 받는 중입니다.",
@@ -1511,7 +1511,7 @@
     try {
       renderUpdate(await invoke("check_update", { force }));
     } catch {
-      // 업데이트 확인이 실패해도 앱은 그대로 쓴다.
+      // Even if the update check fails, the app keeps working as before.
     }
   }
   listen("update", ({ payload }) => renderUpdate(payload));
@@ -1520,12 +1520,12 @@
     try {
       await invoke("apply_update");
     } catch {
-      // 실패 이유는 교체 쪽이 상태의 message 로 남긴다.
+      // The reason for a failure is left in the state's message by the replacement side.
       renderUpdate(await invoke("update_status").catch(() => null));
     }
   });
 
-  // ---- 설정 ----
+  // ---- Settings ----
   async function openSettings(message) {
     const s = await invoke("get_settings");
     $("server").value = s.server;
@@ -1545,7 +1545,7 @@
       $("settings-error").hidden = false;
       return;
     }
-    // 새 주소는 다시 확인해야 하므로 옛 판정은 버린다.
+    // A new address must be checked again, so the old verdict is discarded.
     blocked = null;
     hasServer = true;
     $("settings").close();
@@ -1556,7 +1556,7 @@
     showError("");
     render();
     connect();
-    // 새 서버에서 업데이트도 바로 확인한다(처음 설정할 때 시작 때의 확인은 서버가 없었다).
+    // Also checks for updates right away on the new server (at first setup there was no server for the startup check).
     checkUpdate(true);
   });
 

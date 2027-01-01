@@ -1,7 +1,7 @@
 import AirisCore
 import SwiftUI
 
-/// "1분 35초" or "35초".
+/// Formats as "N min N sec" or "N sec" (the UI strings are in Korean).
 func durationText(_ seconds: Int64) -> String {
     seconds >= 60 ? "\(seconds / 60)분 \(seconds % 60)초" : "\(seconds)초"
 }
@@ -153,7 +153,7 @@ private struct PickedAgent: Identifiable {
     let id: String
 }
 
-/// "모두 N개" and the counts by state. 실패 shows only when something failed.
+/// "Total N" chip (Korean UI text) and counts by state. The failed count shows only when something failed.
 private struct SummaryChips: View {
     let tree: AgentTree
 

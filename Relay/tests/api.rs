@@ -1,5 +1,5 @@
-//! 가짜 starter로 HTTP 층을 시험한다. 진짜 CLI와 네트워크는 쓰지 않는다.
-//! 토큰은 없다. 접근은 상대 주소(루프백, Tailscale)와 브라우저 요청 검사로 막는다.
+//! Exercises the HTTP layer with a fake starter. Does not use the real CLI or the network.
+//! No token. Access is guarded by relative addresses (loopback, Tailscale) and browser-request checks.
 use std::net::{IpAddr, SocketAddr};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -22,14 +22,14 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, sleep, timeout};
 use tower::ServiceExt;
 
-/// 기본 Host 헤더에 덧붙인 헤더 목록.
+/// Extra headers added to the default Host header.
 fn with<'a>(extra: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
     let mut all = vec![("host", BIND)];
     all.extend_from_slice(extra);
     all
 }
 
-/// 서버가 묶은 주소. 실제로 열지는 않고, Host 검사에 쓴다.
+/// The address the server is bound to. It is not actually opened; it is used for the Host check.
 const BIND: &str = "127.0.0.1:18788";
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -42,7 +42,7 @@ fn temp() -> PathBuf {
     dir
 }
 
-/// 받은 말을 그대로 답하는 어댑터.
+/// An adapter that echoes back the text it receives.
 fn echo() -> Starter {
     Arc::new(|_, _| {
         Box::pin(async {
@@ -103,8 +103,8 @@ fn rig() -> Rig {
 }
 
 impl Rig {
-    /// 실제 클라이언트처럼 보낸다. Host는 묶은 주소이고, 본문이 있으면 JSON과 Content-Length를 단다.
-    /// `auth`는 옛 클라이언트가 보내는 Authorization이며 무시되어야 한다.
+    /// Sends like a real client. Host is the bound address, and if there is a body, adds JSON and Content-Length.
+    /// `auth` is the Authorization sent by old clients; it must be ignored.
     async fn raw(
         &self,
         method: &str,
@@ -125,7 +125,7 @@ impl Rig {
         self.send(method, path, &headers, ip, body).await
     }
 
-    /// 헤더를 그대로 보낸다. 브라우저 흉내나 Host가 없는 요청을 만들 때 쓴다.
+    /// Sends the headers as given. Used to build requests that imitate a browser or have no Host.
     async fn send(
         &self,
         method: &str,
@@ -153,14 +153,14 @@ impl Rig {
     async fn stream(&self, path: &str) -> (StatusCode, BodyDataStream) {
         let (status, _, out) = self.raw("GET", path, None, [127, 0, 0, 1], "").await;
         let mut stream = out.into_data_stream();
-        // 대화 이벤트 흐름은 열자마자 한 줄을 보낸다(iOS가 연결이 열린 것을 알 수 있어야 한다).
+        // The conversation event stream sends one line right after opening (iOS must be able to tell the connection is open).
         if status == StatusCode::OK && path.starts_with("/v1/events") {
             assert_eq!(chunk(&mut stream).await, ": connected\n\n");
         }
         (status, stream)
     }
 
-    /// 본문이 그대로인 요청(파일 올리기). 길이와 종류를 헤더로 단다.
+    /// A request with a raw body (file upload). Length and type are set in the headers.
     async fn bytes(
         &self,
         method: &str,
@@ -207,7 +207,7 @@ async fn event(stream: &mut BodyDataStream) -> Value {
 #[tokio::test]
 async fn no_token_and_old_authorization_is_ignored() {
     let rig = rig();
-    // 옛 클라이언트의 Authorization은 맞든 틀리든 무시한다. 헤더가 없어도 된다.
+    // An old client's Authorization is ignored whether it is correct or not. The header may be absent.
     for auth in [None, Some("Bearer wrong"), Some("Bearer abcdefghijklmnopqrstuvwxyz234567"), Some("Basic eHg=")] {
         let (status, headers, _) = rig.raw("GET", "/v1/conversations", auth, [127, 0, 0, 2], "").await;
         assert_eq!(status, StatusCode::OK, "{auth:?}");
@@ -232,7 +232,7 @@ async fn peer_must_be_loopback_or_tailscale_on_every_route() {
             assert_eq!(status, StatusCode::FORBIDDEN, "{ip} {path}");
         }
     }
-    // 루프백과 Tailscale(IPv4, IPv6, IPv4가 씌워진 IPv6)은 받는다.
+    // Loopback and Tailscale (IPv4, IPv6, and IPv4-mapped IPv6) are accepted.
     let allowed: [IpAddr; 5] = [
         "127.0.0.1".parse().unwrap(),
         "::1".parse().unwrap(),
@@ -252,7 +252,7 @@ async fn peer_must_be_loopback_or_tailscale_on_every_route() {
 async fn browser_requests_are_refused() {
     let rig = rig();
     let ip = [127, 0, 0, 1];
-    // 교차 출처 요청과 페이지에서 나온 요청.
+    // Cross-origin requests and requests coming from a page.
     for extra in [
         vec![("origin", "https://evil.example")],
         vec![("origin", "null")],
@@ -266,13 +266,13 @@ async fn browser_requests_are_refused() {
             assert_eq!(status, StatusCode::FORBIDDEN, "{extra:?} {path}");
         }
     }
-    // Host가 묶은 주소가 아니면(DNS 재결합 포함) 거절한다.
+    // Rejects requests whose Host is not the bound address (including DNS rebinding).
     for bad_host in [Some("evil.example:18788"), Some("127.0.0.1"), Some("127.0.0.1:80"), Some("127.0.0.2:18788"), None] {
         let headers: Vec<(&str, &str)> = bad_host.map(|h| ("host", h)).into_iter().collect();
         let (status, ..) = rig.send("GET", "/v1/conversations", &headers, ip, "").await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{bad_host:?}");
     }
-    // 본문이 있는데 JSON이 아니면 415. 헤더가 없어도 마찬가지다.
+    // A non-JSON body gets 415. Same when the header is absent.
     let body = r#"{"engine":"claude"}"#;
     let len = body.len().to_string();
     for content_type in [Some("text/plain"), Some("application/x-www-form-urlencoded"), None] {
@@ -283,13 +283,13 @@ async fn browser_requests_are_refused() {
         let (status, ..) = rig.send("POST", "/v1/conversations", &with(&extra), ip, body).await;
         assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{content_type:?}");
     }
-    // Transfer-Encoding으로 온 본문도 같다.
+    // Same for a body sent with Transfer-Encoding.
     let (status, ..) = rig.send("POST", "/v1/conversations", &with(&[("transfer-encoding", "chunked"), ("content-type", "text/plain")]), ip, body).await;
     assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
-    // 같은 헤더가 두 번 오면 거절한다.
+    // Rejects the same header sent twice.
     let (status, ..) = rig.send("GET", "/v1/conversations", &[("host", BIND), ("host", BIND)], ip, "").await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    // 브라우저 흉내라도 Origin이 없고 Sec-Fetch-Site가 none이면 된다.
+    // Even a browser-like request is fine if it has no Origin and Sec-Fetch-Site is none.
     let (status, ..) = rig.send("GET", "/v1/conversations", &with(&[("sec-fetch-site", "none")]), ip, "").await;
     assert_eq!(status, StatusCode::OK);
 }
@@ -299,7 +299,7 @@ async fn normal_requests_pass_the_browser_checks() {
     let rig = rig();
     let ip = [127, 0, 0, 1];
     let id = rig.create().await;
-    // 앱이 보내는 모양: JSON 본문(charset 붙은 것도), 빈 본문의 POST, 빈 JSON 본문의 POST, 본문 없는 DELETE.
+    // Shapes the app sends: a JSON body (including with charset), a POST with an empty body, a POST with an empty JSON body, and a DELETE without a body.
     let json_charset = [("host", BIND), ("content-type", "application/json; charset=utf-8")];
     let body = r#"{"text":"안녕"}"#;
     let length = body.len().to_string();
@@ -307,14 +307,14 @@ async fn normal_requests_pass_the_browser_checks() {
     with_length.push(("content-length", length.as_str()));
     let (status, _, out) = rig.send("POST", &format!("/v1/conversations/{id}/messages"), &with_length, ip, body).await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&to_bytes(out, 1 << 20).await.unwrap()));
-    // OkHttp는 빈 본문에도 application/json을 붙이고 Content-Length: 0을 보낸다.
+    // OkHttp adds application/json even to an empty body and sends Content-Length: 0.
     let zero = [("host", BIND), ("content-type", "application/json"), ("content-length", "0")];
     let (status, ..) = rig.send("POST", &format!("/v1/conversations/{id}/interrupt"), &zero, ip, "").await;
     assert_eq!(status, StatusCode::OK);
-    // 본문 없는 POST(Content-Type 없음)도 된다.
+    // A POST without a body (no Content-Type) is also accepted.
     let (status, ..) = rig.send("POST", &format!("/v1/conversations/{id}/interrupt"), &[("host", BIND)], ip, "").await;
     assert_eq!(status, StatusCode::OK);
-    // 휴대폰 브라우저에서 주소를 직접 친 APK 내려받기.
+    // Downloading the APK by typing the address directly into a phone browser.
     let (status, ..) = rig.send("GET", "/apk", &[("host", BIND), ("sec-fetch-site", "none")], ip, "").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, ..) = rig.send("DELETE", &format!("/v1/conversations/{id}"), &[("host", BIND)], ip, "").await;
@@ -409,17 +409,17 @@ async fn stream_eviction_lag_and_stop() {
         assert_eq!(status, StatusCode::OK);
         streams.push(stream);
     }
-    // 아홉 번째는 가장 오래된 것만 끝낸다.
+    // On the ninth, only the oldest one is ended.
     let (status, mut slow) = rig.stream("/v1/events").await;
     assert_eq!(status, StatusCode::OK);
     assert!(timeout(WAIT, streams[0].next()).await.expect("oldest not ended").is_none());
     assert!(timeout(Duration::from_millis(100), streams[1].next()).await.is_err());
-    // 끝난 흐름의 자리는 다시 비므로, 하나를 닫고 새로 열면 아무것도 밀려나지 않는다.
+    // A finished stream frees its slot, so closing one and opening a new one pushes nothing out.
     drop(streams.pop());
     let _another = rig.stream("/v1/events").await;
     assert!(timeout(Duration::from_millis(100), streams[1].next()).await.is_err());
 
-    // 읽지 않는 동안 알림이 넘쳐도 관리자는 멈추지 않는다.
+    // Even if notifications pile up while nobody reads them, the manager does not stop.
     timeout(Duration::from_secs(120), async {
         for _ in 0..1100 {
             rig.manager.create(Engine::Claude, None, None, None).await.unwrap();
@@ -456,7 +456,7 @@ async fn apk() {
     drop(open);
     assert_eq!(rig.raw("GET", "/apk", None, [127, 0, 0, 3], "").await.0, StatusCode::OK);
 
-    // 링크와 폴더는 내지 않는다.
+    // Links and folders are not emitted.
     let apk = rig.dir.join("airis.apk");
     std::fs::rename(&apk, rig.dir.join("real")).unwrap();
     std::os::unix::fs::symlink(rig.dir.join("real"), &apk).unwrap();
@@ -482,7 +482,7 @@ async fn models() {
         {"modelId": "g2", "name": "G Two", "_meta": {"reasoningEfforts": [{"id": "low"}, {"id": "max"}]}},
         {"modelId": "g1"},
     ]}}}});
-    // 답한 뒤에도 끝나지 않는 CLI. 딸린 프로세스까지 정리해야 한다.
+    // A CLI that does not exit even after answering. Its child processes must be cleaned up too.
     script(
         rig.dir.join("grok"),
         &format!("read line\necho noise\necho '{reply}'\nsleep 60 & echo $! > grok-child\nwait"),
@@ -508,7 +508,7 @@ async fn models() {
         got["grok"],
         json!([{"id": "g2", "label": "G Two", "efforts": ["low", "max"]}, {"id": "g1", "label": "g1", "efforts": []}])
     );
-    // 기억해 둔 것을 다시 준다.
+    // Returns what was remembered.
     assert_eq!(rig.call("GET", "/v1/models", "").await.1, got);
     assert_eq!(std::fs::read_to_string(rig.dir.join("claude-runs")).unwrap(), "run\n");
     if let Ok(pid) = std::fs::read_to_string(rig.dir.join("grok-child")) {
@@ -545,7 +545,7 @@ async fn usage_route() {
 #[tokio::test]
 async fn models_unknown() {
     let rig = rig();
-    // claude는 없고, grok은 답하지 않고, codex 파일은 깨졌다.
+    // claude is missing, grok does not answer, and the codex file is broken.
     script(rig.dir.join("grok"), "exec sleep 60");
     std::fs::write(rig.dir.join("models_cache.json"), "{").unwrap();
     let (status, got) = rig.call("GET", "/v1/models", "").await;
@@ -613,14 +613,14 @@ async fn attachments_upload_download_and_send() {
     assert_eq!(headers["content-type"], "application/octet-stream");
     assert_eq!(headers["content-disposition"], "attachment; filename*=UTF-8''%EB%A9%94%EB%AA%A8.txt");
     assert_eq!(headers["cache-control"], "no-store");
-    // 경로를 흉내 낸 번호와 없는 번호는 찾지 못한다.
+    // A number imitating a path and a nonexistent number are not found.
     for path in ["/v1/attachments/%2E%2E%2Fx".to_string(), format!("/v1/attachments/{}", "0".repeat(32))] {
         let (status, _, body) = rig.bytes("GET", &path, None, &[], Vec::new()).await;
         let error: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!((status, error["error"].as_str()), (StatusCode::NOT_FOUND, Some("not_found")), "{path}");
     }
 
-    // 이름에 경로가 있어도 저장 위치는 번호 폴더 안이다.
+    // Even if the name contains a path, it is stored inside the number's folder.
     let (_, _, body) = rig.bytes("POST", "/v1/attachments?name=..%2F..%2Fetc%2Fpasswd", octet, &[], b"x".to_vec()).await;
     let tricky: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(tricky["name"], "../../etc/passwd");
@@ -629,7 +629,7 @@ async fn attachments_upload_download_and_send() {
     let stored: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(stored.len(), 2, "{stored:?}");
 
-    // 본문 종류, 빈 파일, 크기 한도.
+    // Body type, empty file, size limit.
     let (status, _, _) = rig.bytes("POST", upload, Some("application/json"), &[], b"{}".to_vec()).await;
     assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
     let (status, _, _) = rig.bytes("POST", upload, None, &[], b"x".to_vec()).await;
@@ -642,7 +642,7 @@ async fn attachments_upload_download_and_send() {
     let (status, _, body) = rig.bytes("POST", upload, octet, &[], vec![7; limit + 1]).await;
     assert_eq!((status, serde_json::from_slice::<Value>(&body).unwrap()["error"].as_str()), (StatusCode::PAYLOAD_TOO_LARGE, Some("too_large")));
 
-    // 브라우저에서 온 요청과 다른 주소에서 온 요청은 막는다.
+    // Requests from a browser and requests from other addresses are blocked.
     let (status, _, _) = rig.bytes("POST", upload, octet, &[("origin", "https://evil.example")], b"x".to_vec()).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _, _) = rig.bytes("GET", &format!("/v1/attachments/{id}"), None, &[("sec-fetch-site", "cross-site")], Vec::new()).await;
@@ -650,7 +650,7 @@ async fn attachments_upload_download_and_send() {
     let (status, _, _) = rig.send("POST", upload, &[("host", BIND), ("content-type", "application/octet-stream"), ("content-length", "1")], [8, 8, 8, 8], "x").await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
-    // 보낼 때 번호로 붙인다. 기록에는 이름과 크기가 남고, CLI에는 경로가 간다.
+    // Attached by number when sending. The history keeps the name and size; the CLI gets the path.
     let conversation = rig.create().await;
     let path = format!("/v1/conversations/{conversation}");
     let messages = format!("{path}/messages");

@@ -1,5 +1,5 @@
-//! 문서(볼트 읽기 전용 보기)의 순수 로직: 경로 규칙, 저장소, 동기화 계획, 폴더, 머리말, 본문 조각, 그래프.
-//! 네트워크와 화면에 기대지 않는다. 약속은 Relay/API.md의 "문서" 절.
+//! Pure logic for docs (a read-only view of the vault): path rules, storage, sync plan, folders, frontmatter, body chunks, graph.
+//! Does not rely on the network or the screen. The contract is the "Documents" section of Relay/API.md.
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -16,10 +16,10 @@ pub const DEFAULT_NODE_SIZE: u32 = 15;
 pub const ROOT_NOTE: &str = "Airis";
 const DOC_EXTENSIONS: [&str; 6] = ["md", "png", "jpg", "jpeg", "gif", "webp"];
 const RING: f64 = 95.0;
-/// 위키링크 대상은 링크 주소에 이 접두사를 붙여 담는다.
+/// Wikilink targets are stored by putting this prefix in front of the link address.
 pub const WIKI_PREFIX: &str = "wiki:";
 
-/// 서버 목록의 한 항목. `files`와 저장본 목록이 같은 모양이다.
+/// One item in the server list. `files` and the saved-copy list have the same shape.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Entry {
     pub path: String,
@@ -30,7 +30,7 @@ pub struct Entry {
     pub modified: i64,
 }
 
-/// `GET /v1/docs`의 답.
+/// Reply of `GET /v1/docs`.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Manifest {
     #[serde(default)]
@@ -43,9 +43,9 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-// ---- 경로 ----
+// ---- Paths ----
 
-/// 목록에 들어갈 수 있는 상대 경로인가. 서버와 같은 규칙이며, 받은 목록을 거르는 데 쓴다.
+/// Whether this is a relative path allowed in the list. Same rule as the server; used to filter the received list.
 pub fn is_safe(path: &str) -> bool {
     if path.is_empty() || path.starts_with('/') || path.contains(['\\', '\0', ':']) {
         return false;
@@ -68,7 +68,7 @@ pub fn name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// 확장자를 뺀 이름. `폴더/노트.md` -> `노트`.
+/// Name without the extension. `folder/note.md` -> `note`.
 pub fn stem(path: &str) -> &str {
     let n = name(path);
     match n.rfind('.') {
@@ -90,7 +90,7 @@ pub fn is_image(path: &str) -> bool {
     !is_note(path) && path != GRAPH_FILE && is_safe(path)
 }
 
-/// 그림 종류에 맞는 Content-Type.
+/// Content-Type that matches the image kind.
 pub fn mime_of(path: &str) -> &'static str {
     match name(path).rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
         "png" => "image/png",
@@ -101,9 +101,9 @@ pub fn mime_of(path: &str) -> &'static str {
     }
 }
 
-// ---- 저장소 ----
+// ---- Storage ----
 
-/// 저장본 목록. 파일과 같은 폴더의 `.manifest.json`에 둔다(점으로 시작해 볼트 경로와 겹치지 않는다).
+/// Saved-copy list. Kept as `.manifest.json` in the same folder as the files (it starts with a dot so it cannot collide with vault paths).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
     pub synced_at: i64,
@@ -114,7 +114,7 @@ pub struct State {
 const STATE_NAME: &str = ".manifest.json";
 const STAGING: &str = ".staging";
 
-/// 앱 전용 저장소. 파일은 임시 이름으로 쓴 뒤 이름을 바꾼다. 경로는 `is_safe`를 통과한 것만 받는다.
+/// App-only storage. Files are written under a temporary name and then renamed. Only paths that pass `is_safe` are accepted.
 pub struct Store {
     root: PathBuf,
 }
@@ -143,7 +143,7 @@ impl Store {
         self.resolve(rel).map(|p| p.is_file()).unwrap_or(false)
     }
 
-    /// 받은 내용을 임시 자리에 둔다. 모두 받은 뒤 `commit`으로 옮긴다.
+    /// Puts received content in a temporary place. After everything is received, it is moved over with `commit`.
     pub fn stage(&self, index: usize, bytes: &[u8]) -> io::Result<PathBuf> {
         let dir = self.root.join(STAGING);
         fs::create_dir_all(&dir)?;
@@ -152,7 +152,7 @@ impl Store {
         Ok(path)
     }
 
-    /// 임시 자리의 파일을 `rel`로 옮긴다. 이름 바꾸기라 읽는 쪽은 옛 내용이나 새 내용 중 하나만 본다.
+    /// Moves the temporary file to `rel`. Since this is a rename, a reader sees either the old content or the new content.
     pub fn commit(&self, staged: &Path, rel: &str) -> io::Result<()> {
         let target = self.resolve(rel)?;
         if let Some(parent) = target.parent() {
@@ -161,7 +161,7 @@ impl Store {
         fs::rename(staged, target)
     }
 
-    /// 파일을 지우고, 비게 된 폴더는 저장소 루트 전까지 지운다.
+    /// Deletes a file. Folders left empty are deleted up to the storage root.
     pub fn delete(&self, rel: &str) -> io::Result<()> {
         let target = self.resolve(rel)?;
         match fs::remove_file(&target) {
@@ -201,12 +201,12 @@ impl Store {
     }
 }
 
-// ---- 동기화 계획 ----
+// ---- Sync plan ----
 
-/// 목록 차이로 정한 일. 받을 것, 그대로 둘 것 수, 지울 경로.
+/// What to do, decided from the list difference: paths to download, the number to keep as they are, and paths to delete.
 #[derive(Debug, Default, PartialEq)]
 pub struct SyncPlan {
-    /// 안전한 경로만, 경로 순서대로, 중복 없이.
+    /// Only safe paths, in path order, without duplicates.
     pub safe: Vec<Entry>,
     pub fetch: Vec<Entry>,
     pub unchanged: usize,
@@ -214,7 +214,7 @@ pub struct SyncPlan {
     pub skipped: usize,
 }
 
-/// 옛 저장본과 서버 목록을 맞춘다. 해시가 같고 파일이 있으면 받지 않는다.
+/// Matches the old saved copy with the server list. If the hash is the same and the file exists, it is not downloaded.
 pub fn plan_sync(previous: &[Entry], remote: &[Entry], present: impl Fn(&str) -> bool) -> SyncPlan {
     let mut seen = HashSet::new();
     let mut safe: Vec<Entry> = remote
@@ -245,13 +245,13 @@ pub fn plan_sync(previous: &[Entry], remote: &[Entry], present: impl Fn(&str) ->
     SyncPlan { safe, fetch, unchanged, remove, skipped }
 }
 
-// ---- 폴더와 첫 화면 ----
+// ---- Folders and home screen ----
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FolderItem {
     pub path: String,
     pub name: String,
-    /// 하위 전체의 노트 수.
+    /// Number of notes in the whole subtree.
     pub count: usize,
 }
 
@@ -262,7 +262,7 @@ pub struct Listing {
     pub notes: Vec<Entry>,
 }
 
-/// 한 폴더의 직속 하위 폴더와 직속 노트. `folder`가 빈 문자열이면 볼트 루트.
+/// Direct subfolders and direct notes of one folder. If `folder` is an empty string, it is the vault root.
 pub fn list_folder(entries: &[Entry], folder: &str) -> Listing {
     let prefix = if folder.is_empty() { String::new() } else { format!("{folder}/") };
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
@@ -295,7 +295,7 @@ pub struct Shortcuts {
     pub hold: Option<Entry>,
 }
 
-/// 첫 화면 바로가기: "진행 중" 폴더의 노트, "계획" 또는 "40 Roadmap" 폴더의 노트, `00 Home/보류.md`.
+/// Home screen shortcuts: notes in the "진행 중" (in progress) folder, notes in the "계획" (plan) or "40 Roadmap" folder, and `00 Home/보류.md`.
 pub fn shortcuts(entries: &[Entry]) -> Shortcuts {
     let mut notes: Vec<Entry> = entries.iter().filter(|e| is_note(&e.path)).cloned().collect();
     notes.sort_by(|a, b| a.path.cmp(&b.path));
@@ -310,7 +310,7 @@ pub fn shortcuts(entries: &[Entry]) -> Shortcuts {
     }
 }
 
-/// 위키링크 대상 이름을 노트로 찾는다. 같은 이름이면 경로 순서가 앞선 것, 없으면 대소문자를 무시한다.
+/// Finds a note by wikilink target name. If several have the same name, the one earlier in path order wins; if none match exactly, case is ignored.
 pub fn find_note<'a>(target: &str, entries: &'a [Entry]) -> Option<&'a Entry> {
     let base = note_base(target);
     let mut notes: Vec<&Entry> = entries.iter().filter(|e| is_note(&e.path)).collect();
@@ -322,7 +322,7 @@ pub fn find_note<'a>(target: &str, entries: &'a [Entry]) -> Option<&'a Entry> {
         .copied()
 }
 
-/// 그림 이름으로 그림 파일을 찾는다(경로가 섞여도 됨).
+/// Finds an image file by its name (paths may be mixed).
 pub fn find_image<'a>(name_or_path: &str, entries: &'a [Entry]) -> Option<&'a Entry> {
     let base = name_or_path.trim().rsplit('/').next().unwrap_or("").trim();
     let mut images: Vec<&Entry> = entries.iter().filter(|e| is_image(&e.path)).collect();
@@ -343,9 +343,9 @@ fn note_base(target: &str) -> String {
     }
 }
 
-// ---- 머리말과 본문 ----
+// ---- Frontmatter and body ----
 
-/// 맨 위 `---` 머리말을 떼어 낸다. `키: 값` 줄만 읽고, 머리말이 없거나 닫히지 않으면 본문은 그대로다.
+/// Strips the `---` frontmatter at the top. Only `key: value` lines are read. If there is no frontmatter or it is not closed, the body stays as it is.
 pub fn split_frontmatter(text: &str) -> (BTreeMap<String, String>, String) {
     let text = text.replace("\r\n", "\n");
     let lines: Vec<&str> = text.split('\n').collect();
@@ -366,17 +366,17 @@ pub fn split_frontmatter(text: &str) -> (BTreeMap<String, String>, String) {
     (meta, lines[end + 1..].join("\n"))
 }
 
-/// 머리말 node_size. 없거나 숫자가 아니면 None, 숫자면 1~100으로 제한한다.
+/// Frontmatter node_size. None if missing or not a number; if a number, it is limited to 1~100.
 pub fn node_size_of(meta: &BTreeMap<String, String>) -> Option<u32> {
     meta.get("node_size").and_then(|v| v.parse::<i64>().ok()).map(|n| n.clamp(1, 100) as u32)
 }
 
-/// 점 반지름 = 3 + size * 0.09.
+/// Dot radius = 3 + size * 0.09.
 pub fn node_radius(size: u32) -> f64 {
     3.0 + size.clamp(1, 100) as f64 * 0.09
 }
 
-/// 코드 블록 바깥의 줄만 돌려 준다(위키링크와 그림 표기를 셀 때 코드 안을 무시한다).
+/// Returns only the lines outside code blocks (code is ignored when counting wikilinks and image syntax).
 fn prose_lines(body: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut in_fence = false;
@@ -395,7 +395,7 @@ fn is_fence(line: &str) -> bool {
     t.starts_with("```") || t.starts_with("~~~")
 }
 
-/// `[[...]]` 조각을 찾는다. 반환은 (시작, 끝 바로 뒤, 안쪽 글). `![[`는 따로 다룬다.
+/// Finds a `[[...]]` chunk. Returns (start, end just after it, inner text). `![[` is handled separately.
 fn bracket_spans(line: &str, bang: bool) -> Vec<(usize, usize, String)> {
     let mut out = Vec::new();
     let mut from = 0;
@@ -418,7 +418,7 @@ fn bracket_spans(line: &str, bang: bool) -> Vec<(usize, usize, String)> {
     out
 }
 
-/// 본문의 위키링크 대상들(그림 삽입 제외, 코드 블록 제외).
+/// Wikilink targets in the body (image embeds and code blocks excluded).
 pub fn wiki_targets(body: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in prose_lines(body) {
@@ -432,7 +432,7 @@ pub fn wiki_targets(body: &str) -> Vec<String> {
     out
 }
 
-/// 본문 조각. 마크다운 나무이거나 그림 하나.
+/// Body chunk: either a markdown tree or a single image.
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(tag = "k", rename_all = "lowercase")]
 pub enum Block {
@@ -444,7 +444,7 @@ pub enum Block {
     },
 }
 
-/// `[[대상|표시]]`를 마크다운 링크 `[표시](wiki:대상)`로 바꾼다. 대상은 퍼센트 인코딩한다.
+/// Turns `[[target|label]]` into the markdown link `[label](wiki:target)`. The target is percent-encoded.
 fn wiki_to_markdown(line: &str) -> String {
     let mut out = String::new();
     let mut at = 0;
@@ -472,7 +472,7 @@ fn encode_target(s: &str) -> String {
     out
 }
 
-/// 본문을 마크다운 조각과 그림 조각으로 나눈다. 코드 블록 안의 표기는 글자 그대로 둔다.
+/// Splits the body into markdown chunks and image chunks. Markup inside code blocks is left as it is.
 pub fn parse_body(body: &str) -> Vec<Block> {
     let mut out = Vec::new();
     let mut segment = String::new();
@@ -495,7 +495,7 @@ pub fn parse_body(body: &str) -> Vec<Block> {
             segment.push('\n');
             continue;
         }
-        // 그림이 있는 줄: 그림 앞뒤의 글은 조각으로 나누고 그림을 따로 넣는다.
+        // A line with an image: the text before and after the image becomes chunks, and the image is added separately.
         let mut at = 0;
         let mut text = String::new();
         for (start, end, inner) in bracket_spans(line, true) {
@@ -522,7 +522,7 @@ pub fn parse_body(body: &str) -> Vec<Block> {
     out
 }
 
-// ---- 그래프 설정과 스타일 ----
+// ---- Graph settings and style ----
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct FolderColor {
@@ -550,7 +550,7 @@ pub struct GraphConfig {
     pub notes: BTreeMap<String, NoteStyle>,
 }
 
-/// 설정이 없거나 깨졌으면 기본값(모두 회색)을 돌려 준다.
+/// If the settings are missing or broken, returns the defaults (all gray).
 pub fn parse_graph_config(text: Option<&str>) -> GraphConfig {
     text.and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default()
 }
@@ -561,8 +561,8 @@ fn valid_color(c: Option<&str>) -> Option<String> {
     (hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| format!("#{}", hex.to_ascii_uppercase()))
 }
 
-/// 색: notes > folders(위에서부터, 경로의 폴더 이름과 일치) > default > 회색.
-/// 크기: notes.size > node_size > 15.
+/// Color: notes > folders (top to bottom, matched against the folder name in the path) > default > gray.
+/// Size: notes.size > node_size > 15.
 pub fn resolve_style(name: &str, path: &str, node_size: Option<u32>, cfg: &GraphConfig) -> (String, u32) {
     let note = cfg.notes.get(name);
     let dirs = folders(path);
@@ -583,7 +583,7 @@ pub fn resolve_style(name: &str, path: &str, node_size: Option<u32>, cfg: &Graph
     (color, size)
 }
 
-// ---- 그래프 ----
+// ---- Graph ----
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GraphNode {
@@ -607,8 +607,8 @@ pub struct DocGraph {
     pub edges: Vec<GraphEdge>,
 }
 
-/// 노트들로 그래프를 만든다. 점은 .md 노트, 선은 위키링크(중복과 방향 없이, 자기 자신 제외).
-/// 위치는 결정적이다: 'Airis' 노트를 가운데 두고 BFS 방사형 트리, 연결 안 된 노트는 바깥 원.
+/// Builds the graph from notes. Dots are .md notes, lines are wikilinks (no duplicates or direction; self-links excluded).
+/// Positions are deterministic: the 'Airis' note sits in the center with a BFS radial tree, and unlinked notes go on an outer ring.
 pub fn build_graph(notes: &[(String, String)], cfg: &GraphConfig) -> DocGraph {
     let mut idx: Vec<usize> = (0..notes.len()).filter(|&i| is_note(&notes[i].0)).collect();
     idx.sort_by(|&a, &b| notes[a].0.cmp(&notes[b].0));
@@ -650,7 +650,7 @@ pub fn build_graph(notes: &[(String, String)], cfg: &GraphConfig) -> DocGraph {
     DocGraph { nodes, edges }
 }
 
-/// 방사형 트리 배치. 반환은 노드 번호 순서의 (x, y). 루트가 없으면 모두 바깥 원에 놓는다.
+/// Radial tree layout. Returns (x, y) in node-number order. If there is no root, all nodes are placed on the outer ring.
 pub fn layout_radial(count: usize, edges: &[GraphEdge], root: Option<usize>) -> Vec<(f64, f64)> {
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); count];
     for e in edges {
@@ -709,7 +709,7 @@ pub fn layout_radial(count: usize, edges: &[GraphEdge], root: Option<usize>) -> 
     let rest: Vec<usize> = (0..count).filter(|&v| depth[v] < 0).collect();
     if !rest.is_empty() {
         let max_depth = order.iter().map(|&v| depth[v]).max().unwrap_or(0) as f64;
-        // 점이 많아도 겹치지 않도록 둘레에 맞춰 반지름을 키운다(점당 약 12단위).
+        // So that dots do not overlap when there are many, the radius grows with the circumference (about 12 units per dot).
         let ring = ((max_depth + 1.0) * RING).max(rest.len() as f64 * 12.0 / (2.0 * std::f64::consts::PI));
         for (k, &v) in rest.iter().enumerate() {
             let theta = 2.0 * std::f64::consts::PI * k as f64 / rest.len() as f64 - std::f64::consts::FRAC_PI_2;
@@ -767,7 +767,7 @@ mod tests {
         assert_eq!(plan.fetch, vec![changed, e("new.md")]);
         assert_eq!(plan.remove, vec!["gone.md".to_string()]);
         assert_eq!(plan.skipped, 1);
-        // 파일이 없어졌으면 해시가 같아도 받는다.
+        // If the file is gone, download it even if the hash matches.
         let plan = plan_sync(&previous, &[e("a.md")], |p| p != "a.md");
         assert_eq!(plan.fetch, vec![e("a.md")]);
     }
@@ -844,12 +844,12 @@ mod tests {
         let g2 = build_graph(&notes, &GraphConfig::default());
         assert_eq!(g1, g2);
         assert_eq!(g1.nodes.len(), 4);
-        // Airis-A과 Airis-B만 남는다(A->Airis 같은 중복과 없는 노트 Nope는 세지 않는다).
+        // Only Airis-A and Airis-B remain (duplicates such as A->Airis, and the missing note Nope, are not counted).
         assert_eq!(g1.edges.len(), 2);
         let root = g1.nodes.iter().find(|n| n.name == "Airis").unwrap();
         assert_eq!((root.x, root.y), (0.0, 0.0));
         let alone = g1.nodes.iter().find(|n| n.name == "C").unwrap();
-        // 깊이 1까지라 바깥 원의 반지름은 (1 + 1) * 95 = 190.
+        // The depth is limited to 1, so the outer ring's radius is (1 + 1) * 95 = 190.
         assert!((alone.x.hypot(alone.y) - 190.0).abs() < 1e-6);
     }
 }

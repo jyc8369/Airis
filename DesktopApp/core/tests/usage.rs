@@ -1,9 +1,9 @@
-//! 사용량 응답 해석과 초기화 시각 문구.
+//! Parsing of usage responses and the reset-time text.
 use airis_core::api::Error;
 use airis_core::usage::{Level, level, parse, reset_text, view};
 use serde_json::json;
 
-const NOW: i64 = 1_798_329_600_000; // 2026-12-27 00:00 UTC 근처 (KST 09:00)
+const NOW: i64 = 1_798_329_600_000; // around 2026-12-27 00:00 UTC (KST 09:00)
 
 #[test]
 fn levels_switch_at_80_and_95() {
@@ -19,9 +19,9 @@ fn reset_text_reads_plain_korean() {
     assert_eq!(reset_text(NOW, NOW + 3_600_000), "1시간 뒤 초기화");
     assert_eq!(reset_text(NOW, NOW + 45 * 60_000), "45분 뒤 초기화");
     assert_eq!(reset_text(NOW, NOW + 10_000), "곧 초기화");
-    // 하루 이상이면 날짜. 2026-12-27 09:00 KST + 3일 = 12-30 09:00 + 5시간 = 14:00
+    // A day or more: a date. 2026-12-27 09:00 KST + 3 days = 12-30 09:00, + 5 hours = 14:00
     assert_eq!(reset_text(NOW, NOW + 3 * 86_400_000 + 5 * 3_600_000), "12월 30일 14:00 초기화");
-    // 다음 해 날짜에는 연도를 붙인다.
+    // For a date in the next year, the year is included.
     assert_eq!(reset_text(NOW, NOW + 7 * 86_400_000), "2027년 1월 3일 09:00 초기화");
 }
 

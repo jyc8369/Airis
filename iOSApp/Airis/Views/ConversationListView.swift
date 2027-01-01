@@ -200,7 +200,7 @@ private struct ConversationRow: View {
         .contentShape(Rectangle())
     }
 
-    /// " · 하위 2" while sub-agents of this conversation work.
+    /// " · sub N" (Korean UI text) while sub-agents of this conversation are working.
     private var agentText: String {
         let n = conversation.runningAgents
         return n > 0 ? " · 하위 \(n)" : ""

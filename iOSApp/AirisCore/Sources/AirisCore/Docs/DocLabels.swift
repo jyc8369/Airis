@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-/// 점 이름표: 글자 폭 추정, 말줄임, 자리 찾기, 겹침 정리. 화면에 그리기 전에 AirisCore에서 정한다.
+/// Dot labels: text width estimation, truncation, placement search, overlap cleanup. Decided in AirisCore before drawing on screen.
 public enum DocLabels {
     public static let fontSize: CGFloat = 9
     public static let maxWidth: CGFloat = 90
@@ -9,12 +9,12 @@ public enum DocLabels {
     public static let gap: CGFloat = 2
     static let padding: CGFloat = 6
 
-    /// 이름표를 놓아 볼 자리. 순서대로 아래, 위, 오른쪽, 왼쪽.
+    /// Positions to try for a label, in order: below, above, right, left.
     public enum Side: CaseIterable, Sendable {
         case below, above, right, left
     }
 
-    /// 글자 폭 근사: ASCII 0.6em, 그 밖 1em. 말줄임을 포함해 최대 `maxWidth`.
+    /// Text width estimate: ASCII 0.6em, everything else 1em. Includes the ellipsis; at most \`maxWidth\`.
     public static func width(_ text: String) -> CGFloat {
         min(rawWidth(text) + padding, maxWidth)
     }
@@ -23,7 +23,7 @@ public enum DocLabels {
         text.unicodeScalars.reduce(CGFloat(0)) { $0 + ($1.isASCII ? 0.6 : 1.0) * fontSize }
     }
 
-    /// 폭을 넘는 이름은 "…"으로 줄인다.
+    /// Names wider than the width are shortened with "…".
     public static func display(_ name: String) -> String {
         if rawWidth(name) + padding <= maxWidth { return name }
         var out = ""
@@ -34,7 +34,7 @@ public enum DocLabels {
         return out + "…"
     }
 
-    /// 점 둘레의 한 자리(화면 좌표).
+    /// One position around a dot (screen coordinates).
     public static func rect(name: String, center: CGPoint, radius: CGFloat, side: Side) -> CGRect {
         let w = width(name)
         let h = height
@@ -50,7 +50,7 @@ public enum DocLabels {
         }
     }
 
-    /// 그리는 순서: 강조한 점, 점 크기 큰 것, 이름순.
+    /// Draw order: the highlighted dot, then larger dots, then by name.
     public static func order(_ nodes: [DocGraphNode], selected: Int?) -> [Int] {
         nodes.indices.sorted { a, b in
             if (a == selected) != (b == selected) { return a == selected }
@@ -60,7 +60,7 @@ public enum DocLabels {
         }
     }
 
-    /// 앞에서부터 겹치지 않는 사각형만 고른다. 반환: 고른 인덱스(입력 순서).
+    /// Picks non-overlapping rectangles from the front. Returns the chosen indices (input order).
     public static func pick(_ rects: [CGRect]) -> Set<Int> {
         var placed: [CGRect] = []
         var out = Set<Int>()
@@ -71,9 +71,9 @@ public enum DocLabels {
         return out
     }
 
-    /// 지금 배율과 위치에서 이름을 보여 줄 노드와 그 자리.
-    /// 큰 점부터 네 자리(아래, 위, 오른쪽, 왼쪽)를 차례로 보고, 이미 정한 이름표나 다른 점의 원과 겹치지 않는 첫 자리를 쓴다.
-    /// 강조한 점은 항상 아래에 보인다.
+    /// Nodes whose names are shown at the current scale and position, and their label placement.
+    /// For the largest dots first, tries four positions in turn (below, above, right, left) and uses the first one that does not overlap an already placed label or another dot's circle.
+    /// The highlighted dot's label is always shown below.
     public static func placements(_ nodes: [DocGraphNode], screen: [CGPoint], selected: Int?) -> [Int: Side] {
         let discs = nodes.indices.map { i -> CGRect in
             let r = nodes[i].radius
@@ -100,12 +100,12 @@ public enum DocLabels {
         return out
     }
 
-    /// `placements`에서 보이는 노드만.
+    /// Only the visible nodes in \`placements\`.
     public static func visible(_ nodes: [DocGraphNode], screen: [CGPoint], selected: Int?) -> Set<Int> {
         Set(placements(nodes, screen: screen, selected: selected).keys)
     }
 
-    /// 점과 배치된 이름표 전체가 차지하는 사각형(화면 좌표). 맞춤 배율을 정할 때 쓴다.
+    /// Rectangle covering all dots and placed labels together (screen coordinates). Used when choosing the fit scale.
     public static func extent(_ nodes: [DocGraphNode], screen: [CGPoint]) -> CGRect? {
         var box = CGRect.null
         for i in nodes.indices {

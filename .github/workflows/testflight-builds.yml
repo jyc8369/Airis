@@ -1,4 +1,4 @@
-# 손으로만 실행한다. TestFlight 빌드를 조회하고, 정한 버전의 빌드를 만료시킨다(만료는 되돌릴 수 없다).
+# Run manually only. Looks up TestFlight builds and expires the builds of the chosen version (expiry cannot be undone).
 name: TestFlight builds
 
 on:

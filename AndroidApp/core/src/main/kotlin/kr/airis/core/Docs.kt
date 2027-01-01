@@ -10,15 +10,15 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /**
- * 문서(볼트 읽기 전용 보기)의 순수 로직: 경로 규칙, 머리말, 본문 조각, 그래프.
- * 네트워크와 화면에 기대지 않는다. 약속은 DOCS_SPEC.md와 Relay/API.md의 "문서" 절.
+ * Pure logic for docs (read-only view of the vault): path rules, frontmatter, body fragments, graph.
+ * Does not depend on the network or the screen. The contract is in DOCS_SPEC.md and the "Docs" section of Relay/API.md.
  */
 
 const val GRAPH_FILE = "airis-graph.json"
 const val GRAPH_GRAY = "#8E8E93"
 const val DEFAULT_NODE_SIZE = 15
 const val ROOT_NOTE = "Airis"
-/** 위키링크 대상은 Span.link에 이 접두사를 붙여 담는다. */
+/** Wiki-link targets are stored in Span.link with this prefix. */
 const val WIKI_PREFIX = "wiki:"
 
 private val docExtensions = setOf("md", "png", "jpg", "jpeg", "gif", "webp")
@@ -37,7 +37,7 @@ fun sha256Hex(bytes: ByteArray): String =
     MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
 object DocPaths {
-    /** 목록에 들어갈 수 있는 상대 경로인가. 서버와 같은 규칙이며, 받은 목록을 거르는 데 쓴다. */
+    /** Whether a path is a relative path allowed in the list. Same rules as the server; used to filter the received list. */
     fun isSafe(path: String): Boolean {
         if (path.isEmpty() || path.startsWith('/') || '\\' in path || '\u0000' in path) return false
         if (path == GRAPH_FILE) return true
@@ -54,11 +54,11 @@ object DocPaths {
     fun stem(path: String): String = name(path).substringBeforeLast('.')
 }
 
-// ---- 머리말 ----
+// ---- Frontmatter ----
 
 class SplitDoc(val meta: Map<String, String>, val body: String)
 
-/** 맨 위의 `---` 머리말을 떼어 낸다. 머리말은 `키: 값` 줄만 읽는다. */
+/** Strips the leading --- frontmatter. Only "key: value" lines are read. */
 fun splitFrontmatter(text: String): SplitDoc {
     val lines = text.replace("\r\n", "\n").split('\n')
     if (lines.firstOrNull() != "---") return SplitDoc(emptyMap(), text)
@@ -74,17 +74,17 @@ fun splitFrontmatter(text: String): SplitDoc {
     return SplitDoc(meta, lines.subList(end + 1, lines.size).joinToString("\n"))
 }
 
-/** 머리말 node_size. 없거나 숫자가 아니면 null, 숫자면 1~100으로 제한한다. */
+/** node_size from frontmatter. Null if missing or not a number; if a number, clamped to 1..100. */
 fun nodeSizeOf(meta: Map<String, String>): Int? = meta["node_size"]?.toIntOrNull()?.coerceIn(1, 100)
 
-/** 점 반지름(dp/pt) = 3 + size * 0.09. */
+/** Dot radius (dp/pt) = 3 + size * 0.09. */
 fun nodeRadius(size: Int): Float = 3f + size.coerceIn(1, 100) * 0.09f
 
-// ---- 본문 조각 ----
+// ---- Body fragments ----
 
 sealed interface DocBlock {
     data class Text(val block: Block) : DocBlock
-    /** ![[그림.png|너비]]. width는 dp이며 없으면 null. */
+    /** ![[image.png|width]]. width is in dp, null if absent. */
     data class Image(val name: String, val width: Int?) : DocBlock
 }
 
@@ -92,7 +92,7 @@ private val embed = Regex("""!\[\[([^\[\]]+)]]""")
 private val fenceLine = Regex("""^\s*(```|~~~)""")
 private val wikiLink = Regex("""(?<!!)\[\[([^\[\]|#]+)(?:#[^\[\]|]*)?(?:\|([^\[\]]*))?]]""")
 
-/** 본문을 문단/제목/목록 등과 그림 조각으로 나눈다. 코드 블록 안의 그림 표기는 글자 그대로 둔다. */
+/** Splits the body into paragraph, heading, list and image fragments. Image syntax inside code blocks is kept as-is. */
 fun parseDocBody(body: String): List<DocBlock> {
     val out = mutableListOf<DocBlock>()
     val segment = mutableListOf<String>()
@@ -127,7 +127,7 @@ fun parseDocBody(body: String): List<DocBlock> {
     return out
 }
 
-/** 본문 인라인. [[대상]]과 [[대상|표시]]는 link = WIKI_PREFIX + 대상으로 담는다. */
+/** Body inline. [[target]] and [[target|label]] are stored as link = WIKI_PREFIX + target. */
 fun parseDocInline(text: String, base: Span = Span("")): List<Span> {
     val out = mutableListOf<Span>()
     var at = 0
@@ -142,7 +142,7 @@ fun parseDocInline(text: String, base: Span = Span("")): List<Span> {
     return out
 }
 
-/** 코드 블록을 뺀 본문. 위키링크를 세거나 찾을 때 코드 안의 글자는 무시한다. */
+/** Body with code blocks removed. When counting or finding wiki-links, text inside code is ignored. */
 fun proseOnly(body: String): String {
     val out = StringBuilder()
     var inFence = false
@@ -156,11 +156,11 @@ fun proseOnly(body: String): String {
     return out.toString()
 }
 
-/** 본문의 위키링크 대상들(그림 삽입 제외). */
+/** Wiki-link targets in the body (image embeds excluded). */
 fun wikiTargets(body: String): List<String> =
     wikiLink.findAll(proseOnly(body)).map { it.groupValues[1].trim() }.toList()
 
-/** 위키링크 대상 이름을 노트 경로로 찾는다. 같은 이름이면 경로 순서가 앞선 것. */
+/** Finds a note path from a wiki-link target name. For the same name, the one first in path order wins. */
 fun findNote(target: String, entries: List<DocEntry>): DocEntry? {
     val base = noteBaseName(target)
     val notes = entries.filter { DocPaths.isNote(it.path) }.sortedBy { it.path }
@@ -168,7 +168,7 @@ fun findNote(target: String, entries: List<DocEntry>): DocEntry? {
         ?: notes.firstOrNull { DocPaths.stem(it.path).equals(base, ignoreCase = true) }
 }
 
-/** 그림 이름(경로가 섞여도 됨)으로 그림 파일을 찾는다. */
+/** Finds an image file by its name (the name may include a path). */
 fun findImage(name: String, entries: List<DocEntry>): DocEntry? {
     val base = name.trim().substringAfterLast('/')
     val images = entries.filter { !DocPaths.isNote(it.path) && it.path != GRAPH_FILE }.sortedBy { it.path }
@@ -179,13 +179,13 @@ fun findImage(name: String, entries: List<DocEntry>): DocEntry? {
 private fun noteBaseName(target: String): String =
     target.trim().substringAfterLast('/').let { if (it.endsWith(".md", ignoreCase = true)) it.dropLast(3) else it }
 
-// ---- 폴더 탐색과 첫 화면 바로가기 ----
+// ---- Folder browsing and first-screen shortcuts ----
 
 data class FolderItem(val path: String, val name: String, val count: Int)
 
 data class FolderListing(val path: String, val folders: List<FolderItem>, val notes: List<DocEntry>)
 
-/** 한 폴더의 직속 하위 폴더(안의 노트 수는 하위 전체)와 직속 노트. folder가 ""면 볼트 루트. */
+/** Direct subfolders of one folder (note counts include everything below) and its direct notes. folder "" means the vault root. */
 fun listFolder(entries: List<DocEntry>, folder: String): FolderListing {
     val prefix = if (folder.isEmpty()) "" else "$folder/"
     val counts = LinkedHashMap<String, Int>()
@@ -207,7 +207,7 @@ fun listFolder(entries: List<DocEntry>, folder: String): FolderListing {
 
 data class Shortcuts(val inProgress: List<DocEntry>, val plans: List<DocEntry>, val hold: DocEntry?)
 
-/** 첫 화면의 바로가기. "진행 중" 폴더, "계획" 또는 "40 Roadmap" 폴더, 00 Home/보류.md. */
+/** First-screen shortcuts: the "진행 중" (in progress) folder, the "계획" (plan) or "40 Roadmap" folder, and the "보류" (on hold) note in 00 Home. */
 fun shortcuts(entries: List<DocEntry>): Shortcuts {
     val notes = entries.filter { DocPaths.isNote(it.path) }.sortedBy { it.path }
     return Shortcuts(
@@ -217,7 +217,7 @@ fun shortcuts(entries: List<DocEntry>): Shortcuts {
     )
 }
 
-// ---- 그래프 설정과 스타일 ----
+// ---- Graph settings and styles ----
 
 @Serializable
 data class FolderColor(val match: String = "", val color: String? = null)
@@ -232,7 +232,7 @@ data class GraphConfig(
     val notes: Map<String, NoteStyle> = emptyMap(),
 )
 
-/** 설정 파일이 없거나 깨지면 모든 점이 회색인 설정을 돌려준다. */
+/** If the settings file is missing or broken, returns settings where every dot is gray. */
 fun parseGraphConfig(text: String?): GraphConfig {
     if (text == null) return GraphConfig()
     return runCatching { docJson.decodeFromString(GraphConfig.serializer(), text) }.getOrElse { GraphConfig() }
@@ -240,7 +240,7 @@ fun parseGraphConfig(text: String?): GraphConfig {
 
 private fun validColor(c: String?): String? = c?.takeIf { colorPattern.matches(it) }?.uppercase()
 
-/** 색: notes > folders(위에서부터, 경로의 폴더 이름과 일치) > default > 회색. 크기: notes.size > node_size > 15. */
+/** Color: notes > folders (top to bottom, matched by folder name in the path) > default > gray. Size: notes.size > node_size > 15. */
 fun resolveStyle(name: String, path: String, nodeSize: Int?, config: GraphConfig): Pair<String, Int> {
     val note = config.notes[name]
     val folders = DocPaths.folders(path)
@@ -252,7 +252,7 @@ fun resolveStyle(name: String, path: String, nodeSize: Int?, config: GraphConfig
     return color to size
 }
 
-// ---- 그래프 ----
+// ---- Graph ----
 
 class NoteSource(val path: String, val text: String)
 
@@ -272,8 +272,8 @@ data class DocGraph(val nodes: List<GraphNode>, val edges: List<GraphEdge>)
 private const val RING = 95.0
 
 /**
- * 노트들로 그래프를 만든다. 점은 .md 노트, 선은 위키링크(중복과 방향 없이, 자기 자신 제외).
- * 위치는 결정적이다: 'Airis' 노트를 가운데 두고 BFS 방사형 트리, 연결 안 된 노트는 바깥 원.
+ * Builds the graph from notes. Dots are .md notes; lines are wiki-links (deduplicated, undirected, excluding self-links).
+ * Positions are deterministic: the 'Airis' note is centered with a BFS radial tree; unconnected notes go on the outer ring.
  */
 fun buildGraph(notes: List<NoteSource>, config: GraphConfig): DocGraph {
     val sorted = notes.filter { DocPaths.isNote(it.path) }.sortedBy { it.path }
@@ -304,7 +304,7 @@ fun buildGraph(notes: List<NoteSource>, config: GraphConfig): DocGraph {
     return DocGraph(nodes, edges)
 }
 
-/** 방사형 트리 배치. 반환은 노드 번호 순서의 (x, y). 루트가 없으면 모두 바깥 원에 놓는다. */
+/** Radial tree layout. Returns (x, y) in node-index order. If there is no root, all nodes go on the outer ring. */
 fun layoutRadial(count: Int, edges: List<GraphEdge>, root: Int?): List<Pair<Double, Double>> {
     val adj = Array(count) { mutableListOf<Int>() }
     for (e in edges) {
@@ -330,7 +330,7 @@ fun layoutRadial(count: Int, edges: List<GraphEdge>, root: Int?): List<Pair<Doub
             }
         }
     }
-    // 잎의 수로 각도를 나눈다. 뒤에서부터 세면 자식이 먼저 계산된다.
+    // Divide angles by leaf count. Counting from the back means children are computed first.
     val leaves = IntArray(count) { 1 }
     for (v in order.asReversed()) {
         if (children[v].isNotEmpty()) leaves[v] = children[v].sumOf { leaves[it] }
@@ -359,7 +359,7 @@ fun layoutRadial(count: Int, edges: List<GraphEdge>, root: Int?): List<Pair<Doub
     val rest = (0 until count).filter { depth[it] < 0 }
     if (rest.isNotEmpty()) {
         val maxDepth = order.maxOfOrNull { depth[it] } ?: 0
-        // 점이 많아도 겹치지 않도록 둘레에 맞춰 반지름을 키운다(점당 약 12단위).
+        // Grow the radius with the circumference so dots do not overlap (about 12 units per dot).
         val ring = max((maxDepth + 1) * RING, rest.size * 12.0 / (2 * PI))
         rest.forEachIndexed { k, v ->
             val theta = 2 * PI * k / rest.size - PI / 2
@@ -369,33 +369,33 @@ fun layoutRadial(count: Int, edges: List<GraphEdge>, root: Int?): List<Pair<Doub
     return pos.toList()
 }
 
-// ---- 점의 이름표 ----
+// ---- Dot labels ----
 
-/** 이름표 높이와 점 가장자리와의 간격(dp, 화면 기준). 글씨는 UI가 9sp로 그린다. */
+/** Label height and the gap from the dot edge (dp, screen basis). The UI draws the text at 9sp. */
 const val LABEL_HEIGHT = 12f
 const val LABEL_GAP = 2f
-/** 이름표 최대 너비(dp). 넘으면 말줄임표로 줄인다. */
+/** Maximum label width (dp). Longer labels are cut with an ellipsis. */
 const val LABEL_MAX_WIDTH = 96f
 private const val LABEL_PAD = 6f
 private const val LABEL_ASCII = 5.6f
 private const val LABEL_WIDE = 10f
 
-/** 이름표 위치 후보. 찾는 순서는 아래, 위, 오른쪽, 왼쪽이다. */
+/** Label placement candidates. Search order: below, above, right, left. */
 const val PLACE_BELOW = 0
 const val PLACE_ABOVE = 1
 const val PLACE_RIGHT = 2
 const val PLACE_LEFT = 3
 
-/** 확대 단계. 이름표는 처음 보일 단계가 정해지면 그 배율 이상에서 계속 보인다. */
+/** Zoom steps. Once a label's first visible step is set, it stays visible at that scale and above. */
 val ZOOM_LEVELS: List<Float> = generateSequence(0.2f) { it * 1.15f }.takeWhile { it <= 8.01f }.toList()
 
-/** 이름표 글자 하나의 너비(dp). 한글 같은 넓은 글자는 더 넓게 친다. */
+/** Width of one label character (dp). Wide characters such as Hangul count wider. */
 private fun charWidth(c: Char): Float = if (c.code < 0x80) LABEL_ASCII else LABEL_WIDE
 
-/** 이름표 글의 너비(dp), 양쪽 여백 포함. */
+/** Width of the label text (dp), including side padding. */
 fun labelWidth(text: String): Float = text.sumOf { charWidth(it).toDouble() }.toFloat() + LABEL_PAD
 
-/** 최대 너비에 맞게 줄인 이름표 글. 넘치면 끝을 … 로 줄인다. */
+/** Label text trimmed to the maximum width. Overflow ends with an ellipsis (…). */
 fun labelText(name: String): String {
     if (labelWidth(name) <= LABEL_MAX_WIDTH) return name
     var end = name.length
@@ -403,20 +403,20 @@ fun labelText(name: String): String {
     return name.substring(0, end) + "…"
 }
 
-/** 이름표를 그릴 점 하나의 정보. x, y, radius는 그래프 좌표(dp, 배율 1 기준). */
+/** Info for one dot that gets a label. x, y, radius are graph coordinates (dp, at scale 1). */
 data class LabelSpec(val text: String, val x: Float, val y: Float, val radius: Float) {
     val width: Float get() = labelWidth(text)
 }
 
-/** 이름표 배치 결과. zoom은 처음 보이는 배율(+무한대면 어느 배율에서도 숨김), placement는 위치 후보. */
+/** Label layout result. zoom is the first visible scale (+infinity means hidden at every scale); placement is the chosen candidate position. */
 data class LabelPlan(val zoom: Float, val placement: Int)
 
 fun labelSpecs(graph: DocGraph): List<LabelSpec> =
     graph.nodes.map { LabelSpec(labelText(it.name), it.x, it.y, it.radius) }
 
 /**
- * 배율 scale에서 이름표의 중심(dp, 그래프 원점 기준). 화면에서 점 위치는 배율에 따라 벌어지고
- * 이름표 크기와 점에서의 간격은 그대로다.
+ * Label center (dp, relative to the graph origin) at scale. Dot positions spread apart as the scale grows,
+ * while label size and the gap from the dot stay the same.
  */
 fun labelCentre(spec: LabelSpec, placement: Int, scale: Float): Pair<Float, Float> {
     val ax = spec.x * scale
@@ -432,7 +432,7 @@ fun labelCentre(spec: LabelSpec, placement: Int, scale: Float): Pair<Float, Floa
     }
 }
 
-/** 배율 scale에서 두 이름표가 겹치는가. */
+/** Whether two labels overlap at scale. */
 fun labelsOverlap(a: LabelSpec, pa: Int, b: LabelSpec, pb: Int, scale: Float): Boolean {
     val (ax, ay) = labelCentre(a, pa, scale)
     val (bx, by) = labelCentre(b, pb, scale)
@@ -440,9 +440,9 @@ fun labelsOverlap(a: LabelSpec, pa: Int, b: LabelSpec, pb: Int, scale: Float): B
 }
 
 /**
- * 점마다 이름표 위치와 처음 보이는 배율을 정한다.
- * 큰 점부터 차례로 맡기고, 네 후보 위치(아래, 위, 오른쪽, 왼쪽) 가운데 이미 자리 잡은 이름표와 겹치지 않고
- * 가장 낮은 배율에서 보이는 자리를 고른다. 그 배율 위의 모든 단계에서도 겹치지 않는다.
+ * Chooses each dot's label position and the first scale at which it appears.
+ * Handles larger dots first. Among the four candidate positions (below, above, right, left), picks the one that does not overlap
+ * labels already placed and is visible at the lowest scale. It also does not overlap at any step above that scale.
  */
 fun planLabels(specs: List<LabelSpec>, levels: List<Float> = ZOOM_LEVELS): List<LabelPlan> {
     val n = specs.size
@@ -455,11 +455,11 @@ fun planLabels(specs: List<LabelSpec>, levels: List<Float> = ZOOM_LEVELS): List<
         var bestFrom = top
         var bestPlace = PLACE_BELOW
         for (p in PLACE_BELOW..PLACE_LEFT) {
-            // conflict[k]: 단계 k에서 이미 보이는 이름표와 이 후보가 겹치는가.
+            // conflict[k]: whether this candidate overlaps a label already visible at step k.
             val conflict = BooleanArray(top) { k ->
                 placed.any { j -> shown[j] in 0..k && labelsOverlap(specs[i], p, specs[j], place[j], levels[k]) }
             }
-            // 맨 위 단계부터 내려오며 겹치지 않는 구간의 가장 낮은 단계를 찾는다.
+            // Going down from the top step, find the lowest step of the non-overlapping range.
             var from = top
             for (k in top - 1 downTo 0) {
                 if (conflict[k]) break
@@ -479,12 +479,12 @@ fun planLabels(specs: List<LabelSpec>, levels: List<Float> = ZOOM_LEVELS): List<
     return List(n) { LabelPlan(if (shown[it] >= 0) levels[shown[it]] else Float.POSITIVE_INFINITY, place[it]) }
 }
 
-/** 배율 scale에서 보이는 이름표 수. */
+/** Number of labels visible at scale. */
 fun visibleLabels(plans: List<LabelPlan>, scale: Float): Int = plans.count { it.zoom <= scale }
 
 /**
- * 화면 비율에 맞춰 그래프를 세로로 늘린다(타원형 배치, 빈 곳을 쓴다). aspect는 화면의 높이/너비.
- * 가로로 늘리지는 않는다. 늘리는 비율은 1..3으로 제한한다.
+ * Stretches the graph vertically to match the screen ratio (elliptical layout, uses the empty space). aspect is screen height / width.
+ * Not stretched horizontally. The stretch factor is clamped to 1..3.
  */
 fun stretchToAspect(graph: DocGraph, aspect: Float): DocGraph {
     val k = aspect.coerceIn(1f, 3f)
@@ -492,12 +492,12 @@ fun stretchToAspect(graph: DocGraph, aspect: Float): DocGraph {
     return graph.copy(nodes = graph.nodes.map { it.copy(y = it.y * k) })
 }
 
-/** 처음 보기: 배율과 내용의 가운데(화면 dp 기준, 배율을 이미 곱한 좌표). */
+/** Initial view: the scale and the center of the content (screen dp, coordinates already multiplied by the scale). */
 data class ViewFit(val scale: Float, val centreX: Float, val centreY: Float)
 
 /**
- * 처음 화면 맞춤. 점만 맞추지 않고 그 배율에서 보이는 이름표 사각형까지 화면 안에 들어오는 가장 큰 배율을 고른다.
- * 가장자리 이름이 잘리지 않게 하려는 것이다. widthDp, heightDp는 그리는 영역의 크기(dp).
+ * Initial fit. Not only the dots: picks the largest scale at which the label rectangles visible at that scale also stay inside the screen.
+ * This keeps edge labels from being cut off. widthDp and heightDp are the size of the drawing area (dp).
  */
 fun fitLabeledView(
     graph: DocGraph,

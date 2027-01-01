@@ -1,6 +1,6 @@
-//! Chrome 연결 준비. Windows에서만 동작한다(앱 시작과 서버 주소 저장 때).
-//! 경로·JSON은 `airis-core::browser_setup`에 있고, 여기는 호스트 파일 복사와 레지스트리만 다룬다.
-//! 확장 파일은 앱에 담지 않는다. Chrome은 SMB 공유 폴더의 확장을 직접 읽는다.
+//! Chrome connection preparation. Works only on Windows (at app start and when the server address is saved).
+//! The paths and JSON live in `airis-core::browser_setup`; this file only handles copying the host file and the registry.
+//! The extension files are not bundled in the app. Chrome reads the extension directly from the SMB shared folder.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use std::fs::{self, OpenOptions};
@@ -12,15 +12,15 @@ use tauri::AppHandle;
 #[cfg(windows)]
 use tauri::Manager;
 
-/// 확장 ID. 빌드할 때 저장소의 파일에서 읽는다.
+/// Extension ID. Read from the repository file at build time.
 const EXTENSION_ID_FILE: &str = include_str!("../../../Browser/extension-id.txt");
 
-/// build.rs가 만든 표: 호스트 exe.
+/// Table made by build.rs: the host exe.
 mod embedded {
     include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
 }
 
-/// 콘솔이 없는 릴리스 빌드에서도 남도록 `setup.log`에도 적는다.
+/// Also written to `setup.log` so it remains in release builds with no console.
 fn log(dir: &Path, message: &str) {
     eprintln!("{message}");
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(dir.join("setup.log")) {
@@ -28,7 +28,7 @@ fn log(dir: &Path, message: &str) {
     }
 }
 
-/// 내용이 다를 때만 쓴다. 쓰지 못하면 기록만 하고 넘어간다.
+/// Written only when the content differs. If it cannot be written, only the record is kept and it moves on.
 fn write_if_changed(path: &Path, wanted: &[u8], dir: &Path) {
     let current = fs::read(path).ok();
     if !bs::needs_write(wanted, current.as_deref()) {
@@ -39,7 +39,7 @@ fn write_if_changed(path: &Path, wanted: &[u8], dir: &Path) {
     }
 }
 
-/// 앱 안에 든 호스트 exe를 설치 위치에 쓴다. 내용이 같으면 건드리지 않고, Chrome이 잠가 두면 이전 파일을 둔다.
+/// Puts the host exe bundled in the app at the install location. If the content is the same, leaves it alone; if Chrome has it locked, keeps the previous file.
 fn install_host(bundled: Option<&[u8]>, dst: &Path, dir: &Path) {
     let Some(wanted) = bundled else {
         return log(dir, "이 빌드에는 호스트(airis-browser-host.exe)가 들어 있지 않습니다.");
@@ -53,7 +53,7 @@ fn install_host(bundled: Option<&[u8]>, dst: &Path, dir: &Path) {
     }
 }
 
-/// 호스트 파일을 맞추고, 서버 주소가 있으면 호스트 설정을 쓴다.
+/// Matches the host files and, if there is a server address, writes the host settings.
 fn install(dir: &Path, host: Option<&[u8]>, server: &str) {
     if let Err(e) = fs::create_dir_all(dir) {
         return log(dir, &format!("설정 폴더를 만들지 못했습니다: {e}"));
@@ -71,7 +71,7 @@ fn install(dir: &Path, host: Option<&[u8]>, server: &str) {
     }
 }
 
-/// 앱 시작과 서버 주소 저장 때 부른다. 실패해도 앱은 계속 뜬다.
+/// Called at app start and when the server address is saved. Even if it fails, the app keeps running.
 #[cfg(windows)]
 pub fn sync(app: &AppHandle, server: &str) {
     let Ok(local) = app.path().local_data_dir() else {
@@ -95,7 +95,7 @@ pub fn sync(app: &AppHandle, server: &str) {
 #[cfg(not(windows))]
 pub fn sync(_app: &AppHandle, _server: &str) {}
 
-/// 현재 사용자의 Chrome 네이티브 메시징 호스트 등록.
+/// Registers the Chrome native messaging host for the current user.
 #[cfg(windows)]
 fn register(manifest: &Path) -> Result<(), String> {
     let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
@@ -110,7 +110,7 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    /// 테스트마다 따로 쓰는 임시 폴더. 끝에 지운다.
+    /// Temporary folder written separately for each test. Deleted at the end.
     struct Scratch(PathBuf);
 
     impl Scratch {

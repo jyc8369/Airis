@@ -1,14 +1,14 @@
-//! API 계약 버전 확인 (GET /v1/health). 앱과 서버의 `api` 값이 다르면 서버를 쓰지 못하게 막는다.
+//! API contract version check (GET /v1/health). If the app's and the server's `api` values differ, the server is blocked from being used.
 use std::cmp::Ordering;
 
 use serde::Serialize;
 
 use crate::api::{Api, Error};
 
-/// 이 앱이 말하는 API 계약 버전. 서버는 `api` 값으로 알린다.
+/// API contract version this app speaks. The server reports it in `api`.
 pub const API_VERSION: &str = "0.1";
 
-/// 어느 쪽을 고쳐야 하는지. 숫자로 가릴 수 있을 때만 정한다.
+/// Which side needs fixing. Only decided when the numbers can tell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {
@@ -20,7 +20,7 @@ pub enum Side {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     Match,
-    /// `server`가 None이면 서버가 `api` 값을 보내지 않았다(예전 서버).
+    /// If `server` is None, the server did not send an `api` value (an older server).
     Mismatch { server: Option<String>, side: Side },
 }
 
@@ -28,7 +28,7 @@ pub fn judge(server: Option<&str>) -> Verdict {
     judge_against(server, API_VERSION)
 }
 
-/// [judge]와 같다. 앱 버전을 인자로 받는다.
+/// Same as [judge]. Takes the app version as an argument.
 pub fn judge_against(server: Option<&str>, app: &str) -> Verdict {
     let server = server.map(str::trim).filter(|s| !s.is_empty());
     if server == Some(app.trim()) {
@@ -45,7 +45,7 @@ pub fn judge_against(server: Option<&str>, app: &str) -> Verdict {
     }
 }
 
-/// 점으로 나눈 숫자끼리 비교한다. 숫자가 아니면 None.
+/// Compares dot-separated numbers. None if they are not numbers.
 pub fn compare(a: &str, b: &str) -> Option<Ordering> {
     let x = numbers(a)?;
     let y = numbers(b)?;
@@ -67,7 +67,7 @@ fn numbers(version: &str) -> Option<Vec<u64>> {
     text.split('.').map(|part| part.parse().ok()).collect()
 }
 
-/// 서버에 물어 판정한다. 닿지 못하면 Err(Offline)이고 불일치로 보지 않는다.
+/// Asks the server and judges. If it cannot be reached, Err(Offline) is returned and it is not treated as a mismatch.
 pub async fn verify(api: &Api) -> Result<Verdict, Error> {
     Ok(judge(api.health().await?.api.as_deref()))
 }

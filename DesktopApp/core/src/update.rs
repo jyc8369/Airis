@@ -1,4 +1,4 @@
-//! 자동 업데이트의 판단·검증·교체 순서 (명세: GET /v1/updates). 화면과 운영체제 호출은 src-tauri가 맡는다.
+//! Order of decision, verification and replacement for auto-update (spec: GET /v1/updates). The screen and OS calls are handled by src-tauri.
 use std::cmp::Ordering;
 use std::io;
 use std::path::Path;
@@ -8,23 +8,23 @@ use sha2::{Digest, Sha256};
 
 use crate::contract::compare;
 
-/// 받을 수 있는 가장 큰 파일. 넘으면 받지 않는다.
+/// The largest file that can be downloaded. Larger files are not downloaded.
 pub const MAX_BYTES: u64 = 512 * 1024 * 1024;
-/// 같은 버전을 이 횟수만큼 시도했으면 더 시도하지 않는다(다시 시작 후에도 도는 일을 막는다).
+/// If the same version has been tried this many times, no more tries (prevents a loop that continues after restarts).
 pub const MAX_TRIES: u32 = 2;
 
-/// 서버가 알리는 플랫폼 하나의 항목.
+/// One platform item announced by the server.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Entry {
     pub version: String,
-    /// 안드로이드 versionCode. 데스크톱에는 없다.
+    /// Android versionCode. Desktop has none.
     #[serde(default)]
     pub code: Option<u64>,
     pub size: u64,
     pub sha256: String,
 }
 
-/// GET /v1/updates 의 답. 게시되지 않은 플랫폼은 키가 없다.
+/// Reply of GET /v1/updates. Platforms that are not published have no key.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Manifest {
     #[serde(default)]
@@ -36,7 +36,7 @@ pub struct Manifest {
 }
 
 impl Manifest {
-    /// 서버 답(JSON 값)을 읽는다. 모양이 틀리면 None(업데이트 없음으로 본다).
+    /// Reads the server reply (JSON value). If the shape is wrong, None (treated as no update).
     pub fn from_value(value: &serde_json::Value) -> Option<Manifest> {
         serde_json::from_value(value.clone()).ok()
     }
@@ -51,17 +51,17 @@ impl Manifest {
     }
 }
 
-/// 데스크톱 판단: A.B.C 비교에서 서버 버전이 지금 버전보다 클 때만 새 버전이다. 낮추지 않는다.
+/// Desktop decision: a new version only when the server version is greater than the current one in an A.B.C comparison. Never downgrades.
 pub fn newer_desktop(current: &str, offered: &str) -> bool {
     compare(offered, current) == Some(Ordering::Greater)
 }
 
-/// 안드로이드 판단: 서버 code 가 설치된 versionCode 보다 클 때만.
+/// Android decision: only when the server code is greater than the installed versionCode.
 pub fn newer_code(installed: u64, offered: u64) -> bool {
     offered > installed
 }
 
-/// 서버가 낸 항목 가운데 지금 버전보다 새 것만 돌려준다.
+/// Among the items the server gives, returns only those newer than the current version.
 pub fn offered<'a>(current: &str, entry: Option<&'a Entry>) -> Option<&'a Entry> {
     entry.filter(|e| newer_desktop(current, &e.version))
 }
@@ -72,7 +72,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// 받은 내용이 항목의 크기와 sha256 과 같아야 쓴다.
+/// Downloaded content is used only if it matches the item's size and sha256.
 pub fn check_bytes(bytes: &[u8], entry: &Entry) -> Result<(), String> {
     if bytes.len() as u64 != entry.size {
         return Err("받은 파일 크기가 서버 정보와 다릅니다.".into());
@@ -83,7 +83,7 @@ pub fn check_bytes(bytes: &[u8], entry: &Entry) -> Result<(), String> {
     Ok(())
 }
 
-/// `codesign -dv --verbose=4` 출력(표준 오류)에서 TeamIdentifier 값을 찾는다.
+/// Finds the TeamIdentifier value in the output of `codesign -dv --verbose=4` (standard error).
 pub fn team_id(codesign_output: &str) -> Option<String> {
     codesign_output
         .lines()
@@ -92,12 +92,12 @@ pub fn team_id(codesign_output: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-/// 새 앱의 Team ID 가 지금 앱과 같을 때만 바꾼다. 둘 다 알 수 있어야 한다.
+/// Replaces only when the new app's Team ID matches the current app's. Both must be known.
 pub fn same_team(current: Option<&str>, new: Option<&str>) -> bool {
     matches!((current, new), (Some(a), Some(b)) if a == b)
 }
 
-/// 같은 버전을 몇 번 시도했는지. 파일로 남겨 다시 시작 뒤에도 이어 센다.
+/// How many times the same version was tried. Kept in a file so the count continues after restarts.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Attempts {
     pub version: String,
@@ -118,7 +118,7 @@ impl Attempts {
         }
     }
 
-    /// 읽을 수 없으면 빈 기록으로 본다.
+    /// If it cannot be read, it is treated as an empty record.
     pub fn parse(text: &str) -> Attempts {
         serde_json::from_str(text).unwrap_or_default()
     }
@@ -128,8 +128,8 @@ impl Attempts {
     }
 }
 
-/// 교체: `target` 을 `backup` 으로 옮기고 `staged` 를 `target` 자리에 둔다.
-/// 두 번째 단계가 실패하면 `target` 을 제자리로 되돌린다.
+/// Replace: moves `target` to `backup` and places `staged` where `target` was.
+/// If the second step fails, puts `target` back in place.
 pub fn swap(target: &Path, staged: &Path, backup: &Path) -> io::Result<()> {
     std::fs::rename(target, backup)?;
     if let Err(e) = std::fs::rename(staged, target) {
@@ -139,7 +139,7 @@ pub fn swap(target: &Path, staged: &Path, backup: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// 교체 뒤 실행에 실패했을 때 되돌린다: 새 것은 `staged` 로, 옛 것은 `target` 으로.
+/// Rolls back if the run after replacement fails: the new one goes back to `staged`, the old one to `target`.
 pub fn reverse(target: &Path, staged: &Path, backup: &Path) -> io::Result<()> {
     std::fs::rename(target, staged)?;
     if let Err(e) = std::fs::rename(backup, target) {

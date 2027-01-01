@@ -1,5 +1,5 @@
-//! CLI 프로세스의 환경과 정리. CLI는 명령을 새 프로세스 그룹에서 돌리므로 그룹, 부모 관계,
-//! 환경에 심은 표시를 모두 본다.
+//! The environment and cleanup of CLI processes. A CLI runs commands in new process groups, so it checks the group, the parent relationship,
+//! and the markers planted in the environment.
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,12 +9,12 @@ use tokio::process::Command;
 pub const MARKER_VAR: &str = "AIRIS_RUN_ID";
 const KILL_GRACE: Duration = Duration::from_secs(3);
 
-/// `$HOME`. 없으면 `/root`.
+/// `$HOME`. `/root` if it is not set.
 pub fn home() -> PathBuf {
     std::env::var_os("HOME").filter(|v| !v.is_empty()).map_or_else(|| "/root".into(), PathBuf::from)
 }
 
-/// 어댑터마다 다른 표시.
+/// A marker that differs for each adapter.
 pub fn new_marker() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
@@ -23,7 +23,7 @@ pub fn new_marker() -> String {
     format!("{}-{nanos}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
-/// 부모 환경을 지우고 필요한 것만 넘기며, 새 프로세스 그룹에서 돌게 한다.
+/// Clears the parent environment, passes only what is needed, and runs in a new process group.
 pub fn prepare(cmd: &mut Command, marker: &str) {
     let mut path = std::env::var("PATH")
         .unwrap_or_else(|_| "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".into());
@@ -41,7 +41,7 @@ pub fn prepare(cmd: &mut Command, marker: &str) {
         .kill_on_drop(true);
 }
 
-/// 살아 있는 프로세스의 (부모, 그룹).
+/// The (parent, group) of a live process.
 fn processes() -> HashMap<i32, (i32, i32)> {
     let mut found = HashMap::new();
     let Ok(entries) = std::fs::read_dir("/proc") else {
@@ -68,7 +68,7 @@ fn processes() -> HashMap<i32, (i32, i32)> {
     found
 }
 
-/// 이 어댑터에 속한 살아 있는 프로세스.
+/// The live processes that belong to this adapter.
 pub fn members(group: i32, marker: &str) -> Vec<i32> {
     let all = processes();
     let tag = format!("{MARKER_VAR}={marker}").into_bytes();
@@ -96,8 +96,8 @@ pub fn members(group: i32, marker: &str) -> Vec<i32> {
     found.into_iter().collect()
 }
 
-/// `group`(CLI의 pid)과 딸린 것을 TERM, 그래도 남으면 KILL로 끈다.
-/// 부모가 먼저 죽어 관계가 끊긴 것을 놓치지 않게 한 번 본 것은 기억한다.
+/// Stops `group` (the CLI's pid) and its children with TERM, and with KILL if any remain.
+/// Remembers the ones seen once, so that processes whose parent died first and lost the relationship are not missed.
 pub async fn kill_all(group: i32, marker: &str) {
     let mut seen: HashSet<i32> = HashSet::new();
     for (signal, wait) in [(libc::SIGTERM, KILL_GRACE), (libc::SIGKILL, Duration::from_secs(2))] {
@@ -112,7 +112,7 @@ pub async fn kill_all(group: i32, marker: &str) {
             }
             for pid in targets {
                 if sent.insert(pid) {
-                    // SAFETY: 신호를 보낼 뿐이며 pid는 방금 /proc에서 확인한 것이다.
+                    // SAFETY: only sends a signal, and the pid was just checked in /proc.
                     unsafe { libc::kill(pid, signal) };
                 }
             }
@@ -124,8 +124,8 @@ pub async fn kill_all(group: i32, marker: &str) {
     }
 }
 
-/// 버려질 때 프로세스와 딸린 것을 바로 KILL한다. 시작하던 future가 취소되거나 런타임이 꺼져도
-/// 남지 않게 한다. `Child`보다 먼저 버려지게 두고, `kill_all`을 마쳤으면 `disarm`한다.
+/// When dropped, immediately KILLs the process and its children. So nothing is left behind even if the starting future is cancelled or the runtime shuts down.
+/// Must be dropped before `Child`; after `kill_all` has finished, calls `disarm`.
 pub struct Reaper {
     pub group: i32,
     pub marker: String,
@@ -137,7 +137,7 @@ impl Reaper {
         Reaper { group, marker: marker.to_string(), armed: true }
     }
 
-    /// pid가 다시 쓰일 수 있으므로 정리를 마치면 끈다.
+    /// A pid can be reused, so it is turned off once cleanup is done.
     pub fn disarm(&mut self) {
         self.armed = false;
     }
@@ -149,7 +149,7 @@ impl Drop for Reaper {
             return;
         }
         let mut seen = HashSet::new();
-        // 죽이는 사이에 새로 생긴 것까지 본다.
+        // Also catches anything that appeared while killing.
         for _ in 0..3 {
             let found: Vec<i32> =
                 members(self.group, &self.marker).into_iter().filter(|p| seen.insert(*p)).collect();
@@ -157,7 +157,7 @@ impl Drop for Reaper {
                 break;
             }
             for pid in found {
-                // SAFETY: 신호를 보낼 뿐이며 pid는 방금 /proc에서 확인한 것이다.
+                // SAFETY: only sends a signal, and the pid was just checked in /proc.
                 unsafe { libc::kill(pid, libc::SIGKILL) };
             }
         }

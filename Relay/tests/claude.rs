@@ -1,4 +1,4 @@
-//! 가짜 CLI로 claude 어댑터를 시험한다. 진짜 CLI 시험은 `cargo test --test claude -- --ignored`.
+//! Tests the claude adapter with a fake CLI. For the real CLI tests, use `cargo test --test claude -- --ignored`.
 use airis_relay::adapter::{AgentUpdate, Command, Config, Done, Event, Failure, Handle};
 use airis_relay::claude;
 use std::os::unix::fs::PermissionsExt;
@@ -126,7 +126,7 @@ static ROOT: LazyLock<PathBuf> = LazyLock::new(|| {
     let bin = root.join("fake");
     std::fs::write(&bin, FAKE).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    // SAFETY: 어댑터를 시작하기 전에 한 번만 바꾸고, 다른 스레드는 이 초기화를 기다린다.
+    // SAFETY: changed once, before the adapter starts; other threads wait for this initialization.
     unsafe { std::env::set_var("AIRIS_CLAUDE_SESSIONS", root.join("sessions")) };
     root
 });
@@ -144,7 +144,7 @@ async fn fake(cwd: &Path, session: Option<&str>) -> Handle {
         session_id: session.map(Into::into),
         ..Config::default()
     };
-    // 다른 테스트가 가짜 CLI를 쓰는 중이면 exec가 잠깐 실패할 수 있다(ETXTBSY).
+    // If another test is using the fake CLI, exec may fail briefly (ETXTBSY).
     for _ in 0..50 {
         if let Ok(handle) = claude::start(config.clone()).await {
             return handle;
@@ -164,7 +164,7 @@ async fn next(handle: &mut Handle) -> Option<Event> {
         .expect("event timeout")
 }
 
-/// 다음 `Done`까지의 사건.
+/// Events up to the next `Done`.
 async fn turn(handle: &mut Handle) -> (Vec<Event>, Done) {
     let mut seen = Vec::new();
     loop {
@@ -179,7 +179,7 @@ async fn until_status(handle: &mut Handle, status: &str) {
     while next(handle).await.expect("closed") != Event::Status(status.into()) {}
 }
 
-/// 어댑터가 돌린 명령까지 거두고 끝나기를 기다린다.
+/// Waits for the adapter to also collect and end the commands it ran.
 async fn close(mut handle: Handle) {
     handle.commands.send(Command::Close).unwrap();
     while next(&mut handle).await.is_some() {}
@@ -216,7 +216,7 @@ async fn turns_report_what_was_seen() {
         effort: Some("low".into()),
         ..Config::default()
     };
-    drop(fake(&dir("basic-warmup"), None).await); // 늦게 쓰는 args가 아래 것을 덮지 않게 다른 폴더에서
+    drop(fake(&dir("basic-warmup"), None).await); // Use a different folder so that late-written args do not overwrite the ones below.
     let mut h = claude::start(config).await.unwrap();
     send(&h, "a");
     let (seen, done) = turn(&mut h).await;
@@ -279,7 +279,7 @@ async fn interrupt_drops_queued_and_keeps_the_process() {
     until_status(&mut h, "명령 실행 중").await;
     send(&h, "queued");
     h.commands.send(Command::Interrupt).unwrap();
-    // 멈추는 동안 보낸 말은 다 멈춘 뒤의 새 작업이다.
+    // Messages sent while stopped become new tasks after it has stopped.
     send(&h, "after");
     let (_, done) = turn(&mut h).await;
     assert!(done.stopped && !done.ok && done.error.is_none());
@@ -357,7 +357,7 @@ async fn failures_are_classified() {
     assert_eq!(done.error, Some(Failure::Login));
     assert!(!seen.iter().any(|e| matches!(e, Event::Text(_))));
 
-    // 시작 실패는 말이 늦게 가도 알린다.
+    // A start failure is reported even if the message is sent late.
     for wait in [0, 800] {
         let mut h = fake(&dir("gone"), Some("gone")).await;
         tokio::time::sleep(Duration::from_millis(wait)).await;
@@ -500,7 +500,7 @@ async fn real_cli() {
     assert_eq!(done.error, Some(Failure::NoSession));
 }
 
-/// 성공한 뒤 쉬다가 죽으면 지난 stderr로 가리지 않고 닫기만 한다.
+/// If it dies after a success and a rest, it only closes, without masking it with the old stderr.
 #[tokio::test]
 async fn idle_death_after_success_just_closes() {
     let mut h = fake(&dir("stale"), None).await;
@@ -536,14 +536,14 @@ async fn subagents_window_and_compaction_are_reported() {
     let (seen, done) = turn(&mut h).await;
     let started = Event::Agent(AgentUpdate::Started { id: "toolu_a".into(), title: "자료 조사".into(), parent: None, model: None });
     assert!(seen.contains(&started), "{seen:?}");
-    // 하위 에이전트 안의 도구 사용은 그 에이전트의 진행 설명이다. 그 말은 답이 되지 않는다.
+    // Tool use inside a sub-agent is progress for that agent. That text is not an answer.
     let status = Event::Agent(AgentUpdate::Status { id: "toolu_a".into(), text: "파일 읽는 중".into() });
     assert!(seen.contains(&status), "{seen:?}");
     let ended = Event::Agent(AgentUpdate::Ended { id: "toolu_a".into(), ok: true });
     assert!(seen.contains(&ended), "{seen:?}");
     assert_eq!(done.text, "ok");
     assert_eq!(done.window, Some(200000));
-    // 같은 도구 번호의 결과를 두 번 알리지 않는다.
+    // The result for the same tool number is not reported twice.
     assert_eq!(seen.iter().filter(|e| matches!(e, Event::Agent(AgentUpdate::Ended { .. }))).count(), 1);
 
     send(&h, "nested");
@@ -559,16 +559,16 @@ async fn subagents_window_and_compaction_are_reported() {
     let outer = agent("toolu_p", "바깥 작업", None, Some("haiku"));
     let inner = agent("toolu_c", "안쪽 작업", Some("toolu_p"), Some("sonnet"));
     let at = |i: &Event| seen.iter().position(|e| e == i).unwrap_or_else(|| panic!("missing {i:?} in {seen:?}"));
-    // 안쪽 작업은 바깥 작업이 시작한 뒤에 시작하고, 그 부름은 바깥 작업의 진행 설명이 된다.
+    // The inner task starts after the outer one starts, and its call becomes progress for the outer task.
     assert!(at(&outer) < at(&inner));
     let read = Event::Agent(AgentUpdate::Status { id: "toolu_c".into(), text: "파일 읽는 중".into() });
     assert!(at(&inner) < at(&read));
-    // 안쪽 작업은 실패로 끝나고, 바깥 작업은 그대로 성공한다.
+    // The inner task ends in failure, and the outer task still succeeds.
     let inner_failed = Event::Agent(AgentUpdate::Ended { id: "toolu_c".into(), ok: false });
     let outer_done = Event::Agent(AgentUpdate::Ended { id: "toolu_p".into(), ok: true });
     assert!(at(&read) < at(&inner_failed) && at(&inner_failed) < at(&outer_done), "{seen:?}");
     assert_eq!(done.text, "ok");
-    // 중첩된 부름은 CLI가 준 번호로 가려, 같은 번호의 끝은 한 번만 알린다.
+    // Nested calls are told apart by the number the CLI gives; an end with the same number is reported only once.
     assert_eq!(seen.iter().filter(|e| matches!(e, Event::Agent(AgentUpdate::Ended { .. }))).count(), 2);
 
     send(&h, "plain");

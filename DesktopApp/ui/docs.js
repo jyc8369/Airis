@@ -1,5 +1,5 @@
-// 문서 화면: 볼트 복사본을 읽기 전용으로 본다. 목록과 동기화는 core(Rust)가 하고, 여기는 그리기와 눌림만 맡는다.
-// 본문은 HTML 문자열을 만들지 않고 나무(Node)를 createElement와 textContent로 그린다.
+// Docs screen: a read-only view of the vault copy. The list and sync are done by core (Rust); this file only handles drawing and presses.
+// Bodies are not built as HTML strings; the tree (Node) is drawn with createElement and textContent.
 (function (root) {
   "use strict";
 
@@ -16,10 +16,10 @@
   let syncedAt = 0;
   let lastError = "";
   let syncing = false;
-  let stack = []; // 오른쪽 화면의 이동 기록: { kind: "note", path } | { kind: "graph" }
-  let shown = null; // 지금 오른쪽에 그린 것
+  let stack = []; // Navigation history of the right-hand view: { kind: "note", path } | { kind: "graph" }
+  let shown = null; // What is currently drawn on the right
   let graphState = null; // { graph, specs, plans, view, selected, canvas, ctx, dirty, drag }
-  let ticket = 0; // 늦게 온 응답은 버린다
+  let ticket = 0; // Late responses are discarded
 
   function el(tag, cls, text) {
     const node = document.createElement(tag);
@@ -39,7 +39,7 @@
     return typeof e === "string" ? e : (e && e.message) || String(e);
   }
 
-  // ---- 화면 전환 ----
+  // ---- Screen switching ----
 
   function enter() {
     if (open) return;
@@ -70,7 +70,7 @@
     sync();
   }
 
-  // ---- 받기 ----
+  // ---- Download ----
 
   async function sync() {
     if (syncing) return;
@@ -107,7 +107,7 @@
     }
   }
 
-  // ---- 왼쪽: 바로가기, 폴더, 노트 ----
+  // ---- Left: shortcuts, folders, notes ----
 
   async function refreshList() {
     const mine = ++ticket;
@@ -207,7 +207,7 @@
     });
   }
 
-  // ---- 오른쪽: 본문, 그래프 ----
+  // ---- Right: body, graph ----
 
   function renderRight(kind) {
     const narrowMain = !WIDE.matches;
@@ -263,7 +263,7 @@
     if (!view.blocks.length) box.append(el("p", "docs-empty", "내용이 없습니다."));
   }
 
-  // 나무 한 가지를 DOM으로. 허용하지 않은 태그는 글자로만 남긴다.
+  // Draws one branch of the tree into the DOM. Tags that are not allowed are kept only as plain text.
   function renderNode(n) {
     if (typeof n === "string") return document.createTextNode(n);
     if (!ALLOWED.has(n.t)) {
@@ -290,7 +290,7 @@
       node.className = "wiki";
       node.href = "#";
       let target = href.slice(5);
-      try { target = decodeURIComponent(target); } catch { /* 그대로 둔다 */ }
+      try { target = decodeURIComponent(target); } catch { /* keep as is */ }
       node.addEventListener("click", (e) => { e.preventDefault(); openTarget(target); });
       return;
     }
@@ -329,7 +329,7 @@
     return fig;
   }
 
-  // ---- 그래프 ----
+  // ---- Graph ----
 
   async function openGraph(push) {
     const mine = ++ticket;
@@ -369,7 +369,7 @@
     if (!graph.nodes.length) {
       graphState.empty = true;
     }
-    // 창 크기가 바뀌면(최대화 등) 새 크기에 맞춰 다시 그린다. 캔버스는 만들 때의 크기로 고정돼 있다.
+    // When the window size changes (maximize, etc.), redraws at the new size. The canvas stays fixed at the size it was created with.
     graphState.source = graph;
     if (!canvas.dataset.bound && typeof ResizeObserver !== "undefined") {
       new ResizeObserver(() => {
@@ -523,18 +523,18 @@
     ctx.closePath();
   }
 
-  // ---- 눌림 ----
+  // ---- Presses ----
 
   $("docs-open").addEventListener("click", () => (open ? close() : show()));
   $("docs-back").addEventListener("click", () => goBack());
   $("docs-refresh").addEventListener("click", () => sync());
   $("docs-graph-btn").addEventListener("click", () => openGraph(true));
-  // 대화로 옮겨 가면 문서 화면을 닫는다.
+  // Moving to a conversation closes the docs screen.
   $("sidebar").addEventListener("click", (e) => {
     if (open && e.target.closest("#new-chat, #sessions button")) close();
   }, true);
 
-  // 앞으로 돌아오면 문서 화면이 떠 있을 때만 다시 받는다.
+  // Coming back to the front re-downloads only while the docs screen is open.
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && open) sync();
   });

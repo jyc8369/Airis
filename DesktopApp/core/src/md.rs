@@ -1,9 +1,9 @@
-//! 마크다운을 화면에 그릴 나무로 바꾼다. HTML 문자열을 만들지 않는다.
-//! 화면은 이 나무를 createElement와 textContent로만 그린다. 원문의 HTML은 글자 그대로 보인다.
+//! Turns markdown into a tree that the screen draws. Does not build HTML strings.
+//! The screen draws this tree only with createElement and textContent. HTML in the source is shown as plain text.
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag};
 use serde::Serialize;
 
-/// 이보다 깊은 중첩은 펼친다 (직렬화와 해제가 재귀다).
+/// Nesting deeper than this is flattened (serialization and dropping are recursive).
 const MAX_DEPTH: usize = 24;
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -12,7 +12,7 @@ pub enum Node {
     Text(String),
     El {
         t: &'static str,
-        /// href, 코드 언어, 목록 시작 번호, 정렬 중 하나.
+        /// One of: href, code language, list start number, alignment.
         #[serde(skip_serializing_if = "Option::is_none")]
         a: Option<String>,
         c: Vec<Node>,
@@ -42,7 +42,7 @@ pub fn parse(source: &str) -> Vec<Node> {
     parse_with(source, false)
 }
 
-/// 문서용: 위키링크 주소(`wiki:`)도 링크로 남긴다. 화면은 그 주소를 문서 이동으로 푼다.
+/// For documents: wikilink addresses (`wiki:`) are kept as links too. The screen turns that address into document navigation.
 pub fn parse_docs(source: &str) -> Vec<Node> {
     parse_with(source, true)
 }
@@ -54,7 +54,7 @@ fn parse_with(source: &str, wiki: bool) -> Vec<Node> {
         a: None,
         c: Vec::new(),
     }];
-    // 깊이 제한을 넘겨 만들지 않은 태그 수.
+    // Number of tags not built because they went past the depth limit.
     let mut skipped = 0usize;
     let mut aligns: Vec<Alignment> = Vec::new();
     let mut cell = 0usize;

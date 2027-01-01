@@ -1,7 +1,7 @@
-//! 분기(fork)와 곁질문(btw)을 가짜 엔진으로 시험한다. 진짜 CLI는 켜지 않는다.
+//! Tests fork and side questions (btw) with a fake engine. Does not start the real CLI.
 //!
-//! 가짜 엔진은 CLI 대화를 흉내 낸다. 대화 번호마다 (턴 표지, 말) 목록을 갖고, 답에 문맥의 말을 그대로
-//! 적는다. 그래서 답을 보면 어느 말까지 문맥에 들었는지 알 수 있다.
+//! The fake engine imitates a CLI conversation. For each conversation number it holds a list of (turn marker, message) pairs, and the answer echoes the messages in context as-is.
+//! So by reading an answer, you can tell which messages were in context.
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -15,24 +15,24 @@ use tokio::time::{sleep, timeout};
 
 const WAIT: Duration = Duration::from_secs(5);
 
-/// 가짜 CLI 세계. `sessions`는 대화 번호 → (턴 표지, 말) 목록이다.
+/// The fake CLI world. `sessions` maps a conversation number to a list of (turn marker, message).
 #[derive(Default)]
 struct World {
     sessions: HashMap<String, Vec<(String, String)>>,
     next: u64,
-    /// 정상 턴의 답을 이 신호가 올 때까지 미룬다.
+    /// Delays the answer of a normal turn until this signal arrives.
     hold: Option<Arc<Notify>>,
-    /// 곁질문의 답을 이 신호가 올 때까지 미룬다.
+    /// Delays the answer of a side question until this signal arrives.
     ask_hold: Option<Arc<Notify>>,
-    /// 시작할 때 받은 설정들.
+    /// The settings received at startup.
     starts: Vec<Config>,
-    /// 곁질문으로 실제 보낸 글.
+    /// The text actually sent as a side question.
     asked: Vec<String>,
 }
 
 type Shared = Arc<Mutex<World>>;
 
-/// `cut`까지의 말. `cut`이 없으면 전부다.
+/// Messages up to `cut`. All of them if there is no `cut`.
 fn prefix(world: &World, base: &str, cut: Option<&str>) -> Vec<String> {
     let all = world.sessions.get(base).cloned().unwrap_or_default();
     let end = match cut {
@@ -47,13 +47,13 @@ fn starter(world: Shared) -> Starter {
         let world = world.clone();
         Box::pin(async move {
             world.lock().unwrap().starts.push(config.clone());
-            // 그루크는 분기와 곁질문을 지원하지 않는다(실제 어댑터와 같다).
+            // Grok does not support fork or side questions (same as the real adapter).
             if engine == Engine::Grok && (config.fork || config.cut.is_some() || config.ephemeral) {
                 return Err(Failure::Unsupported);
             }
             let (commands, mut command_rx) = mpsc::unbounded_channel();
             let (events_tx, events) = mpsc::unbounded_channel();
-            // 어느 대화 번호에 붙는지 정한다. 분기는 시작할 때 원본의 자리까지를 새 번호로 옮긴다.
+            // Decides which conversation number it attaches to. A fork moves the source, up to its position at fork time, to a new number.
             let session = {
                 let mut w = world.lock().unwrap();
                 if config.ephemeral {
@@ -156,7 +156,7 @@ fn rig() -> Rig {
     rig_with(|_| {})
 }
 
-/// 말을 보내고 답이 끝날 때까지 기다려 답의 글을 돌려준다.
+/// Sends a message, waits until the answer finishes, and returns the answer's text.
 async fn say(m: &Manager, id: Id, text: &str) -> String {
     let after = m.history(id, 0).await.unwrap().entries.last().map_or(0, |e| e.seq);
     m.send(id, text).await.unwrap();
@@ -199,7 +199,7 @@ async fn fork_is_pinned_to_the_turn_when_it_starts() {
     assert_eq!(say(m, a, "one").await, "ctx=");
     assert_eq!(say(m, a, "two").await, "ctx=one");
     let f = m.fork(a, None).await.unwrap().id;
-    // 분기 뒤에 원본에 생긴 말은 분기본의 문맥에 들어가면 안 된다.
+    // Messages added to the source after forking must not enter the fork's context.
     assert_eq!(say(m, a, "three").await, "ctx=one,two");
     assert_eq!(say(m, f, "hello").await, "ctx=one,two");
     assert_eq!(say(m, a, "four").await, "ctx=one,two,three");
@@ -232,14 +232,14 @@ async fn running_original_forks_at_the_last_finished_turn() {
     m.send(a, "two").await.unwrap();
     let f = m.fork(a, None).await.unwrap();
     let snap = m.history(f.id, 0).await.unwrap();
-    // 끝난 턴(one)까지만: 사용자 말 하나와 답 하나.
+    // Only up to the finished turn (one): one user message and one answer.
     assert_eq!(snap.entries.len(), 2);
     assert!(snap.entries.iter().all(|e| e.text != "two"));
     r.world.lock().unwrap().hold = None;
     hold.notify_one();
     wait_idle(m, a).await;
     assert_eq!(say(m, f.id, "x").await, "ctx=one");
-    // 이어지는 번호는 분기한 자리 뒤부터다.
+    // Subsequent numbers start after the forked position.
     let seqs: Vec<u64> = m.history(f.id, 0).await.unwrap().entries.iter().map(|e| e.seq).collect();
     assert_eq!(seqs, vec![1, 2, 3, 4]);
 }
@@ -280,7 +280,7 @@ async fn btw_answers_from_the_context_and_changes_nothing() {
     let after = m.history(a, 0).await.unwrap();
     assert_eq!(before.entries, after.entries);
     assert_eq!(before.info.state, after.info.state);
-    // 곁질문 뒤에도 본 대화는 그대로 이어진다.
+    // After a side question, the main conversation continues unchanged.
     assert_eq!(say(m, a, "three").await, "ctx=one,two");
     let starts = r.world.lock().unwrap().starts.clone();
     assert!(starts.iter().any(|c| c.ephemeral && c.cut.is_some() && !c.fork));

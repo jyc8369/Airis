@@ -1,4 +1,4 @@
-//! 진짜 loopback 연결로 연결 제한과 끄기를 시험한다. CLI는 켜지 않는다.
+//! Tests the connection limit and shutdown over a real loopback connection. Does not start the CLI.
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,7 +19,7 @@ use tokio::time::{Instant, sleep, timeout};
 const HEADER: Duration = Duration::from_millis(400);
 const WAIT: Duration = Duration::from_secs(5);
 
-/// Host는 서버가 묶은 주소와 같아야 한다.
+/// Host must match the address the server is bound to.
 fn health(address: SocketAddr) -> String {
     format!("GET /v1/health HTTP/1.1\r\nhost: {address}\r\n\r\n")
 }
@@ -74,7 +74,7 @@ async fn read(stream: &mut TcpStream) -> String {
     String::from_utf8_lossy(&buffer[..n]).into_owned()
 }
 
-/// 서버가 끊을 때까지 읽는다.
+/// Reads until the server closes the connection.
 async fn closed(stream: &mut TcpStream) -> String {
     let mut all = Vec::new();
     let _ = timeout(WAIT, stream.read_to_end(&mut all)).await.expect("not closed");
@@ -87,11 +87,11 @@ async fn unfinished_and_idle_connections_are_closed() {
     for part in ["", "GET /v1/health HTTP/1.1\r\nhos"] {
         closed(&mut send(address, part).await).await;
     }
-    // 답을 받은 뒤 쉬는 keep-alive 연결.
+    // A keep-alive connection that idles after receiving a response.
     let mut idle = send(address, &health(address)).await;
     assert!(read(&mut idle).await.starts_with("HTTP/1.1 200"));
     closed(&mut idle).await;
-    // Host가 맞지 않아 거절되는, 본문을 보내다 마는 연결.
+    // A connection that is rejected because Host does not match, and that sends a body only partway.
     let half = "POST /v1/conversations HTTP/1.1\r\nhost: x\r\ncontent-length: 100\r\n\r\n{";
     assert!(closed(&mut send(address, half).await).await.starts_with("HTTP/1.1 403"));
 }

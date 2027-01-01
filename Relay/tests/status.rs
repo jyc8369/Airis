@@ -1,4 +1,4 @@
-//! 상태 API를 가짜 starter로 시험한다. 상태 전이가 흐름으로 가는지, 흐름 수 한도.
+//! Tests the status API with a fake starter: whether state changes flow through, and the stream count limit.
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -32,7 +32,7 @@ fn temp() -> PathBuf {
     dir
 }
 
-/// 말을 받으면 시작만 알리고, `release`가 올 때까지 끝내지 않는 어댑터.
+/// An adapter that, on receiving a message, only reports a start and does not finish until `release` arrives.
 fn hold(release: Arc<Notify>) -> Starter {
     Arc::new(move |_, _| {
         let release = release.clone();
@@ -123,7 +123,7 @@ impl Rig {
     }
 }
 
-/// 다음 `data:` 줄을 읽는다. 끝났으면 `None`.
+/// Reads the next `data:` line. `None` if finished.
 async fn next_status(stream: &mut BodyDataStream, buf: &mut String) -> Option<Value> {
     loop {
         if let Some(end) = buf.find("\n\n") {
@@ -139,7 +139,7 @@ async fn next_status(stream: &mut BodyDataStream, buf: &mut String) -> Option<Va
     }
 }
 
-/// 조건에 맞는 상태가 올 때까지 읽는다.
+/// Reads until a status matching the condition arrives.
 async fn until(stream: &mut BodyDataStream, buf: &mut String, state: &str) -> Value {
     loop {
         let value = next_status(stream, buf).await.expect("ended");
@@ -162,7 +162,7 @@ async fn status_needs_no_token_and_ignores_old_authorization() {
         assert_eq!(body["sources"][0]["name"], "app");
         assert_eq!(body["sources"][0]["active"], 0);
     }
-    // 상태 흐름도 같다.
+    // The status stream flow is the same.
     let (code, ..) = rig.raw("GET", "/v1/status/events", Some("Bearer wrong"), 41, "").await;
     assert_eq!(code, StatusCode::OK);
 }
@@ -202,7 +202,7 @@ async fn status_streams_are_limited_to_four() {
         assert_eq!(next_status(&mut stream, &mut buf).await.unwrap()["state"], "idle");
         streams.push((stream, buf));
     }
-    // 다섯째가 열리면 가장 오래된 흐름이 끝난다.
+    // When a fifth opens, the oldest stream is ended.
     let mut fifth = rig.status_stream(65).await;
     let mut fifth_buf = String::new();
     assert_eq!(next_status(&mut fifth, &mut fifth_buf).await.unwrap()["state"], "idle");
@@ -211,7 +211,7 @@ async fn status_streams_are_limited_to_four() {
     let ended = timeout(WAIT, oldest.next()).await.expect("oldest stream stayed open");
     assert!(ended.is_none());
 
-    // 남은 흐름은 아직 살아 있고 변화를 받는다.
+    // The remaining streams are still alive and receive changes.
     rig.create_and_send().await;
     until(&mut fifth, &mut fifth_buf, "working").await;
     rig.release.notify_one();

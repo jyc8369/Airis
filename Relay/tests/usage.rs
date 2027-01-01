@@ -1,4 +1,4 @@
-//! 가짜 CLI 스크립트로 사용량 조회를 시험한다. 진짜 CLI는 켜지 않는다.
+//! Tests usage lookup with fake CLI scripts. Does not start the real CLI.
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -31,7 +31,7 @@ fn temp() -> PathBuf {
     dir
 }
 
-/// 스크립트는 CLI와 같이 임시 폴더에서 돌므로, `@DIR@`은 이 테스트 폴더의 절대 경로로 바꾼다.
+/// The scripts run in the temp folder like the CLIs do, so `@DIR@` is replaced with this test folder's absolute path.
 fn script(path: &Path, body: &str) {
     let dir = path.parent().unwrap().display().to_string();
     let body = body.replace("@DIR@", &dir);
@@ -39,7 +39,7 @@ fn script(path: &Path, body: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// 세 CLI를 이 폴더의 가짜 스크립트로 바꾼 설정.
+/// Config that replaces the three CLIs with the fake scripts in this folder.
 fn sources(dir: &Path, timeout: Duration) -> Sources {
     let mut s = Sources::new(dir);
     s.claude_bin = dir.join("claude");
@@ -106,9 +106,9 @@ async fn all_three_providers_report_limits() {
 #[tokio::test]
 async fn failing_and_hanging_providers_do_not_break_the_others() {
     let dir = temp();
-    // 실패한 Claude는 원문을 내지만 응답에 나오면 안 된다.
+    // A failing Claude returns its raw output, but that must not appear in the response.
     script(&dir.join("claude"), "echo SECRET-RAW-OUTPUT\nexit 3");
-    // Codex는 답하지 않는다. 그 프로세스의 자식도 함께 죽어야 한다.
+    // Codex does not answer. Its child processes must also be killed.
     script(&dir.join("codex"), "sleep 30 &\necho $! > @DIR@/codex-child\nwait");
     script(&dir.join("grok"), GROK_OK);
     let usage = Usage::new(sources(&dir, Duration::from_secs(1)));
@@ -163,12 +163,12 @@ async fn answers_are_cached_and_refresh_is_limited() {
     let second = usage.get(false).await;
     assert!(Arc::ptr_eq(&first, &second));
     assert_eq!(runs(&dir), 1);
-    // 10초가 지나지 않았으면 새로고침도 CLI를 돌리지 않는다.
+    // If 10 seconds have not passed, refresh does not run the CLI either.
     let third = usage.get(true).await;
     assert!(Arc::ptr_eq(&first, &third));
     assert_eq!(runs(&dir), 1);
 
-    // 새로고침 간격을 0으로 둔 조회기는 다시 묻는다.
+    // A looker with a refresh interval of 0 asks again.
     let eager = Usage::with_timing(
         sources(&dir, Duration::from_secs(10)),
         Timing { cache: Duration::from_secs(60), min_refresh: Duration::ZERO },

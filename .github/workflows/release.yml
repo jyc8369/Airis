@@ -1,8 +1,8 @@
-# 태그를 올리면 실행한다. 버전 A.B.C에서 A.B는 모든 묶음이 함께 올리고, C는 한 묶음만의 수정이다.
-#   v0.2.0                                        모든 묶음
+# Runs when a tag is pushed. In version A.B.C, A.B is bumped together by all bundles, and C is a fix for one bundle only.
+#   v0.2.0                                        all bundles
 #   server-v0.2.1, android-v0.2.1, ios-v0.2.1,
-#   macos-v0.2.1, windows-v0.2.1                  그 묶음만
-# 태그의 번호는 해당 묶음의 버전과 같아야 한다. 결과는 초안(draft) 릴리즈이며 Publish를 눌러야 공개된다.
+#   macos-v0.2.1, windows-v0.2.1                  that bundle only
+# The tag's number must match that bundle's version. The result is a draft release, which becomes public only when Publish is pressed.
 name: Release
 
 on:
@@ -95,10 +95,10 @@ jobs:
       testflight: true
     secrets: inherit
 
-  # iOS는 TestFlight로 가므로 릴리즈 파일이 없고, 실패해도 릴리즈를 막지 않는다.
+  # iOS goes to TestFlight, so there is no release file, and its failure does not block the release.
   release:
     needs: [plan, server, android, windows, macos]
-    # 이번 태그에 없는 묶음은 건너뛴 상태다. 실패나 취소가 하나라도 있으면 만들지 않는다.
+    # A bundle not included in this tag counts as skipped. If any bundle failed or was cancelled, nothing is created.
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.files == 'true' }}
     runs-on: ubuntu-latest
     permissions:
@@ -114,7 +114,7 @@ jobs:
         run: |
           mkdir out
           v="$GITHUB_REF_NAME"
-          # 내려받은 artifact가 하나뿐이면 in/ 바로 아래에, 여럿이면 in/<이름>/에 놓인다. 어느 쪽이든 찾는다.
+          # If the downloaded artifact is a single one, it lands directly under in/; if there are several, it lands under in/<name>/. Either way it is found.
           add() { find in -type f -name "$1" -exec cp {} "out/$2" \; ; }
           add "*.apk" "airis-$v-android.apk"
           add "*.exe" "airis-$v-windows-x64.exe"
@@ -122,7 +122,7 @@ jobs:
           add "*.tar.gz" "airis-$v-server-linux-x64.tar.gz"
           (cd out && sha256sum * > SHA256SUMS.txt)
           gh release create "$v" out/* -R "$GITHUB_REPOSITORY" --draft --verify-tag --title "Airis $v" --generate-notes
-      # 공개 저장소의 artifact는 로그인한 누구나 받을 수 있으므로 릴리즈에 옮긴 뒤 지운다.
+      # Artifacts in a public repository can be downloaded by anyone who is logged in, so they are deleted after being moved to the release.
       - name: Delete build artifacts
         if: always()
         run: |

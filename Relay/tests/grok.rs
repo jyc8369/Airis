@@ -1,4 +1,4 @@
-//! 가짜 agent로 grok 어댑터를 확인한다. 말의 내용이 가짜의 행동을 정한다.
+//! Checks the grok adapter with a fake agent. The content of the message decides what the fake does.
 use airis_relay::adapter::{Command, Config, Done, Event, Failure, Handle};
 use airis_relay::grok;
 use std::os::unix::fs::PermissionsExt;
@@ -150,7 +150,7 @@ async fn until_done(handle: &mut Handle) -> Done {
     }
 }
 
-#[allow(clippy::ok_expect)] // Handle에는 Debug가 없다.
+#[allow(clippy::ok_expect)] // Handle has no Debug.
 async fn open(config: &Config) -> Handle {
     let mut handle = grok::start(config.clone()).await.ok().expect("start");
     assert_eq!(next(&mut handle).await, Some(Event::Session("s1".into())));
@@ -165,7 +165,7 @@ async fn until_tool(handle: &mut Handle) {
     while next(handle).await.expect("events closed") != Event::Status("명령 실행 중".into()) {}
 }
 
-/// 닫으면 가짜가 띄운 명령까지 꺼진다.
+/// Closing also shuts down the commands the fake started.
 async fn close(mut handle: Handle) {
     drop(handle.commands);
     while handle.events.recv().await.is_some() {}
@@ -332,7 +332,7 @@ async fn close_kills_commands() {
     assert!(!child_alive(&config));
 }
 
-/// 작업이 끝난 뒤 남은 말이 시작되기 전에 멈추면 그 말은 돌지 않는다.
+/// If it stops after the work ends but before the remaining message starts, that message does not run.
 #[tokio::test]
 async fn idle_interrupt_drops_leftover_text() {
     let config = config("idle-stop", None);

@@ -1,5 +1,5 @@
-//! 구독 사용량 (GET /v1/usage). 응답을 화면에 바로 쓸 모양으로 바꾼다.
-//! 초기화 시각은 한국 시간(UTC+9)으로 보인다.
+//! Subscription usage (GET /v1/usage). Converts the response into the shape the screen uses directly.
+//! Reset times are shown in KST (UTC+9).
 use serde::Serialize;
 use serde_json::Value;
 
@@ -17,7 +17,7 @@ pub enum Level {
     Danger,
 }
 
-/// 80% 이상은 경고, 95% 이상은 위험.
+/// 80% and above is a warning; 95% and above is danger.
 pub fn level(percent: f64) -> Level {
     if percent >= 95.0 {
         Level::Danger
@@ -47,7 +47,7 @@ pub struct Provider {
     pub limits: Vec<Limit>,
 }
 
-/// 화면이 그릴 결과. status: ready | old | offline | error
+/// Result the screen draws. status: ready | old | offline | error
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct View {
     pub status: &'static str,
@@ -64,7 +64,7 @@ fn engine_name(engine: &str) -> String {
     }
 }
 
-/// 서버 응답 한 장을 엔진별 카드 모양으로 바꾼다. 모양이 틀리면 None.
+/// Converts one server response into per-engine card shapes. None if the shape is wrong.
 pub fn parse(value: &Value, now_ms: i64) -> Option<Vec<Provider>> {
     let list = value.get("providers")?.as_array()?;
     let mut out = Vec::new();
@@ -100,7 +100,7 @@ fn limit(row: &Value, now_ms: i64) -> Option<Limit> {
     })
 }
 
-/// "3시간 12분 뒤 초기화". 하루 이상 남았으면 날짜와 시각.
+/// "Resets in 3h 12m". If a day or more is left, the date and time.
 pub fn reset_text(now_ms: i64, at_ms: i64) -> String {
     let left = at_ms - now_ms;
     if left <= MINUTE_MS {
@@ -121,7 +121,7 @@ pub fn reset_text(now_ms: i64, at_ms: i64) -> String {
     format!("{year}{mo}월 {d}일 {h:02}:{mi:02} 초기화")
 }
 
-/// 밀리초 → (년, 월, 일, 시, 분). 날짜 계산은 days-from-civil 역산.
+/// Milliseconds → (year, month, day, hour, minute). Date math uses the inverse of days-from-civil.
 fn civil(ms: i64) -> (i64, i64, i64, i64, i64) {
     let secs = ms.div_euclid(1000);
     let days = secs.div_euclid(86_400);
@@ -138,7 +138,7 @@ fn civil(ms: i64) -> (i64, i64, i64, i64, i64) {
     (y, m, d, rem / 3600, rem % 3600 / 60)
 }
 
-/// 서버 결과 한 번을 화면 결과로 바꾼다.
+/// Converts one server result into a screen result.
 pub fn view(result: Result<Value, Error>, now_ms: i64) -> View {
     match result {
         Ok(value) => match parse(&value, now_ms) {

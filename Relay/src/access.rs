@@ -1,19 +1,19 @@
-//! 접근 규칙. 토큰이 없으므로 주소로 막는다.
+//! Access rules. There is no token, so it is guarded by address.
 //!
-//! - 서버는 루프백이나 Tailscale 주소에만 묶는다(`check_bind`).
-//! - 연결한 상대도 루프백이나 Tailscale 주소여야 한다(`allowed_address`).
-//! - 브라우저가 보낸 요청(Origin, Sec-Fetch-Site가 `none`이 아닌 것, 엉뚱한 Host, JSON이 아닌 본문)은
-//!   받지 않는다(`browser_refusal`). DNS 재결합 공격도 Host 검사로 막는다.
+//! - The server binds only to loopback or Tailscale addresses (`check_bind`).
+//! - The connecting peer must also be a loopback or Tailscale address (`allowed_address`).
+//! - Requests sent by a browser (an Origin, a Sec-Fetch-Site other than `none`, a wrong Host, or a non-JSON body)
+//!   are not accepted (`browser_refusal`). DNS rebinding attacks are also blocked by the Host check.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use axum::http::{HeaderMap, HeaderName, header};
 
 const SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
-/// Tailscale IPv6 전용 프리픽스 `fd7a:115c:a1e0::/48`의 앞 세 조각.
+/// The first three segments of the Tailscale IPv6-only prefix `fd7a:115c:a1e0::/48`.
 const TAILSCALE_V6: [u16; 3] = [0xfd7a, 0x115c, 0xa1e0];
 
-/// 루프백이나 Tailscale 주소인가. `::ffff:100.64.0.1` 같은 IPv4가 씌워진 주소는 IPv4로 본다.
+/// Is it a loopback or Tailscale address? An address with IPv4 embedded, such as `::ffff:100.64.0.1`, is treated as IPv4.
 pub fn allowed_address(ip: IpAddr) -> bool {
     let ip = match ip {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
@@ -28,13 +28,13 @@ pub fn allowed_address(ip: IpAddr) -> bool {
     }
 }
 
-/// Tailscale IPv4 대역 `100.64.0.0/10`.
+/// The Tailscale IPv4 range `100.64.0.0/10`.
 fn tailscale_v4(ip: Ipv4Addr) -> bool {
     let o = ip.octets();
     o[0] == 100 && (o[1] & 0xc0) == 64
 }
 
-/// 서버를 묶을 주소를 확인한다. 루프백이나 Tailscale 주소가 아니면 켜지 않는다.
+/// Checks the address to bind the server to. Does not start unless it is a loopback or Tailscale address.
 pub fn check_bind(address: SocketAddr) -> Result<(), String> {
     if allowed_address(address.ip()) {
         Ok(())
@@ -45,7 +45,7 @@ pub fn check_bind(address: SocketAddr) -> Result<(), String> {
     }
 }
 
-/// Host 헤더가 묶은 주소와 같은가. 포트가 80이면 주소만 적은 것도 같다고 본다.
+/// Is the Host header the same as the bound address? If the port is 80, an address written without a port also counts as the same.
 pub fn host_matches(host: &str, bind: SocketAddr) -> bool {
     let bare = match bind.ip() {
         IpAddr::V4(ip) => ip.to_string(),
@@ -56,25 +56,25 @@ pub fn host_matches(host: &str, bind: SocketAddr) -> bool {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// Origin 헤더가 있다(브라우저의 교차 출처 요청).
+    /// An Origin header is present (a cross-origin request from a browser).
     Origin,
-    /// Sec-Fetch-Site가 `none`이 아니다.
+    /// Sec-Fetch-Site is not `none`.
     FetchSite,
-    /// Host가 묶은 주소와 다르다.
+    /// Host differs from the bound address.
     Host,
-    /// 본문이 있는데 `application/json`이 아니다.
+    /// There is a body, but it is not `application/json`.
     Media,
-    /// 파일 올리기 주소의 본문이 `application/octet-stream`이 아니다.
+    /// The body of the file-upload address is not `application/octet-stream`.
     Octet,
 }
 
-/// 본문이 있는 요청인가. 빈 본문(Content-Length 0)의 POST는 본문이 없는 것으로 본다.
+/// Is this a request with a body? A POST with an empty body (Content-Length 0) is treated as having no body.
 fn has_body(headers: &HeaderMap) -> bool {
     headers.contains_key(header::TRANSFER_ENCODING)
         || headers.get_all(header::CONTENT_LENGTH).iter().any(|v| v.as_bytes() != b"0")
 }
 
-/// Content-Type이 하나뿐이고 그 종류(매개변수 앞부분)가 `media`인가.
+/// Is there exactly one Content-Type and is its type (the part before the parameters) `media`?
 fn is_media(headers: &HeaderMap, media: &str) -> bool {
     let mut values = headers.get_all(header::CONTENT_TYPE).iter();
     match (values.next(), values.next()) {
@@ -87,9 +87,9 @@ fn is_media(headers: &HeaderMap, media: &str) -> bool {
     }
 }
 
-/// 브라우저에서 왔거나 주소가 맞지 않는 요청이면 이유를 준다. 아니면 `None`.
-/// 사용자가 휴대폰 브라우저에 주소를 직접 쓴 요청은 Origin도 없고 Sec-Fetch-Site가 `none`이라 통과한다.
-/// `binary`는 파일 올리기 주소다. 그 주소의 본문은 JSON이 아니라 `application/octet-stream`이다.
+/// If the request came from a browser or has a mismatched address, gives the reason. Otherwise `None`.
+/// A request in which the user typed the address directly into a phone browser passes, since it has no Origin and Sec-Fetch-Site is `none`.
+/// `binary` is the file-upload address. The body at that address is `application/octet-stream`, not JSON.
 pub fn browser_refusal(headers: &HeaderMap, bind: SocketAddr, binary: bool) -> Option<Refusal> {
     if headers.contains_key(header::ORIGIN) {
         return Some(Refusal::Origin);
