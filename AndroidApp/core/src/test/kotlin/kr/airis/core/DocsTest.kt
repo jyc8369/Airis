@@ -202,4 +202,73 @@ class DocsTest {
         assertEquals(1L, store.load()?.syncedAt)
         assertEquals(listOf("a.md"), store.load()?.files?.map { it.path })
     }
+
+    // ---- 이름표 ----
+
+    @Test fun longLabelsAreCutWithAnEllipsis() {
+        assertEquals("짧은 이름", labelText("짧은 이름"))
+        val cut = labelText("가".repeat(40))
+        assertTrue(cut.endsWith("…"))
+        assertTrue(labelWidth(cut) <= LABEL_MAX_WIDTH)
+    }
+
+    @Test fun farApartLabelsShowAtTheLowestZoomBelowTheDot() {
+        val plans = planLabels(listOf(LabelSpec("A", 0f, 0f, 4f), LabelSpec("B", 500f, 0f, 4f)))
+        assertEquals(ZOOM_LEVELS.first(), plans[0].zoom)
+        assertEquals(PLACE_BELOW, plans[0].placement)
+        assertEquals(ZOOM_LEVELS.first(), plans[1].zoom)
+    }
+
+    @Test fun placementFallsBackToAnotherSideWhenBelowIsTaken() {
+        // B의 아래 자리는 A의 이름표와 겹치므로, 겹치지 않는 다른 자리나 더 큰 배율을 고른다.
+        val specs = listOf(LabelSpec("큰", 0f, 0f, 10f), LabelSpec("작은", 0f, 12f, 4f))
+        val plans = planLabels(specs)
+        assertEquals(PLACE_BELOW, plans[0].placement)
+        assertTrue(plans[1].zoom.isFinite())
+        assertFalse(labelsOverlap(specs[0], plans[0].placement, specs[1], plans[1].placement, plans[1].zoom))
+    }
+
+    @Test fun labelsAtTheSamePlaceNeverSeparateSoTheSmallerStaysHidden() {
+        // 같은 자리의 두 점은 배율을 올려도 떨어지지 않는다. 작은 쪽은 다른 쪽 이름표 자리를 피해 옆에 둔다.
+        val specs = listOf(LabelSpec("A", 3f, 3f, 8f), LabelSpec("B", 3f, 3f, 4f))
+        val plans = planLabels(specs)
+        assertEquals(ZOOM_LEVELS.first(), plans[0].zoom)
+        assertTrue(plans[1].zoom.isFinite())
+        assertTrue(plans[1].placement != PLACE_BELOW)
+        assertFalse(labelsOverlap(specs[0], plans[0].placement, specs[1], plans[1].placement, plans[1].zoom))
+    }
+
+    @Test fun planNeverLeavesTwoVisibleLabelsOverlappingAtAShownZoom() {
+        val specs = (0 until 60).map { i ->
+            LabelSpec("노트 $i 이름", (i % 8) * 30f, (i / 8) * 22f, 3f + (i % 5))
+        }
+        val plans = planLabels(specs)
+        for (i in specs.indices) for (j in specs.indices) {
+            if (i >= j || plans[i].zoom.isInfinite() || plans[j].zoom.isInfinite()) continue
+            val zoom = maxOf(plans[i].zoom, plans[j].zoom)
+            assertFalse(
+                "$i 과 $j 가 $zoom 배율에서 겹침",
+                labelsOverlap(specs[i], plans[i].placement, specs[j], plans[j].placement, zoom),
+            )
+        }
+    }
+
+    @Test fun visibleCountGrowsWithZoom() {
+        val specs = (0 until 60).map { i -> LabelSpec("노트 $i", (i % 8) * 30f, (i / 8) * 22f, 4f) }
+        val plans = planLabels(specs)
+        assertTrue(visibleLabels(plans, 8f) >= visibleLabels(plans, 0.2f))
+        assertEquals(60, visibleLabels(plans, 8f))
+    }
+
+    @Test fun stretchKeepsTheRootAndOnlyGrowsVertically() {
+        val graph = DocGraph(
+            listOf(GraphNode("A", "A.md", 0f, 0f, 4f, "#FFFFFF"), GraphNode("B", "B.md", 50f, 40f, 4f, "#FFFFFF")),
+            emptyList(),
+        )
+        val tall = stretchToAspect(graph, 2f)
+        assertEquals(0f, tall.nodes[0].y, 0f)
+        assertEquals(50f, tall.nodes[1].x, 0f)
+        assertEquals(80f, tall.nodes[1].y, 0f)
+        assertEquals(graph, stretchToAspect(graph, 0.5f))
+    }
 }

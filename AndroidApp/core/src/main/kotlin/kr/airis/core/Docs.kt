@@ -2,6 +2,7 @@ package kr.airis.core
 
 import java.security.MessageDigest
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
@@ -366,4 +367,127 @@ fun layoutRadial(count: Int, edges: List<GraphEdge>, root: Int?): List<Pair<Doub
         }
     }
     return pos.toList()
+}
+
+// ---- 점의 이름표 ----
+
+/** 이름표 높이와 점 가장자리와의 간격(dp, 화면 기준). 글씨는 UI가 9sp로 그린다. */
+const val LABEL_HEIGHT = 12f
+const val LABEL_GAP = 2f
+/** 이름표 최대 너비(dp). 넘으면 말줄임표로 줄인다. */
+const val LABEL_MAX_WIDTH = 96f
+private const val LABEL_PAD = 6f
+private const val LABEL_ASCII = 5.6f
+private const val LABEL_WIDE = 10f
+
+/** 이름표 위치 후보. 찾는 순서는 아래, 위, 오른쪽, 왼쪽이다. */
+const val PLACE_BELOW = 0
+const val PLACE_ABOVE = 1
+const val PLACE_RIGHT = 2
+const val PLACE_LEFT = 3
+
+/** 확대 단계. 이름표는 처음 보일 단계가 정해지면 그 배율 이상에서 계속 보인다. */
+val ZOOM_LEVELS: List<Float> = generateSequence(0.2f) { it * 1.15f }.takeWhile { it <= 8.01f }.toList()
+
+/** 이름표 글자 하나의 너비(dp). 한글 같은 넓은 글자는 더 넓게 친다. */
+private fun charWidth(c: Char): Float = if (c.code < 0x80) LABEL_ASCII else LABEL_WIDE
+
+/** 이름표 글의 너비(dp), 양쪽 여백 포함. */
+fun labelWidth(text: String): Float = text.sumOf { charWidth(it).toDouble() }.toFloat() + LABEL_PAD
+
+/** 최대 너비에 맞게 줄인 이름표 글. 넘치면 끝을 … 로 줄인다. */
+fun labelText(name: String): String {
+    if (labelWidth(name) <= LABEL_MAX_WIDTH) return name
+    var end = name.length
+    while (end > 0 && labelWidth(name.substring(0, end) + "…") > LABEL_MAX_WIDTH) end--
+    return name.substring(0, end) + "…"
+}
+
+/** 이름표를 그릴 점 하나의 정보. x, y, radius는 그래프 좌표(dp, 배율 1 기준). */
+data class LabelSpec(val text: String, val x: Float, val y: Float, val radius: Float) {
+    val width: Float get() = labelWidth(text)
+}
+
+/** 이름표 배치 결과. zoom은 처음 보이는 배율(+무한대면 어느 배율에서도 숨김), placement는 위치 후보. */
+data class LabelPlan(val zoom: Float, val placement: Int)
+
+fun labelSpecs(graph: DocGraph): List<LabelSpec> =
+    graph.nodes.map { LabelSpec(labelText(it.name), it.x, it.y, it.radius) }
+
+/**
+ * 배율 scale에서 이름표의 중심(dp, 그래프 원점 기준). 화면에서 점 위치는 배율에 따라 벌어지고
+ * 이름표 크기와 점에서의 간격은 그대로다.
+ */
+fun labelCentre(spec: LabelSpec, placement: Int, scale: Float): Pair<Float, Float> {
+    val ax = spec.x * scale
+    val ay = spec.y * scale
+    val gap = spec.radius + LABEL_GAP
+    val halfW = spec.width / 2
+    val halfH = LABEL_HEIGHT / 2
+    return when (placement) {
+        PLACE_BELOW -> ax to ay + gap + halfH
+        PLACE_ABOVE -> ax to ay - gap - halfH
+        PLACE_RIGHT -> ax + gap + halfW to ay
+        else -> ax - gap - halfW to ay
+    }
+}
+
+/** 배율 scale에서 두 이름표가 겹치는가. */
+fun labelsOverlap(a: LabelSpec, pa: Int, b: LabelSpec, pb: Int, scale: Float): Boolean {
+    val (ax, ay) = labelCentre(a, pa, scale)
+    val (bx, by) = labelCentre(b, pb, scale)
+    return abs(ax - bx) < (a.width + b.width) / 2 && abs(ay - by) < LABEL_HEIGHT
+}
+
+/**
+ * 점마다 이름표 위치와 처음 보이는 배율을 정한다.
+ * 큰 점부터 차례로 맡기고, 네 후보 위치(아래, 위, 오른쪽, 왼쪽) 가운데 이미 자리 잡은 이름표와 겹치지 않고
+ * 가장 낮은 배율에서 보이는 자리를 고른다. 그 배율 위의 모든 단계에서도 겹치지 않는다.
+ */
+fun planLabels(specs: List<LabelSpec>, levels: List<Float> = ZOOM_LEVELS): List<LabelPlan> {
+    val n = specs.size
+    val top = levels.size
+    val shown = IntArray(n) { -1 }
+    val place = IntArray(n) { PLACE_BELOW }
+    val placed = mutableListOf<Int>()
+    val order = specs.indices.sortedWith(compareByDescending<Int> { specs[it].radius }.thenBy { it })
+    for (i in order) {
+        var bestFrom = top
+        var bestPlace = PLACE_BELOW
+        for (p in PLACE_BELOW..PLACE_LEFT) {
+            // conflict[k]: 단계 k에서 이미 보이는 이름표와 이 후보가 겹치는가.
+            val conflict = BooleanArray(top) { k ->
+                placed.any { j -> shown[j] in 0..k && labelsOverlap(specs[i], p, specs[j], place[j], levels[k]) }
+            }
+            // 맨 위 단계부터 내려오며 겹치지 않는 구간의 가장 낮은 단계를 찾는다.
+            var from = top
+            for (k in top - 1 downTo 0) {
+                if (conflict[k]) break
+                from = k
+            }
+            if (from < bestFrom) {
+                bestFrom = from
+                bestPlace = p
+            }
+        }
+        place[i] = bestPlace
+        if (bestFrom < top) {
+            shown[i] = bestFrom
+            placed += i
+        }
+    }
+    return List(n) { LabelPlan(if (shown[it] >= 0) levels[shown[it]] else Float.POSITIVE_INFINITY, place[it]) }
+}
+
+/** 배율 scale에서 보이는 이름표 수. */
+fun visibleLabels(plans: List<LabelPlan>, scale: Float): Int = plans.count { it.zoom <= scale }
+
+/**
+ * 화면 비율에 맞춰 그래프를 세로로 늘린다(타원형 배치, 빈 곳을 쓴다). aspect는 화면의 높이/너비.
+ * 가로로 늘리지는 않는다. 배율은 1..2로 제한한다.
+ */
+fun stretchToAspect(graph: DocGraph, aspect: Float): DocGraph {
+    val k = aspect.coerceIn(1f, 2f)
+    if (k == 1f) return graph
+    return graph.copy(nodes = graph.nodes.map { it.copy(y = it.y * k) })
 }

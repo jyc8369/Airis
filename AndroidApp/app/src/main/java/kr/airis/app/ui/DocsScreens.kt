@@ -90,6 +90,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kr.airis.app.DocsController
 import kr.airis.app.DocsUi
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import kr.airis.core.LABEL_HEIGHT
+import kr.airis.core.LabelPlan
+import kr.airis.core.labelCentre
+import kr.airis.core.labelSpecs
+import kr.airis.core.planLabels
+import kr.airis.core.stretchToAspect
+import kr.airis.core.visibleLabels
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import kr.airis.core.Block
 import kr.airis.core.DocBlock
 import kr.airis.core.DocEntry
@@ -472,26 +487,37 @@ private fun decodeSampled(bytes: ByteArray, maxSide: Int): android.graphics.Bitm
 
 // ---- 그래프 ----
 
-/** 화면 좌표 변환에 쓰는 보기 상태. 점 (x, y)는 dp 단위 좌표다. */
+/** 화면 좌표 변환에 쓰는 보기 상태. 그래프 좌표(dp, 배율 1 기준)를 화면 픽셀로 바꾼다. */
 private class GraphView(val scale: Float, val origin: Offset, val canvas: IntSize, val density: Float) {
-    fun at(x: Float, y: Float): Offset = Offset(
-        canvas.width / 2f + origin.x + x * density * scale,
-        canvas.height / 2f + origin.y + y * density * scale,
+    /** 그래프 좌표 (dx, dy)에 배율을 곱한 위치(dp)를 화면 픽셀로. */
+    fun px(dx: Float, dy: Float): Offset = Offset(
+        canvas.width / 2f + origin.x + dx * density,
+        canvas.height / 2f + origin.y + dy * density,
     )
+
+    fun at(x: Float, y: Float): Offset = px(x * scale, y * scale)
 }
 
 @Composable
 private fun GraphScreen(docs: DocsController, ui: DocsUi, onBack: () -> Unit, onOpen: (String) -> Unit) {
     var graph by remember { mutableStateOf<DocGraph?>(null) }
     LaunchedEffect(ui.syncedAt, ui.entries.size) { graph = docs.graph() }
-    val g = graph
     val density = LocalDensity.current.density
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var userScale by remember { mutableStateOf<Float?>(null) }
     var userOffset by remember { mutableStateOf<Offset?>(null) }
     var selected by remember { mutableIntStateOf(-1) }
 
+    // 화면 비율에 맞춰 세로로 늘린 배치를 쓴다. 화면 크기가 정해지기 전에는 그대로 둔다.
+    val base = graph
+    val g = remember(base, canvasSize) {
+        if (base == null || canvasSize.width == 0) base
+        else stretchToAspect(base, canvasSize.height.toFloat() / canvasSize.width)
+    }
     val colors = remember(g) { g?.nodes?.map { Color(AndroidColor.parseColor(it.color)) }.orEmpty() }
+    // 이름표는 위치와 처음 보이는 배율을 정해 두고, 배율이 그 이상일 때 그린다.
+    val specs = remember(g) { g?.let { labelSpecs(it) }.orEmpty() }
+    val plans: List<LabelPlan> = remember(specs) { planLabels(specs) }
     val fit = remember(g, canvasSize, density) { if (g == null) 1f else fitOf(g, canvasSize, density) }
     val centre = remember(g) { if (g == null) 0f to 0f else bboxCentre(g) }
     val scale = userScale ?: fit
@@ -499,27 +525,56 @@ private fun GraphScreen(docs: DocsController, ui: DocsUi, onBack: () -> Unit, on
     val view = GraphView(scale, origin, canvasSize, density)
     // 제스처 코루틴은 한 번만 시작하므로, 최신 값은 rememberUpdatedState로 읽는다.
     val latestView = rememberUpdatedState(view)
+    val latestFit = rememberUpdatedState(fit)
+    val latestOrigin = rememberUpdatedState(Offset(-centre.first * density * fit, -centre.second * density * fit))
     val latestGraph = rememberUpdatedState(g)
+    val latestSelected = rememberUpdatedState(selected)
+    val latestPlans = rememberUpdatedState(plans)
+    val latestOpen = rememberUpdatedState(onOpen)
+    val measurer = rememberTextMeasurer()
+    val labelStyle = TextStyle(fontSize = 9.sp, color = Ink)
+    val shownCount = if (g == null) 0 else visibleLabels(plans, scale) + if (selected >= 0 && plans[selected].zoom > scale) 1 else 0
 
     Column(Modifier.fillMaxSize()) {
         TopBar("그래프", onBack)
         Box(
-            Modifier.weight(1f).fillMaxWidth()
+            Modifier.weight(1f).fillMaxWidth().testTag("docs_graph")
+                .semantics { contentDescription = "그래프, 이름 ${shownCount}개 표시" }
                 .onSizeChanged { canvasSize = it }
                 .pointerInput(Unit) {
+                    // 한 프레임에 여러 이벤트가 올 수 있으므로, 화면이 다시 그려지기 전의 값을 믿지 않고
+                    // 현재 보기 상태를 직접 읽어 누적한다. 기본값(맞춤 배율과 원점)은 제스처 중에 바뀌지 않는다.
                     detectTransformGestures { _, pan, zoom, _ ->
-                        val v = latestView.value
-                        userScale = (v.scale * zoom).coerceIn(0.2f, 8f)
-                        userOffset = v.origin + pan
+                        val s = userScale ?: latestFit.value
+                        val o = userOffset ?: latestOrigin.value
+                        userScale = (s * zoom).coerceIn(0.2f, 8f)
+                        userOffset = o + pan
                     }
                 }
                 .pointerInput(Unit) {
                     detectTapGestures { tap ->
-                        val nodes = latestGraph.value?.nodes ?: return@detectTapGestures
+                        val graphNow = latestGraph.value ?: return@detectTapGestures
                         val v = latestView.value
+                        val sel = latestSelected.value
+                        val planNow = latestPlans.value
+                        // 보이는 이름표를 누르면 문서를 연다.
+                        graphNow.nodes.forEachIndexed { i, n ->
+                            val spec = specs.getOrNull(i) ?: return@forEachIndexed
+                            val plan = planNow[i]
+                            if (!(i == sel || plan.zoom <= v.scale)) return@forEachIndexed
+                            val (lx, ly) = labelCentre(spec, plan.placement, v.scale)
+                            val c = v.px(lx, ly)
+                            val hw = spec.width * v.density / 2
+                            val hh = LABEL_HEIGHT * v.density / 2
+                            if (tap.x in (c.x - hw)..(c.x + hw) && tap.y in (c.y - hh)..(c.y + hh)) {
+                                latestOpen.value(n.path)
+                                return@detectTapGestures
+                            }
+                        }
+                        // 그 밖에는 점을 누른 것이다: 가장 가까운 점을 강조하고, 같은 점이면 끈다.
                         var best = -1
                         var bestDistance = Float.MAX_VALUE
-                        nodes.forEachIndexed { i, n ->
+                        graphNow.nodes.forEachIndexed { i, n ->
                             val p = v.at(n.x, n.y)
                             val d = hypot(p.x - tap.x, p.y - tap.y)
                             val reach = n.radius * v.density + 14f * v.density
@@ -528,8 +583,7 @@ private fun GraphScreen(docs: DocsController, ui: DocsUi, onBack: () -> Unit, on
                                 bestDistance = d
                             }
                         }
-                        // 같은 점을 다시 누르면 이름표를 닫는다.
-                        selected = if (best == selected) -1 else best
+                        selected = if (best == sel) -1 else best
                     }
                 },
         ) {
@@ -548,26 +602,22 @@ private fun GraphScreen(docs: DocsController, ui: DocsUi, onBack: () -> Unit, on
                             drawCircle(Ink, radius = r + 3.dp.toPx(), center = p, style = Stroke(width = 2.dp.toPx()))
                         }
                     }
-                }
-                val sel = g.nodes.getOrNull(selected)
-                if (sel != null) {
-                    val p = view.at(sel.x, sel.y)
-                    val r = sel.radius * density
-                    var chipWidth by remember { mutableIntStateOf(0) }
-                    Surface(
-                        color = Ink,
-                        shape = RoundedCornerShape(50),
-                        modifier = Modifier
-                            .offset { IntOffset((p.x - chipWidth / 2f).toInt(), (p.y - r - 44f * density).toInt()) }
-                            .onSizeChanged { chipWidth = it.width }
-                            .clickable { onOpen(sel.path) },
-                    ) {
-                        Text(
-                            sel.name,
-                            color = Color.Black,
-                            style = MaterialTheme.typography.labelLarge,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    // 이름표: 작은 글씨. 겹쳐서 아직 안 보이는 것은 확대하면 나타난다.
+                    specs.forEachIndexed { i, spec ->
+                        val plan = plans[i]
+                        if (!(i == selected || plan.zoom <= scale)) return@forEachIndexed
+                        val (lx, ly) = labelCentre(spec, plan.placement, scale)
+                        val c = view.px(lx, ly)
+                        val w = spec.width * density
+                        val h = LABEL_HEIGHT * density
+                        drawRoundRect(
+                            color = if (i == selected) DocAccent else Color(0xB3000000),
+                            topLeft = Offset(c.x - w / 2, c.y - h / 2),
+                            size = Size(w, h),
+                            cornerRadius = CornerRadius(3.dp.toPx()),
                         )
+                        val laid = measurer.measure(spec.text, labelStyle)
+                        drawText(laid, topLeft = Offset(c.x - laid.size.width / 2f, c.y - laid.size.height / 2f))
                     }
                 }
             } else {
