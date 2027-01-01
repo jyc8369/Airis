@@ -153,6 +153,7 @@
       if (!$("menu").hidden) closeMenu();
     }
     if (!e.target.closest("#engine-menu, #engine-chip")) closePicker();
+    if (!e.target.closest("#context-pop, #ctx-meter")) closeContext();
   });
   window.addEventListener("resize", closeMenu);
   $("scroll").addEventListener("scroll", () => closeMenu());
@@ -348,76 +349,79 @@
     return store.open ? store.convs.get(store.open.id) : null;
   }
 
-  // ---- 컨텍스트 링 ----
-  function renderRing() {
+  // ---- 컨텍스트 표시기 (입력창 아래 파란 막대) ----
+  function renderMeter() {
     const c = current();
-    const pct = c ? Airis.contextPercent(c.context) : null;
-    const ring = $("ring");
-    ring.replaceChildren();
-    ring.className = "ring " + Airis.contextLevel(pct);
-    ring.hidden = pct == null || usageOpen || docsOpen;
-    if (pct == null) return;
-    const size = 36;
-    const r = (size - 3) / 2;
-    const circumference = 2 * Math.PI * r;
-    const svg = document.createElementNS(NS, "svg");
-    svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
-    svg.setAttribute("aria-hidden", "true");
-    const track = document.createElementNS(NS, "circle");
-    const fg = document.createElementNS(NS, "circle");
-    for (const circle of [track, fg]) {
-      circle.setAttribute("cx", String(size / 2));
-      circle.setAttribute("cy", String(size / 2));
-      circle.setAttribute("r", r.toFixed(2));
-    }
-    track.setAttribute("class", "track");
-    fg.setAttribute("class", "fg");
-    fg.setAttribute("stroke-dasharray", circumference.toFixed(2));
-    fg.setAttribute("stroke-dashoffset", (circumference * (1 - pct / 100)).toFixed(2));
-    svg.append(track, fg);
-    ring.append(svg, el("span", "num", String(Math.round(pct))));
-    ring.title = `컨텍스트 ${Math.round(pct)}% 사용 (자세히 보기)`;
-    ring.setAttribute("aria-label", ring.title);
+    const ctx = c && c.context;
+    const pct = ctx ? Airis.contextPercent(ctx) : null;
+    const meter = $("ctx-meter");
+    meter.hidden = usageOpen || docsOpen;
+    meter.className = "ctx-meter " + Airis.contextLevel(pct);
+    meter.firstElementChild.style.width = (pct || 0).toFixed(1) + "%";
+    const tip = pct != null
+      ? `컨텍스트 ${Math.round(pct)}% 사용`
+      : ctx ? "컨텍스트 사용량 (비율 없음)" : "아직 정보가 없습니다";
+    meter.dataset.tip = tip;
+    meter.setAttribute("aria-label", tip);
+  }
+
+  function closeContext(refocus) {
+    const pop = $("context-pop");
+    if (pop.hidden) return;
+    pop.hidden = true;
+    $("ctx-meter").setAttribute("aria-expanded", "false");
+    if (refocus) $("ctx-meter").focus();
   }
 
   function openContext() {
+    closePicker();
     const c = current();
-    if (!c || !c.context) return;
-    const ctx = c.context;
-    const pct = Airis.contextPercent(ctx);
-    const level = Airis.contextLevel(pct);
+    const ctx = c && c.context;
     const body = $("context-body");
     body.replaceChildren();
-    const hero = el("div", "ctx-hero");
-    const big = el("div", "big");
-    if (pct == null) {
-      big.append(el("strong", "", ctx.used.toLocaleString("en-US")), el("span", "sub", "토큰 사용 중"));
-    } else {
-      big.append(el("strong", "", Math.round(pct) + "%"), el("span", "sub", `사용 ${ctx.used.toLocaleString("en-US")} / 전체 ${ctx.window.toLocaleString("en-US")}`));
-    }
-    hero.append(big);
-    if (pct != null) {
-      const track = el("div", "ctx-track");
-      const fill = el("div", "ctx-fill" + (level === "normal" ? "" : " " + level));
-      fill.style.width = pct + "%";
-      track.append(fill);
-      hero.append(track, el("div", "sub", `남은 토큰 ${Math.max(ctx.window - ctx.used, 0).toLocaleString("en-US")}`));
-    } else {
-      hero.append(el("div", "ctx-note", "이 엔진은 창 크기를 알려 주지 않아 비율은 없습니다."));
-    }
-    body.append(hero);
-    const list = el("div", "ctx-list");
-    for (const [label, value] of Airis.contextRows(c, store.meta.get(c.id) || {})) {
-      const row = el("div", "ctx-row");
-      row.append(el("span", "", label), el("span", "", value));
-      list.append(row);
-    }
-    body.append(list);
     const compactButton = $("context-compact");
-    compactButton.hidden = c.engine !== "claude";
-    compactButton.disabled = store.isRunning(c.id);
-    compactButton.title = compactButton.disabled ? "작업이 끝난 뒤에 압축할 수 있습니다." : "";
-    if (!$("context-dialog").open) $("context-dialog").showModal();
+    if (!ctx) {
+      body.append(el("div", "ctx-note", "아직 정보가 없습니다."));
+      compactButton.hidden = true;
+    } else {
+      const pct = Airis.contextPercent(ctx);
+      const level = Airis.contextLevel(pct);
+      const hero = el("div", "ctx-hero");
+      const big = el("div", "big");
+      if (pct == null) {
+        big.append(el("strong", "", ctx.used.toLocaleString("en-US")), el("span", "sub", "토큰 사용 중"));
+      } else {
+        big.append(el("strong", "", Math.round(pct) + "%"), el("span", "sub", `사용 ${ctx.used.toLocaleString("en-US")} / 전체 ${ctx.window.toLocaleString("en-US")}`));
+      }
+      hero.append(big);
+      if (pct != null) {
+        const track = el("div", "ctx-track");
+        const fill = el("div", "ctx-fill" + (level === "normal" ? "" : " " + level));
+        fill.style.width = pct + "%";
+        track.append(fill);
+        hero.append(track, el("div", "sub", `남은 토큰 ${Math.max(ctx.window - ctx.used, 0).toLocaleString("en-US")}`));
+      } else {
+        hero.append(el("div", "ctx-note", "이 엔진은 창 크기를 알려 주지 않아 비율은 없습니다."));
+      }
+      body.append(hero);
+      const list = el("div", "ctx-list");
+      for (const [label, value] of Airis.contextRows(c, store.meta.get(c.id) || {})) {
+        const row = el("div", "ctx-row");
+        row.append(el("span", "", label), el("span", "", value));
+        list.append(row);
+      }
+      body.append(list);
+      compactButton.hidden = c.engine !== "claude";
+      compactButton.disabled = store.isRunning(c.id);
+      compactButton.title = compactButton.disabled ? "작업이 끝난 뒤에 압축할 수 있습니다." : "";
+    }
+    $("context-pop").hidden = false;
+    $("ctx-meter").setAttribute("aria-expanded", "true");
+  }
+
+  function toggleContext() {
+    if ($("context-pop").hidden) openContext();
+    else closeContext(true);
   }
 
   function renderControls() {
@@ -425,20 +429,20 @@
     const engine = c ? c.engine : draft.engine;
     const running = !!c && store.isRunning(c.id);
     if (!usageOpen && !docsOpen) $("title").textContent = c ? c.title || "새 대화" : "새 대화";
-    $("engine-name").textContent = ENGINES[engine];
-    $("engine-chip").firstElementChild.className = "dot " + engine;
     $("send").textContent = running ? "■" : "↑";
     $("send").classList.toggle("stop", running);
     $("send").setAttribute("aria-label", running ? "중지" : "보내기");
     $("send").title = running ? "중지 (Esc)" : "보내기 (Enter)";
     const known = (c && store.meta.get(c.id)) || {};
-    const model = known.model || (c ? c.model : draft.model) || "기본 모델";
-    const effort = known.effort || (c ? c.effort : draft.effort) || "기본";
-    const parts = [model, "추론 " + effort];
-    const context = c && c.context;
-    if (context && context.used != null) parts.push("컨텍스트 " + (context.used >= 1000 ? (context.used / 1000).toFixed(1) + "k" : context.used));
-    $("meta").textContent = parts.join(" · ");
-    renderRing();
+    const modelId = known.model || (c ? c.model : draft.model) || "";
+    const effortId = known.effort || (c ? c.effort : draft.effort) || "";
+    const shown = Airis.choices(catalog, engine, modelId, effortId);
+    const model = modelId ? (shown.models.find((m) => m.value === modelId) || {}).label || modelId : "기본 모델";
+    $("engine-dot").className = "dot " + engine;
+    $("engine-name").textContent = model;
+    $("effort-name").textContent = effortId || "기본";
+    $("engine-chip").title = `${ENGINES[engine]} · ${model} · 추론 ${effortId || "기본"}`;
+    renderMeter();
     $("chat-more").hidden = !c || usageOpen || docsOpen;
     renderAgentsLine();
     renderUsageLine();
@@ -997,7 +1001,7 @@
   $("new-chat").addEventListener("click", newChat);
   if (mac) $("new-kbd").textContent = "⌘ N";
 
-  $("ring").addEventListener("click", openContext);
+  $("ctx-meter").addEventListener("click", toggleContext);
   $("chat-more").addEventListener("click", (e) => {
     const c = current();
     if (c) toggleMenu(e.currentTarget, chatItems(c));
@@ -1008,10 +1012,9 @@
     clearInterval(agentsTimer);
     agentsTimer = null;
   });
-  $("context-close").addEventListener("click", () => $("context-dialog").close());
   $("context-compact").addEventListener("click", () => {
     const c = current();
-    $("context-dialog").close();
+    closeContext();
     if (c) compact(c.id);
   });
   $("usage-line").addEventListener("click", () => openUsage());
@@ -1032,6 +1035,7 @@
       if (!dialogOpen()) stop();
     } else if (e.key === "Escape" && !dialogOpen()) {
       if (!$("engine-menu").hidden) closePicker(true);
+      else if (!$("context-pop").hidden) closeContext(true);
       else stop();
     }
   });
@@ -1078,9 +1082,11 @@
 
   function openPicker() {
     showError("");
+    closeContext();
     tab = currentSel().engine;
     renderPicker();
     $("engine-menu").hidden = false;
+    $("engine-chip").setAttribute("aria-expanded", "true");
     // 목록이 새로 오면 항목을 다시 그리므로, 받은 뒤에 포커스를 둔다.
     loadModels().then(() => {
       if ($("engine-menu").hidden) return;
@@ -1092,6 +1098,7 @@
   function closePicker(refocus) {
     if ($("engine-menu").hidden) return;
     $("engine-menu").hidden = true;
+    $("engine-chip").setAttribute("aria-expanded", "false");
     if (refocus) $("engine-chip").focus();
   }
 

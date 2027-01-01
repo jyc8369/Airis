@@ -76,11 +76,10 @@ h1 { font-size: 14px; margin: 0; white-space: nowrap; overflow: hidden; text-ove
 #composer:focus-within { border-color: #44444c; }
 #input { width: 100%; background: none; border: 0; resize: none; outline: none; max-height: 200px; display: block; }
 #composer-row { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; }
-#engine-chip { display: flex; align-items: center; gap: 7px; border: 1px solid var(--line); border-radius: 99px; font-size: 12px; }
 #send { width: 30px; height: 30px; padding: 0; border-radius: 50%; background: var(--text); color: var(--bg); font-weight: 700; }
 #send.stop { background: var(--claude); }
 /* 모델 선택 창 (칩을 누르면 뜨는 팝오버) */
-#engine-menu { position: absolute; bottom: 48px; left: 10px; z-index: 10; width: 320px; max-height: min(460px, 72vh); background: var(--side); border: 1px solid var(--line); border-radius: 16px; padding: 10px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 12px 40px var(--shadow); }
+#engine-menu { position: absolute; bottom: calc(100% + 8px); right: 0; z-index: 10; width: min(320px, calc(100vw - 32px)); max-height: min(460px, 72vh); background: var(--side); border: 1px solid var(--line); border-radius: 16px; padding: 10px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 12px 40px var(--shadow); }
 #engine-menu .item { display: flex; align-items: center; gap: 6px; border-radius: 10px; font-size: 13px; text-align: left; }
 #engine-menu .seg { display: flex; gap: 4px; padding: 3px; border-radius: 99px; background: var(--bg); flex: none; }
 #engine-menu .seg .item { flex: 1; justify-content: center; padding: 5px 8px; border-radius: 99px; color: var(--dim); }
@@ -102,7 +101,21 @@ h1 { font-size: 14px; margin: 0; white-space: nowrap; overflow: hidden; text-ove
 .field { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--dim); }
 .field select { width: 100%; }
 .field input, .field select { color: var(--text); font-size: 13px; }
-#meta { color: var(--dim); font-size: 11px; min-height: 22px; padding: 3px 8px 0; }
+/* 입력창 아래 한 줄: 모델 · 추론 · 컨텍스트 표시기 (오른쪽 정렬) */
+#composer-foot { position: relative; display: flex; justify-content: flex-end; align-items: center; gap: 10px; min-height: 30px; padding: 4px 6px 0; font-size: 12px; }
+#engine-chip { display: flex; align-items: center; gap: 6px; padding: 3px 6px; border-radius: 8px; max-width: 100%; min-width: 0; color: var(--text); }
+#engine-chip .dot { width: 6px; height: 6px; }
+#engine-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+#effort-name { color: var(--dim); white-space: nowrap; }
+.ctx-meter { position: relative; width: 24px; height: 10px; padding: 0; flex: none; border-radius: 99px; background: var(--hover); box-shadow: inset 0 0 0 1px var(--line); }
+.ctx-meter:hover { background: var(--hover); }
+.ctx-meter .fill { display: block; height: 100%; width: 0; border-radius: 99px; background: #60a5fa; transition: width .3s; }
+.ctx-meter.warn .fill { background: #fbbf24; }
+.ctx-meter.danger .fill { background: var(--bad); }
+.ctx-meter::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 6px); right: 0; z-index: 12; white-space: nowrap; padding: 3px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--side); color: var(--text); font-size: 11px; opacity: 0; pointer-events: none; transition: opacity .12s; }
+.ctx-meter:hover::after, .ctx-meter:focus-visible::after { opacity: 1; }
+.ctx-pop { position: absolute; bottom: calc(100% + 8px); right: 0; z-index: 10; width: min(340px, calc(100vw - 32px)); max-height: min(560px, calc(100vh - 120px)); overflow-y: auto; background: var(--side); border: 1px solid var(--line); border-radius: 16px; padding: 12px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 12px 40px var(--shadow); }
+.ctx-pop .ctx-actions { display: flex; flex-direction: column; }
 
 dialog { background: var(--side); color: var(--text); border: 1px solid var(--line); border-radius: 16px; width: 380px; padding: 20px; }
 dialog::backdrop { background: #000a; }
@@ -144,13 +157,6 @@ header h1 { min-width: 0; }
 .head-tools { display: flex; align-items: center; gap: 6px; flex: none; }
 .more { width: 30px; height: 30px; padding: 0; border-radius: 8px; color: var(--dim); font-size: 18px; line-height: 1; }
 .more[aria-expanded="true"] { background: var(--panel); color: var(--text); }
-.ring { position: relative; width: 36px; height: 36px; padding: 0; border-radius: 50%; display: grid; place-items: center; }
-.ring svg { position: absolute; inset: 0; width: 36px; height: 36px; transform: rotate(-90deg); }
-.ring .track { fill: none; stroke: var(--hover); stroke-width: 3; }
-.ring .fg { fill: none; stroke: var(--text); stroke-width: 3; stroke-linecap: round; transition: stroke-dashoffset .3s; }
-.ring.warn .fg { stroke: #fbbf24; }
-.ring.danger .fg { stroke: var(--bad); }
-.ring .num { font-size: 11px; font-variant-numeric: tabular-nums; font-weight: 600; }
 
 .usage-line { display: flex; align-items: center; gap: 18px; width: 100%; border-radius: 0; border-bottom: 1px solid var(--line); padding: 6px 24px; font-size: 12px; color: var(--dim); text-align: left; }
 .usage-line:hover { background: var(--hover); }
@@ -190,7 +196,6 @@ header h1 { min-width: 0; }
 .ext-tile { width: 44px; height: 44px; border-radius: 8px; flex: none; display: grid; place-items: center; background: var(--hover); color: var(--dim); font-size: 11px; font-weight: 700; letter-spacing: .02em; }
 .round { width: 30px; height: 30px; padding: 0; border-radius: 50%; background: var(--hover); font-size: 18px; line-height: 1; }
 #composer-row .left { display: flex; align-items: center; gap: 8px; }
-#engine-chip { padding: 4px 10px; }
 
 /* 메시지에 붙은 파일 */
 .msg-files { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin: -6px 0 16px auto; max-width: 85%; }

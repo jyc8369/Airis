@@ -91,7 +91,7 @@ try:
        "document.getElementById('settings-form').requestSubmit()", server)
     wait("document.getElementById('conn').textContent.includes('연결됨')", "저장 후 연결")
     # 업데이트 띠: 새 버전 9.9.9을 받아 검증해 두고 "다시 시작" 단추를 보인다. 리눅스에서는 실제로 바꾸지 않아 안내가 뜬다.
-    wait("document.getElementById('update-current').textContent === '0.1.5'", "설정용 현재 버전 0.1.5")
+    wait("document.getElementById('update-current').textContent === '0.1.6'", "설정용 현재 버전 0.1.6")
     wait("!document.getElementById('update-band').hidden && document.getElementById('update-apply').textContent === '새 버전 9.9.9로 다시 시작'", "업데이트 띠: 새 버전 다시 시작 단추")
     js("document.getElementById('update-apply').click()")
     wait("document.getElementById('update-band-text').textContent.includes('이 운영체제에서는 자동으로 바꾸지 않습니다')", "다시 시작 실패는 띠에 안내")
@@ -100,7 +100,9 @@ try:
     say("첫 질문")
     wait("document.querySelector('#entries .md table') && document.querySelector('#entries .md pre code')", "표와 코드 블록")
     wait("document.querySelector('#entries').textContent.includes('<img src=x onerror=alert(1)>') && !document.querySelector('#entries img')", "원문 HTML은 글자로")
-    wait("document.getElementById('meta').textContent.includes('컨텍스트 84.0k')", "바닥 줄의 모델/추론/컨텍스트")
+    wait("document.getElementById('ctx-meter').dataset.tip === '컨텍스트 42% 사용' && !document.getElementById('ctx-meter').hidden", "입력창 아래 컨텍스트 표시기 (툴팁 42%)")
+    wait("(r => r.width === 24 && r.height === 10)(document.getElementById('ctx-meter').getBoundingClientRect())", "표시기 크기 24x10")
+    wait("(f => Math.abs(f.getBoundingClientRect().width / document.getElementById('ctx-meter').getBoundingClientRect().width - 0.42) < 0.03)(document.querySelector('#ctx-meter .fill'))", "표시기 채움 폭 42%")
     wait("document.querySelector('#sessions .name').textContent === '첫 질문'", "목록 제목")
     shot("chat")
 
@@ -115,6 +117,12 @@ try:
 
     key("KeyN", key="ㅜ", ctrlKey=True)
     wait("document.getElementById('title').textContent === '새 대화' && !document.querySelector('.user')", "Ctrl+N (한글 자판)")
+    # 정보가 없는 새 대화: 빈 막대, 누르면 안내
+    wait("document.getElementById('ctx-meter').dataset.tip === '아직 정보가 없습니다' && document.querySelector('#ctx-meter .fill').getBoundingClientRect().width < 1", "새 대화: 빈 표시기")
+    js("document.getElementById('ctx-meter').click()")
+    wait("!document.getElementById('context-pop').hidden && document.getElementById('context-body').textContent.includes('아직 정보가 없습니다')", "새 대화: 누르면 정보 없음 안내")
+    key("Escape", key="Escape")
+    wait("document.getElementById('context-pop').hidden && document.activeElement.id === 'ctx-meter'", "Esc로 닫고 표시기로 돌아감")
     # 모델 선택 창: 칩 → 목록. 모델과 추론은 누르면 바로 적용, 엔진 칸은 목록만 바꾼다
     pick = "[...document.querySelectorAll('#engine-menu {} button')].find(b => b.textContent.includes(arguments[0])).click()"
     names = "[...document.querySelectorAll('#model-list .mname')].map(x=>x.textContent).join()"
@@ -124,7 +132,7 @@ try:
     wait("document.querySelector('#model-list .mdesc').textContent === '가장 강한 모델'", "서버가 준 설명 표시")
     wait(efforts + " === '기본값'", "모델이 기본값이면 추론도 기본값만")
     js(pick.format("#model-list"), "Opus")
-    wait("document.getElementById('meta').textContent === 'opus · 추론 기본' && document.getElementById('engine-menu').hidden", "모델을 누르면 바로 적용")
+    wait("[document.getElementById('engine-name').textContent, document.getElementById('effort-name').textContent].join(' · ')" + " === 'Opus · 기본' && document.getElementById('engine-menu').hidden", "모델을 누르면 바로 적용")
     js("document.getElementById('engine-chip').click()")
     wait(efforts + " === '기본값,low,high,max' && document.querySelector('#model-list .on .mname').textContent === 'Opus'",
          "추론 목록은 모델을 따름, 현재 모델 표시")
@@ -137,20 +145,35 @@ try:
     shot("picker-light")
     js("document.documentElement.removeAttribute('style')")
     js(pick.format("#effort-list"), "max")
-    wait("document.getElementById('engine-menu').hidden && document.getElementById('meta').textContent === 'opus · 추론 max'", "추론을 누르면 바로 적용")
+    wait("document.getElementById('engine-menu').hidden && [document.getElementById('engine-name').textContent, document.getElementById('effort-name').textContent].join(' · ') === 'Opus · max'", "추론을 누르면 바로 적용")
     js("document.getElementById('engine-chip').click()")
     wait("!document.getElementById('engine-menu').hidden && document.activeElement.closest('#engine-menu')", "칩을 누르면 창이 열리고 포커스가 안으로")
     key("Escape", key="Escape")
     wait("document.getElementById('engine-menu').hidden && document.activeElement.id === 'engine-chip'", "Esc로 닫고 칩으로 돌아감")
+    # 가장 작은 창(640x440, src-tauri의 min_inner_size): 모델 창과 상세 창이 창 밖으로 잘리지 않는다
+    win = wd("GET", f"/session/{sid}/window/rect")
+    wd("POST", f"/session/{sid}/window/rect", {"width": 640, "height": 440})
+    inside = "(r => r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && r.width > 0 && r.height > 0)"
+    js("document.getElementById('engine-chip').click()")
+    wait(inside + "(document.getElementById('engine-menu').getBoundingClientRect())", "작은 창: 모델 창이 안에 들어옴")
+    shot("picker-narrow")
+    key("Escape", key="Escape")
+    wait("document.getElementById('engine-menu').hidden", "작은 창 확인 뒤 닫음")
+    js("document.getElementById('ctx-meter').click()")
+    wait(inside + "(document.getElementById('context-pop').getBoundingClientRect())", "작은 창: 상세 창이 안에 들어옴")
+    shot("context-narrow")
+    key("Escape", key="Escape")
+    wait("document.getElementById('context-pop').hidden", "작은 창 상세 닫음")
+    wd("POST", f"/session/{sid}/window/rect", {"width": win["width"], "height": win["height"]})
     js("document.getElementById('engine-chip').click()")
     js(pick.format(".seg"), "Grok")
     wait(names + " === '기본값,Grok X' && document.querySelectorAll('#effort-list button:disabled').length === 1"
-         " && document.getElementById('meta').textContent.includes('추론 max')", "엔진 칸은 목록만 바꾼다 (적용 안 됨)")
+         " && [document.getElementById('engine-name').textContent, document.getElementById('effort-name').textContent].join(' · ') === 'Opus · max'", "엔진 칸은 목록만 바꾼다 (적용 안 됨)")
     js(pick.format("#model-list"), "Grok X")
-    wait("document.getElementById('meta').textContent === 'grok-x · 추론 기본'", "모델을 고르면 엔진이 바뀌고 추론은 기본값")
+    wait("[document.getElementById('engine-name').textContent, document.getElementById('effort-name').textContent].join(' · ')" + " === 'Grok X · 기본'", "모델을 고르면 엔진이 바뀌고 추론은 기본값")
     js("document.getElementById('engine-chip').click()")
     js(pick.format("#effort-list"), "high")
-    wait("document.getElementById('meta').textContent === 'grok-x · 추론 high'", "고른 값 적용")
+    wait("[document.getElementById('engine-name').textContent, document.getElementById('effort-name').textContent].join(' · ')" + " === 'Grok X · high'", "고른 값 적용")
     say("그록에게")
     wait("document.querySelector('#sessions .dot.grok') && document.querySelectorAll('#sessions .session').length === 2", "Grok 대화 생성")
     wait("document.querySelector('#entries .md h2')", "Grok 답")
@@ -159,12 +182,22 @@ try:
     # 0.2: 대화 화면 위 사용량 줄, 컨텍스트 링과 상세, 하위 에이전트
     wait("document.querySelectorAll('#usage-line .ul-item').length === 3", "대화 화면 위 사용량 줄")
     wait("[...document.querySelectorAll('#usage-line .ul-fill')].every(f => f.getBoundingClientRect().width > 1 && f.getBoundingClientRect().height > 1)", "사용량 줄의 막대가 채워짐")
-    wait("document.querySelector('#ring .num') && document.querySelector('#ring .num').textContent === '42'", "컨텍스트 링 42%")
-    js("document.getElementById('ring').click()")
+    wait("document.getElementById('ctx-meter').dataset.tip === '컨텍스트 42% 사용'", "컨텍스트 표시기 42%")
+    # 모델 창이 열려 있으면 표시기를 누를 때 모델 창이 닫히고 상세 창이 하나만 열린다
+    js("document.getElementById('engine-chip').click()")
+    wait("!document.getElementById('engine-menu').hidden", "모델 창 열기")
+    js("document.getElementById('ctx-meter').click()")
+    wait("document.getElementById('engine-menu').hidden && !document.getElementById('context-pop').hidden", "한 번에 하나만 열림")
     wait("document.getElementById('context-body').textContent.includes('남은 토큰 116,000')"
          " && document.getElementById('context-body').textContent.includes('압축 횟수')", "컨텍스트 상세")
     shot("context")
-    js("document.getElementById('context-close').click()")
+    # 바깥을 누르면 닫힌다
+    js("document.body.dispatchEvent(new MouseEvent('mousedown', {bubbles: true}))")
+    wait("document.getElementById('context-pop').hidden && document.getElementById('ctx-meter').getAttribute('aria-expanded') === 'false'", "바깥 클릭으로 닫힘")
+    js("document.getElementById('ctx-meter').click()")
+    wait("!document.getElementById('context-pop').hidden", "표시기를 다시 열기")
+    key("Escape", key="Escape")
+    wait("document.getElementById('context-pop').hidden && document.activeElement.id === 'ctx-meter'", "Esc로 닫고 표시기로 돌아감")
     say("에이전트 돌려")
     wait("document.getElementById('agents-line').textContent.includes('하위 에이전트 2개 작업 중')", "하위 에이전트 줄")
     js("document.getElementById('agents-line').click()")

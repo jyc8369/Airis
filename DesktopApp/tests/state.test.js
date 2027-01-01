@@ -105,9 +105,10 @@ test("컨텍스트 비율은 창 크기가 있을 때만 있고 70%와 90%에서
   assert.equal(S.contextPercent(null), null);
   assert.equal(S.contextPercent({ used: 50, window: 200 }), 25);
   assert.equal(S.contextLevel(null), "normal");
-  assert.equal(S.contextLevel(69.9), "normal");
-  assert.equal(S.contextLevel(70), "warn");
-  assert.equal(S.contextLevel(90), "danger");
+  assert.equal(S.contextLevel(79.9), "normal");
+  assert.equal(S.contextLevel(80), "warn");
+  assert.equal(S.contextLevel(94.9), "warn");
+  assert.equal(S.contextLevel(95), "danger");
 });
 
 test("컨텍스트 상세는 서버가 준 값만 보인다", () => {

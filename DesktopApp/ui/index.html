@@ -23,7 +23,6 @@
   <header>
     <h1 id="title">새 대화</h1>
     <div class="head-tools">
-      <button id="ring" class="ring" type="button" hidden></button>
       <button id="chat-more" class="more" type="button" aria-label="대화 메뉴" aria-haspopup="menu" hidden>⋯</button>
     </div>
   </header>
@@ -86,10 +85,11 @@
       <div id="composer-row">
         <span class="left">
           <button id="attach" class="round" type="button" aria-label="파일 첨부" title="파일 첨부">＋</button>
-          <button id="engine-chip" type="button"><span class="dot"></span><span id="engine-name">Claude</span> ▾</button>
         </span>
         <button id="send" type="button" aria-label="보내기">↑</button>
       </div>
+    </div>
+    <div id="composer-foot">
       <div id="engine-menu" class="picker" role="dialog" aria-label="모델 선택" hidden>
         <div class="seg" role="group" aria-label="엔진">
           <button type="button" class="item" data-engine="claude" aria-pressed="false"><span class="dot claude"></span>Claude</button>
@@ -101,8 +101,17 @@
         <div class="plabel">추론</div>
         <div id="effort-list" class="effort-row" role="group" aria-label="추론"></div>
       </div>
+      <button id="engine-chip" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="모델과 추론 고르기">
+        <span class="dot" id="engine-dot"></span><span id="engine-name">기본 모델</span><span id="effort-name" class="effort"></span>
+      </button>
+      <button id="ctx-meter" class="ctx-meter" type="button" aria-haspopup="dialog" aria-expanded="false" hidden><span class="fill"></span></button>
+      <div id="context-pop" class="ctx-pop" role="dialog" aria-label="컨텍스트 사용량" hidden>
+        <div id="context-body"></div>
+        <div class="ctx-actions">
+          <button type="button" id="context-compact" class="primary" hidden>컨텍스트 압축</button>
+        </div>
+      </div>
     </div>
-    <footer id="meta"></footer>
   </div>
 </main>
 
@@ -156,19 +165,6 @@
     <div class="actions">
       <button type="button" id="confirm-cancel">취소</button>
       <button type="button" id="confirm-ok" class="danger">삭제</button>
-    </div>
-  </div>
-</dialog>
-
-<dialog id="context-dialog" aria-labelledby="context-title">
-  <div class="sheet">
-    <div class="sheet-head">
-      <h2 id="context-title">컨텍스트 사용량</h2>
-      <button type="button" id="context-close" aria-label="닫기">✕</button>
-    </div>
-    <div id="context-body"></div>
-    <div class="actions">
-      <button type="button" id="context-compact" class="primary" hidden>컨텍스트 압축</button>
     </div>
   </div>
 </dialog>

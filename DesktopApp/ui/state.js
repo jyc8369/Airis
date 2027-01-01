@@ -149,8 +149,8 @@
 
   function contextLevel(percent) {
     if (percent == null) return "normal";
-    if (percent >= 90) return "danger";
-    if (percent >= 70) return "warn";
+    if (percent >= 95) return "danger";
+    if (percent >= 80) return "warn";
     return "normal";
   }
 
