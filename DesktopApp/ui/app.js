@@ -38,8 +38,6 @@
   let quick = null; // 큰 보기 { owned, url, savable, id, name }
   let noticePath = null;
   let noticeTimer = null;
-  let slashItems = []; // 입력창 "/" 목록에 보이는 명령
-  let slashIndex = 0;
   const side = Airis.createSide(); // 곁대화 탭 (메모리만)
   let sideOpen = false; // 곁대화 칸을 열었는지
   const SIDE_KEY = "airis.sideWidth";
@@ -160,7 +158,6 @@
     // 항목은 누르는 즉시 다시 그려질 수 있어 e.target 대신 누른 순간의 경로를 본다.
     if (!e.composedPath().some((n) => n.id === "engine-menu" || n.id === "engine-chip")) closePicker();
     if (!e.target.closest("#context-pop, #ctx-meter")) closeContext();
-    if (!e.target.closest("#slash-menu, #input")) closeSlash();
   });
   window.addEventListener("resize", closeMenu);
   $("scroll").addEventListener("scroll", () => closeMenu());
@@ -583,7 +580,6 @@
     $("input").value = next.text;
     grow();
     renderFiles();
-    closeSlash();
   }
 
   async function openConversation(id) {
@@ -654,37 +650,7 @@
     }
   }
 
-  // ---- "/" 명령: /btw 곁질문, /fork 분기 ----
-  function closeSlash() {
-    $("slash-menu").hidden = true;
-    slashItems = [];
-  }
-
-  function renderSlash() {
-    slashItems = Airis.slashMatches($("input").value);
-    if (!slashItems.length) return closeSlash();
-    slashIndex = Math.min(slashIndex, slashItems.length - 1);
-    $("slash-menu").replaceChildren(
-      ...slashItems.map((c, i) => {
-        const b = el("button", "slash-item" + (i === slashIndex ? " on" : ""));
-        b.type = "button";
-        b.setAttribute("role", "option");
-        b.setAttribute("aria-selected", i === slashIndex ? "true" : "false");
-        b.append(el("span", "slash-name", "/" + c.name), el("span", "slash-label", c.label), el("span", "slash-hint", c.hint));
-        b.addEventListener("click", () => pickSlash(c));
-        return b;
-      }),
-    );
-    $("slash-menu").hidden = false;
-  }
-
-  // 고른 명령은 "/이름 " 으로 넣는다. 내용을 적고 Enter를 누르면 실행된다.
-  function pickSlash(c) {
-    $("input").value = "/" + c.name + " ";
-    grow();
-    closeSlash();
-    $("input").focus();
-  }
+  // ---- "/" 명령: /btw, /fork ----
 
   // ---- 곁대화 칸: 오른쪽에 본 대화와 나란히 (탭마다 질문과 답) ----
   function sideWidth() {
@@ -803,8 +769,7 @@
       if (!store.open) return showError("대화를 먼저 시작하세요.");
       $("input").value = "";
       grow();
-      closeSlash();
-      if (!slash.arg) {
+        if (!slash.arg) {
         // "/btw" 만 치면 빈 곁대화를 연다
         openSide();
         side.newTab(store.open.id);
@@ -816,7 +781,6 @@
     if (!store.open) return showError("대화를 먼저 시작하세요.");
     $("input").value = "";
     grow();
-    closeSlash();
     if (!(await fork(store.open.id, slash.arg))) {
       $("input").value = typed;
       grow();
@@ -1170,22 +1134,8 @@
   }
   $("input").addEventListener("input", () => {
     grow();
-    slashIndex = 0;
-    renderSlash();
   });
   $("input").addEventListener("keydown", (e) => {
-    const n = slashItems.length;
-    if (n && !$("slash-menu").hidden && !e.isComposing && e.keyCode !== 229) {
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        e.preventDefault();
-        slashIndex = (slashIndex + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
-        return renderSlash();
-      }
-      if (Airis.isSendKey(e)) {
-        e.preventDefault();
-        return pickSlash(slashItems[slashIndex]);
-      }
-    }
     if (Airis.isSendKey(e)) {
       e.preventDefault();
       submit();
@@ -1259,10 +1209,6 @@
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Escape" && !$("menu").hidden) {
       closeMenu();
-      return;
-    }
-    if (e.key === "Escape" && !$("slash-menu").hidden) {
-      closeSlash();
       return;
     }
     const mod = mac ? e.metaKey : e.ctrlKey;

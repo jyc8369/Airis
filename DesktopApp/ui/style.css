@@ -333,11 +333,6 @@ dialog { width: 460px; max-width: calc(100vw - 32px); }
 ::-webkit-scrollbar-thumb:active { background-color: #ffffff66; border-width: 2px; }
 
 /* "/" 명령 목록: 입력창 바로 위에 뜬다 */
-.slash-menu { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 15; background: var(--side); border: 1px solid var(--line); border-radius: 12px; padding: 6px; box-shadow: 0 12px 40px #000a; display: flex; flex-direction: column; }
-.slash-item { display: grid; grid-template-columns: auto auto 1fr; align-items: baseline; gap: 10px; text-align: left; border-radius: 8px; padding: 7px 10px; font-size: 13px; }
-.slash-item.on { background: var(--panel); }
-.slash-name { font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; color: var(--claude); }
-.slash-hint { color: var(--dim); font-size: 12px; text-align: right; }
 
 /* 곁대화 칸: 본 대화 오른쪽에 나란히. 좁은 창에서는 본 대화 위에 덮인다 */
 .side { position: relative; flex: none; display: flex; flex-direction: column; min-width: 0; background: var(--bg); border-left: 1px solid var(--line); }

@@ -246,22 +246,13 @@
   }
 
   // 입력창의 "/" 명령. 목록에 있는 이름만 명령이고, 나머지 "/..."는 그냥 글이다.
-  const COMMANDS = [
-    { name: "btw", label: "곁질문", hint: "지금 문맥으로 답만 받기" },
-    { name: "fork", label: "분기", hint: "여기서 새 대화로 나누기" },
-  ];
+  const COMMANDS = ["btw", "fork"];
 
   // 글이 "/이름" 또는 "/이름 내용"이면 { name, arg }, 아니면 null.
   function parseSlash(text) {
     const m = /^\/([a-z]+)(?:\s([\s\S]*))?$/.exec(text);
-    if (!m || !COMMANDS.some((c) => c.name === m[1])) return null;
+    if (!m || !COMMANDS.includes(m[1])) return null;
     return { name: m[1], arg: (m[2] || "").trim() };
-  }
-
-  // 아직 고르는 중인 "/앞부분" (공백 없이 한 줄)에 맞는 명령. 맞는 것이 없으면 빈 목록.
-  function slashMatches(text) {
-    if (!/^\/[a-z]*$/.test(text)) return [];
-    return COMMANDS.filter((c) => ("/" + c.name).startsWith(text));
   }
 
   // 곁대화 칸 (메모리만). 원본 대화 id마다 탭 목록과 고른 탭을 둔다.
@@ -335,7 +326,7 @@
   }
 
   root.Airis = {
-    createStore, isSendKey, choices, apiBlockText, parseSlash, slashMatches, COMMANDS,
+    createStore, isSendKey, choices, apiBlockText, parseSlash,
     createSide, clampSideWidth, defaultSideWidth, SIDE_NARROW,
     contextPercent, contextLevel, contextRows, agentElapsed, agentStateLabel, runningAgentCount,
     attachmentProblem, attachmentKind, attachmentExtension, formatBytes, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES,

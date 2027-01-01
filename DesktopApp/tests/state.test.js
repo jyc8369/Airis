@@ -157,15 +157,6 @@ test("입력창 / 명령은 이름이 맞을 때만 명령이다", () => {
   assert.equal(S.parseSlash("안녕 /btw"), null);
 });
 
-test("명령 목록은 / 뒤의 글자로 거른다", () => {
-  const names = (t) => S.slashMatches(t).map((c) => c.name);
-  assert.deepEqual(names("/"), ["btw", "fork"]);
-  assert.deepEqual(names("/f"), ["fork"]);
-  assert.deepEqual(names("/fork"), ["fork"]);
-  assert.deepEqual(names("/x"), []);
-  assert.deepEqual(names("/btw "), []);
-  assert.deepEqual(names("hi"), []);
-});
 
 test("곁대화 탭은 원본 대화별로 나뉘고 이어 묻기 문답은 끝난 것만 든다", () => {
   const side = S.createSide();
