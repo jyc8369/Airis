@@ -317,3 +317,12 @@ dialog { width: 460px; max-width: calc(100vw - 32px); }
   #docs-body:not(.show-main) #docs-main { display: none; }
   #docs-note { padding: 18px 18px 40px; }
 }
+
+/* 스크롤바: 운영체제 기본 모양 대신 얇은 막대. (WebView2, WKWebView 모두 webkit 의사 요소를 쓴다.
+   scrollbar-width/scrollbar-color 를 같이 쓰면 Chromium 이 아래 규칙을 무시하므로 쓰지 않는다.) */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-button { display: none; }
+::-webkit-scrollbar-thumb { background: #ffffff24; background-clip: padding-box; border: 3px solid transparent; border-radius: 999px; min-height: 36px; min-width: 36px; }
+::-webkit-scrollbar-thumb:hover { background-color: #ffffff47; border-width: 2px; }
+::-webkit-scrollbar-thumb:active { background-color: #ffffff66; border-width: 2px; }

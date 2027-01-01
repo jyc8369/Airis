@@ -90,9 +90,9 @@ try:
     js("document.getElementById('server').value=arguments[0];"
        "document.getElementById('settings-form').requestSubmit()", server)
     wait("document.getElementById('conn').textContent.includes('연결됨')", "저장 후 연결")
-    # 업데이트 띠: 새 버전 0.1.4을 받아 검증해 두고 "다시 시작" 단추를 보인다. 리눅스에서는 실제로 바꾸지 않아 안내가 뜬다.
+    # 업데이트 띠: 새 버전 0.1.5을 받아 검증해 두고 "다시 시작" 단추를 보인다. 리눅스에서는 실제로 바꾸지 않아 안내가 뜬다.
     wait("document.getElementById('update-current').textContent === '0.1.3'", "설정용 현재 버전 0.1.3")
-    wait("!document.getElementById('update-band').hidden && document.getElementById('update-apply').textContent === '새 버전 0.1.4로 다시 시작'", "업데이트 띠: 새 버전 다시 시작 단추")
+    wait("!document.getElementById('update-band').hidden && document.getElementById('update-apply').textContent === '새 버전 0.1.5로 다시 시작'", "업데이트 띠: 새 버전 다시 시작 단추")
     js("document.getElementById('update-apply').click()")
     wait("document.getElementById('update-band-text').textContent.includes('이 운영체제에서는 자동으로 바꾸지 않습니다')", "다시 시작 실패는 띠에 안내")
     shot("update")
