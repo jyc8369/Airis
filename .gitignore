@@ -8,11 +8,13 @@
 !/AndroidApp/
 !/DesktopApp/
 !/iOSApp/
+!/Browser/
 
 # 빌드 결과와 비밀
 target/
 dist/
 build/
+node_modules/
 local/
 local.properties
 *.apk

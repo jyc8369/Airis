@@ -20,6 +20,15 @@ jobs:
           cargo test -p airis-core
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node --test tests/state.test.js
+      - name: Browser host
+        working-directory: Browser
+        run: |
+          cargo build --release -p airis-browser-host
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (-not (Test-Path target/release/airis-browser-host.exe)) {
+            Write-Error "airis-browser-host.exe was not built"
+            exit 1
+          }
       - name: Build
         working-directory: DesktopApp
         run: cargo build --release -p airis

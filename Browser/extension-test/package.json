@@ -1,0 +1,14 @@
+{
+  "name": "airis-browser-extension-test",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Stage 1 test for the Airis Browser Chrome extension",
+  "scripts": {
+    "test": "node run-tests.js"
+  },
+  "dependencies": {
+    "darkreader": "^4.9.135",
+    "playwright-core": "^1.66.1",
+    "pngjs": "^7.0.0"
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "manifest_version": 3,
+  "name": "Airis Browser",
+  "version": "0.1.0",
+  "description": "Airis 브라우저 도구 확장 (Stage 1)",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqyyOsFWTnHwcQY4tZ8oAaCFRrWBXVdAkNBHLMau++rLjmFoQSHF3Bug6ejePvNpr/KETOjCQAFmsbh41KNs5t9B49WlPyOqISME4ksJsh3cLMsM57rqbsUeyWrCpcoHwDFortBqfM7LD+HZyF5U6AYpw2BbgXUPLrDVp60os0gpONECxscmUeffxcJEarbvtjHuHDfh1W74r8g2p3bU6iiq/Crt3U1X5OHTZnWewXIQqED/Xbau2pA9gaHK5JMQTdJmWbPXXVZueXKDCG5stR9vyPdn67vYsImOwk+QJXwhyNwn4Y+booY1r0R8j6N+Wz04cYxPNv4e7CaAscYDMvQIDAQAB",
+  "permissions": [
+    "debugger",
+    "tabs",
+    "nativeMessaging",
+    "alarms",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Airis Browser",
+    "default_popup": "popup/popup.html"
+  },
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "vendor/darkreader.js",
+        "content.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ]
+}

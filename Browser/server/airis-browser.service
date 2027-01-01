@@ -1,0 +1,24 @@
+# Example unit for the airis-browser server. Not installed or started by the build.
+# Install (by the owner): cp airis-browser.service /etc/systemd/system/ && systemctl daemon-reload
+[Unit]
+Description=Airis browser tool server (MCP + host WebSocket)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/airis-browser
+Environment=AIRIS_BROWSER_BIND=<server-tailscale-ip>:8790
+# Comma-separated Tailscale or LAN IPs of the machines running airis-browser-host (placeholders).
+Environment=AIRIS_BROWSER_HOST_IPS=100.x.x.x
+Environment=AIRIS_BROWSER_EXTENSION_DIR=/opt/airis-browser/extension
+Restart=on-failure
+RestartSec=2
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/opt/airis-browser/extension
+
+[Install]
+WantedBy=multi-user.target

@@ -16,6 +16,8 @@ use tauri::{AppHandle, DragDropEvent, Emitter, Manager, State, Url, WebviewUrl, 
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
+mod browser;
+
 #[cfg(windows)]
 const ID: &str = "dev.airis.desktop";
 
@@ -90,11 +92,13 @@ async fn save_settings(app: AppHandle, server: String) -> Result<(), String> {
     let server = normalize_server(&server).map_err(|e| e.to_string())?;
     Api::new(&server).map_err(|e| e.to_string())?;
     let path = config_path(&app)?;
+    let server_saved = server.clone();
     let write = || -> std::io::Result<()> {
         std::fs::create_dir_all(path.parent().unwrap_or(&path))?;
         std::fs::write(&path, serde_json::to_vec(&Config { server })?)
     };
     write().map_err(|_| "설정을 저장하지 못했습니다.")?;
+    browser::sync(&app, &server_saved);
     *app.state::<Relay>().api.lock().unwrap() = None;
     // 주소가 바뀌었으니 다시 확인하기 전까지 옛 판정을 믿지 않는다.
     *app.state::<Relay>().blocked.lock().unwrap() = false;
@@ -433,6 +437,20 @@ async fn open_saved(app: AppHandle, path: String, reveal: bool) -> Result<(), St
     }
 }
 
+/// Chrome 연결 폴더. Windows가 아니면 없다(설정 화면의 해당 항목을 숨긴다).
+#[tauri::command]
+async fn chrome_link(app: AppHandle) -> Option<String> {
+    browser::extension_dir(&app).map(|p| p.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+async fn open_extension_folder(app: AppHandle) -> Result<(), String> {
+    let dir = browser::extension_dir(&app).ok_or("이 운영체제에서는 쓸 수 없습니다.")?;
+    app.opener()
+        .open_path(dir.to_string_lossy(), None::<&str>)
+        .map_err(|_| "폴더를 열지 못했습니다.".to_string())
+}
+
 #[tauri::command]
 async fn markdown(source: String) -> Vec<md::Node> {
     md::parse(&source)
@@ -490,6 +508,8 @@ fn main() {
         .setup(|app| {
             #[cfg(windows)]
             register_notification_id();
+            let server = load_server(app.handle());
+            browser::sync(app.handle(), &server);
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Airis")
                 .inner_size(1100.0, 760.0)
@@ -524,6 +544,8 @@ fn main() {
             attachment_bytes,
             save_attachment,
             open_saved,
+            chrome_link,
+            open_extension_folder,
         ])
         .run(tauri::generate_context!())
         .expect("Airis를 시작할 수 없습니다");
