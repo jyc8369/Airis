@@ -142,6 +142,49 @@ impl Api {
             .map_err(|_| Error::Refused("서버의 답을 읽을 수 없습니다.".into()))
     }
 
+    /// 업데이트 목록 (GET /v1/updates). 404는 업데이트 기능이 없는 서버이므로 None.
+    pub async fn updates(&self) -> Result<Option<Value>, Error> {
+        let response = self
+            .http
+            .get(format!("{}/v1/updates", self.base))
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|_| Error::Offline)?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        check(response)
+            .await?
+            .json()
+            .await
+            .map(Some)
+            .map_err(|_| Error::Refused("서버의 답을 읽을 수 없습니다.".into()))
+    }
+
+    /// 업데이트 파일 내용 (GET /v1/updates/{platform}). 한도보다 크면 거절한다.
+    pub async fn update_file(&self, platform: &str) -> Result<Vec<u8>, Error> {
+        if !matches!(platform, "android" | "windows" | "macos") {
+            return Err(Error::Refused("업데이트 종류가 올바르지 않습니다.".into()));
+        }
+        let response = self
+            .http
+            .get(format!("{}/v1/updates/{platform}", self.base))
+            .timeout(Duration::from_secs(600))
+            .send()
+            .await
+            .map_err(|_| Error::Offline)?;
+        let response = check(response).await?;
+        if response.content_length().is_some_and(|n| n > crate::update::MAX_BYTES) {
+            return Err(Error::Refused("업데이트 파일이 너무 큽니다.".into()));
+        }
+        let bytes = response.bytes().await.map_err(|_| Error::Offline)?;
+        if bytes.len() as u64 > crate::update::MAX_BYTES {
+            return Err(Error::Refused("업데이트 파일이 너무 큽니다.".into()));
+        }
+        Ok(bytes.to_vec())
+    }
+
     pub async fn create(
         &self,
         engine: &str,

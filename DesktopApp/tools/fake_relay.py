@@ -3,7 +3,7 @@
 
 메시지에 "느리게"가 있으면 멈출 때까지(최대 60초) 답을 이어 쓴다.
 """
-import argparse, json, queue, secrets, threading, time
+import argparse, hashlib, json, queue, secrets, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 lock = threading.RLock()
@@ -25,6 +25,18 @@ echo "<hi>"
 
 [링크](https://example.com)
 """
+
+# 데스크톱 업데이트 시험용 파일. /v1/updates 의 sha256 과 크기가 이것과 맞아야 앱이 쓴다.
+UPDATE_FILES = {"windows": b"AIRIS-FAKE-EXE\n" * 64, "macos": b"AIRIS-FAKE-DMG\n" * 64}
+UPDATE_VERSION = "0.1.3"
+
+
+def update_manifest():
+    out = {}
+    for key, data in UPDATE_FILES.items():
+        out[key] = {"version": UPDATE_VERSION, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    return out
+
 
 def usage_body(refresh):
     now = now_ms()
@@ -167,6 +179,20 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, body)
         if path == ["v1", "events"]:
             return self.events()
+        if path[:2] == ["v1", "updates"] and self.command == "GET":
+            if args.no_updates:
+                return self.reply(404, {"error": "not_found", "message": "없습니다."})
+            if len(path) == 2:
+                return self.reply(200, update_manifest())
+            data = UPDATE_FILES.get(path[2])
+            if data is None:
+                return self.reply(404, {"error": "not_found", "message": "없습니다."})
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if path == ["v1", "usage"]:
             if args.no_usage:
                 return self.reply(404, {"error": "not_found", "message": "없습니다."})
@@ -290,6 +316,8 @@ parser.add_argument("--flaky", action="store_true")
 parser.add_argument("--refuse", action="store_true")
 parser.add_argument("--no-models", action="store_true")
 parser.add_argument("--no-usage", action="store_true")
+# 업데이트 목록을 404로 답한다(예전 서버 흉내). 기본은 windows/macos 새 버전 0.1.3을 알린다.
+parser.add_argument("--no-updates", action="store_true")
 # API 계약 버전. --api 0.2로 불일치를 흉내 내고, --no-api로 예전 서버(필드 없음)를 흉내 낸다.
 parser.add_argument("--api", default="0.1")
 parser.add_argument("--no-api", action="store_true")

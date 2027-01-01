@@ -53,6 +53,10 @@
       </span>
     </div>
     <button id="agents-line" class="agents-line" type="button" hidden></button>
+    <div id="update-band" class="update-band" role="status" hidden>
+      <span id="update-band-text"></span>
+      <button id="update-apply" type="button" hidden></button>
+    </div>
     <div id="composer">
       <div id="files" class="files" hidden></div>
       <div id="drop-hint" class="drop-hint" hidden>여기에 놓아서 첨부</div>
@@ -97,6 +101,14 @@
     <h2>설정</h2>
     <label class="field">서버 주소 <input id="server" type="text" placeholder="http://100.64.0.1:8788" autocomplete="off" spellcheck="false" required></label>
     <p id="settings-error" class="bad" hidden></p>
+    <section id="update-section" class="update-section">
+      <h3>업데이트</h3>
+      <p class="hint">현재 버전 <span id="update-current"></span></p>
+      <p id="update-text" class="hint"></p>
+      <div class="actions">
+        <button type="button" id="update-check">업데이트 확인</button>
+      </div>
+    </section>
     <section id="chrome-link" class="chrome-link" hidden>
       <h3>Chrome 연결</h3>
       <label class="field">확장 프로그램 폴더 <input id="chrome-path" type="text" readonly spellcheck="false"></label>

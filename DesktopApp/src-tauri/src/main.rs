@@ -17,6 +17,7 @@ use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
 mod browser;
+mod update;
 
 #[cfg(windows)]
 const ID: &str = "dev.airis.desktop";
@@ -59,7 +60,7 @@ fn load_server(app: &AppHandle) -> String {
 }
 
 /// 화면의 요청용. API 버전이 맞지 않는 서버에는 아무것도 보내지 않는다.
-fn api(app: &AppHandle) -> Result<Api, String> {
+pub(crate) fn api(app: &AppHandle) -> Result<Api, String> {
     if *app.state::<Relay>().blocked.lock().unwrap() {
         return Err(BLOCKED.into());
     }
@@ -451,6 +452,24 @@ async fn open_extension_folder(app: AppHandle) -> Result<(), String> {
         .map_err(|_| "폴더를 열지 못했습니다.".to_string())
 }
 
+/// 업데이트 상태 (설정 화면과 띠가 읽는다).
+#[tauri::command]
+async fn update_status(app: AppHandle) -> update::Status {
+    update::current(&app)
+}
+
+/// 업데이트 확인. `force`가 아니면 마지막 확인 뒤 한 시간이 지났을 때만 서버에 묻는다.
+#[tauri::command]
+async fn check_update(app: AppHandle, force: bool) -> update::Status {
+    update::check(app.clone(), force, false).await
+}
+
+/// 받아 둔 새 버전으로 바꾸고 다시 시작한다.
+#[tauri::command]
+async fn apply_update(app: AppHandle) -> Result<(), String> {
+    update::apply_now(&app).await
+}
+
 #[tauri::command]
 async fn markdown(source: String) -> Vec<md::Node> {
     md::parse(&source)
@@ -487,6 +506,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .manage(Relay::default())
+        .manage(update::Updates::default())
         // 파일을 창 위에 끌어다 놓으면 화면에 알린다. 실제 읽기는 Rust가 한다.
         .on_window_event(|window, event| {
             if let WindowEvent::DragDrop(drop) = event {
@@ -510,6 +530,12 @@ fn main() {
             register_notification_id();
             let server = load_server(app.handle());
             browser::sync(app.handle(), &server);
+            // 시작 때 업데이트를 확인한다(Windows, macOS). 실패해도 앱은 계속 뜬다.
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                update::startup(&handle);
+                let _ = update::check(handle.clone(), true, true).await;
+            });
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Airis")
                 .inner_size(1100.0, 760.0)
@@ -546,6 +572,9 @@ fn main() {
             open_saved,
             chrome_link,
             open_extension_folder,
+            update_status,
+            check_update,
+            apply_update,
         ])
         .run(tauri::generate_context!())
         .expect("Airis를 시작할 수 없습니다");

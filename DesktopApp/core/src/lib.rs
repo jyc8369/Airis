@@ -5,4 +5,5 @@ pub mod browser_setup;
 pub mod contract;
 pub mod md;
 pub mod sse;
+pub mod update;
 pub mod usage;

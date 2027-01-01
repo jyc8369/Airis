@@ -1249,6 +1249,52 @@
     if (document.hidden) return;
     if (hasServer) connect();
     if (usageOpen) loadUsage(false);
+    // 1시간에 한 번 이하로만 서버에 묻는다(명세).
+    checkUpdate(false);
+  });
+
+  // ---- 자동 업데이트 (Windows, macOS): 띠와 설정 화면 ----
+  const UPDATE_TEXT = {
+    none: "최신 버전을 쓰고 있습니다.",
+    downloading: "새 버전을 받는 중입니다.",
+    ready: "새 버전을 준비했습니다. 다시 시작하면 바뀝니다.",
+    manual: "자동으로 바꿀 수 없습니다.",
+    failed: "업데이트를 받지 못했습니다.",
+  };
+  function renderUpdate(u) {
+    if (!u) return;
+    $("update-current").textContent = u.current;
+    const text = u.message || UPDATE_TEXT[u.state] || "";
+    $("update-text").textContent = text;
+    const show = u.state === "downloading" || u.state === "ready" || u.state === "manual";
+    $("update-band").hidden = !show;
+    const apply = $("update-apply");
+    apply.hidden = u.state !== "ready";
+    if (u.state === "ready") {
+      apply.textContent = `새 버전 ${u.version}로 다시 시작`;
+      $("update-band-text").textContent = u.message || "";
+    } else if (show) {
+      $("update-band-text").textContent = u.state === "downloading"
+        ? `새 버전 ${u.version} 받는 중`
+        : `새 버전 ${u.version}: ${u.message || ""}`;
+    }
+  }
+  async function checkUpdate(force) {
+    try {
+      renderUpdate(await invoke("check_update", { force }));
+    } catch {
+      // 업데이트 확인이 실패해도 앱은 그대로 쓴다.
+    }
+  }
+  listen("update", ({ payload }) => renderUpdate(payload));
+  $("update-check").addEventListener("click", () => checkUpdate(true));
+  $("update-apply").addEventListener("click", async () => {
+    try {
+      await invoke("apply_update");
+    } catch {
+      // 실패 이유는 교체 쪽이 상태의 message 로 남긴다.
+      renderUpdate(await invoke("update_status").catch(() => null));
+    }
   });
 
   // ---- 설정 ----
@@ -1260,6 +1306,7 @@
     const folder = await invoke("chrome_link").catch(() => null);
     $("chrome-link").hidden = !folder;
     $("chrome-path").value = folder || "";
+    renderUpdate(await invoke("update_status").catch(() => null));
     if (!$("settings").open) $("settings").showModal();
   }
   $("open-settings").addEventListener("click", () => openSettings());
@@ -1301,6 +1348,8 @@
     showError("");
     render();
     connect();
+    // 새 서버에서 업데이트도 바로 확인한다(처음 설정할 때 시작 때의 확인은 서버가 없었다).
+    checkUpdate(true);
   });
 
   async function start() {
@@ -1308,6 +1357,7 @@
     render();
     const s = await invoke("get_settings");
     hasServer = !!s.server;
+    invoke("update_status").then(renderUpdate, () => {});
     if (s.server) await connect();
     else {
       $("conn").textContent = STATES.none;

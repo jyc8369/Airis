@@ -10,8 +10,9 @@ APP = ROOT / "target" / "debug" / "Airis"
 SHOTS = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp())
 DRIVER = "http://127.0.0.1:4555"
 home = tempfile.mkdtemp()
+# AIRIS_UPDATE_PLATFORM: 리눅스 시험에서 데스크톱 업데이트 경로(받기, 띠)를 windows 로 흉내 낸다.
 env = {**os.environ, "HOME": home, "XDG_CONFIG_HOME": home + "/config", "XDG_DATA_HOME": home + "/data",
-       "TAURI_WEBVIEW_AUTOMATION": "true", "TAURI_AUTOMATION": "true"}
+       "TAURI_WEBVIEW_AUTOMATION": "true", "TAURI_AUTOMATION": "true", "AIRIS_UPDATE_PLATFORM": "windows"}
 
 
 def wd(method, path, body=None):
@@ -89,6 +90,12 @@ try:
     js("document.getElementById('server').value=arguments[0];"
        "document.getElementById('settings-form').requestSubmit()", server)
     wait("document.getElementById('conn').textContent.includes('연결됨')", "저장 후 연결")
+    # 업데이트 띠: 새 버전 0.1.3을 받아 검증해 두고 "다시 시작" 단추를 보인다. 리눅스에서는 실제로 바꾸지 않아 안내가 뜬다.
+    wait("document.getElementById('update-current').textContent === '0.1.2'", "설정용 현재 버전 0.1.2")
+    wait("!document.getElementById('update-band').hidden && document.getElementById('update-apply').textContent === '새 버전 0.1.3로 다시 시작'", "업데이트 띠: 새 버전 다시 시작 단추")
+    js("document.getElementById('update-apply').click()")
+    wait("document.getElementById('update-band-text').textContent.includes('이 운영체제에서는 자동으로 바꾸지 않습니다')", "다시 시작 실패는 띠에 안내")
+    shot("update")
 
     say("첫 질문")
     wait("document.querySelector('#entries .md table') && document.querySelector('#entries .md pre code')", "표와 코드 블록")
