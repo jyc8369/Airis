@@ -77,7 +77,16 @@
       <span id="update-band-text"></span>
       <button id="update-apply" type="button" hidden></button>
     </div>
+    <section id="btw" class="btw" aria-label="곁질문" hidden>
+      <div class="btw-head">
+        <span class="btw-tag">곁질문</span>
+        <span id="btw-question" class="btw-q"></span>
+        <button id="btw-close" type="button" aria-label="곁질문 닫기">✕</button>
+      </div>
+      <div id="btw-body" class="md btw-body"></div>
+    </section>
     <div id="composer">
+      <div id="slash-menu" class="slash-menu" role="listbox" aria-label="명령" hidden></div>
       <div id="files" class="files" hidden></div>
       <div id="drop-hint" class="drop-hint" hidden>여기에 놓아서 첨부</div>
       <textarea id="input" rows="1" placeholder="Airis에게 메시지 보내기" spellcheck="false"></textarea>

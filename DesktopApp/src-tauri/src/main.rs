@@ -293,6 +293,22 @@ async fn compact_conversation(app: AppHandle, id: u64) -> Result<Value, String> 
     text(api(&app)?.compact(id).await)
 }
 
+/// 분기. 새 대화 JSON을 돌려준다. 첫 메시지는 화면이 따로 보낸다.
+#[tauri::command]
+async fn fork_conversation(app: AppHandle, id: u64, title: Option<String>) -> Result<Value, String> {
+    text(api(&app)?.fork(id, title.as_deref()).await)
+}
+
+/// 곁질문. 답 글만 돌려주고, 대화 기록에는 남기지 않는다.
+#[tauri::command]
+async fn ask_btw(app: AppHandle, id: u64, text: String) -> Result<String, String> {
+    let question = text.trim();
+    if question.is_empty() {
+        return Err("질문을 입력해 주세요.".into());
+    }
+    api(&app)?.btw(id, question).await.map_err(|e| e.to_string())
+}
+
 /// 올린 결과 한 개. 실패한 파일은 `error`만 채운다.
 #[derive(Serialize)]
 struct Uploaded {
@@ -552,6 +568,8 @@ fn main() {
             rename_conversation,
             set_archived,
             compact_conversation,
+            fork_conversation,
+            ask_btw,
             upload_paths,
             upload_bytes,
             attachment_bytes,

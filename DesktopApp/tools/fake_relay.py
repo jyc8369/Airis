@@ -3,7 +3,7 @@
 
 메시지에 "느리게"가 있으면 멈출 때까지(최대 60초) 답을 이어 쓴다.
 """
-import argparse, hashlib, json, os, pathlib, queue, secrets, threading, time
+import argparse, copy, hashlib, json, os, pathlib, queue, secrets, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
 
@@ -65,6 +65,48 @@ MODELS = {
 
 def now():
     return int(time.time() * 1000)
+
+
+btw_active = {"n": 0}  # 곁질문이 도는 수. 2개를 넘으면 429 full
+
+
+def branch(cid, action, body):
+    """POST /v1/conversations/{id}/fork 와 /btw. (상태, 답) 을 돌려준다."""
+    with lock:
+        c = convs.get(cid)
+        if not c:
+            return 404, {"error": "not_found", "message": "대화가 없습니다."}
+        if action == "fork":
+            entries = list(c["entries"])
+            if c["info"]["state"] == "running":
+                # 돌고 있는 turn 은 빼고, 마지막으로 끝난 답까지 나눈다.
+                last = max((i for i, e in enumerate(entries) if e["role"] == "assistant"), default=None)
+                if last is None:
+                    return 409, {"error": "busy", "message": "끝난 답이 없어 나눌 수 없습니다."}
+                entries = entries[: last + 1]
+            counter["id"] += 1
+            nid = counter["id"]
+            title = str(body.get("title") or "").strip() or ((c["info"]["title"] + " (분기)") if c["info"]["title"] else "")
+            info = copy.deepcopy(c["info"])
+            info.update(id=nid, title=title, state="idle", updated=now(), archived=False, agents=[])
+            convs[nid] = {"info": info, "entries": copy.deepcopy(entries), "partial": "", "status": None,
+                          "stop": threading.Event(), "compactions": c.get("compactions", 0)}
+            notify(nid, "changed", info=dict(info))
+            return 201, info
+        text = str(body.get("text") or "").strip()
+        if not text:
+            return 400, {"error": "invalid", "message": "질문이 비어 있습니다."}
+        if btw_active["n"] >= 2:
+            return 429, {"error": "full", "message": "곁질문이 너무 많습니다. 잠시 뒤에 다시 해 주세요."}
+        btw_active["n"] += 1
+        seen = len(c["entries"])
+    try:
+        time.sleep(0.5)  # 답을 기다리는 동안의 화면을 볼 수 있게 잠깐 쉰다
+        answer = f"**곁답**: `{text[:30]}` 에 대한 답입니다.\n\n- 지금까지 메시지 {seen}개를 보고 답했습니다.\n- 이 답은 기록에 남지 않습니다."
+        return 200, {"answer": answer}
+    finally:
+        with lock:
+            btw_active["n"] -= 1
 
 
 def notify(cid, kind, **extra):
@@ -231,6 +273,11 @@ class Handler(BaseHTTPRequestHandler):
                 convs[cid] = {"info": info, "entries": [], "partial": "", "status": None, "stop": threading.Event()}
                 notify(cid, "changed", info=dict(info))
                 return self.reply(200, info)
+        if len(path) == 4 and path[:2] == ["v1", "conversations"] and path[3] in ("fork", "btw") and self.command == "POST":
+            if args.no_branch:
+                return self.reply(404, {"error": "not_found", "message": "없습니다."})
+            status, value = branch(int(path[2]), path[3], body)
+            return self.reply(status, value)
         cid = int(path[2])
         with lock:
             c = convs.get(cid)
@@ -363,6 +410,8 @@ parser.add_argument("--no-updates", action="store_true")
 # API 계약 버전. --api 0.2로 불일치를 흉내 내고, --no-api로 예전 서버(필드 없음)를 흉내 낸다.
 parser.add_argument("--api", default="0.1")
 parser.add_argument("--no-api", action="store_true")
+# 분기와 곁질문 경로를 404로 답한다(예전 서버 흉내).
+parser.add_argument("--no-branch", action="store_true")
 args = parser.parse_args()
 server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
 server.daemon_threads = True

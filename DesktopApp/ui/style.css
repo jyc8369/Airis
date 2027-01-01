@@ -331,3 +331,19 @@ dialog { width: 460px; max-width: calc(100vw - 32px); }
 ::-webkit-scrollbar-thumb { background: #ffffff24; background-clip: padding-box; border: 3px solid transparent; border-radius: 999px; min-height: 36px; min-width: 36px; }
 ::-webkit-scrollbar-thumb:hover { background-color: #ffffff47; border-width: 2px; }
 ::-webkit-scrollbar-thumb:active { background-color: #ffffff66; border-width: 2px; }
+
+/* "/" 명령 목록: 입력창 바로 위에 뜬다 */
+.slash-menu { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 15; background: var(--side); border: 1px solid var(--line); border-radius: 12px; padding: 6px; box-shadow: 0 12px 40px #000a; display: flex; flex-direction: column; }
+.slash-item { display: grid; grid-template-columns: auto auto 1fr; align-items: baseline; gap: 10px; text-align: left; border-radius: 8px; padding: 7px 10px; font-size: 13px; }
+.slash-item.on { background: var(--panel); }
+.slash-name { font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; color: var(--claude); }
+.slash-hint { color: var(--dim); font-size: 12px; text-align: right; }
+
+/* 곁질문 카드: 입력창 위, 닫을 수 있다 */
+.btw { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; margin: 0 0 8px; padding: 8px 12px; font-size: 13px; }
+.btw-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.btw-tag { color: var(--claude); font-size: 12px; flex: none; }
+.btw-q { color: var(--dim); min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#btw-close { width: 26px; height: 26px; padding: 0; border-radius: 8px; color: var(--dim); flex: none; }
+.btw-body { max-height: 40vh; overflow-y: auto; }
+.btw-wait { color: var(--dim); margin: 0; }

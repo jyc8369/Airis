@@ -352,6 +352,58 @@ impl Api {
             .await
     }
 
+    /// 대화 분기 (POST /v1/conversations/{id}/fork). 새 대화 JSON을 돌려준다.
+    /// 404는 예전 서버이므로 기능이 없다는 말로 바꾼다.
+    pub async fn fork(&self, id: u64, title: Option<&str>) -> Result<Value, Error> {
+        let mut body = json!({});
+        if let Some(title) = title.map(str::trim).filter(|t| !t.is_empty()) {
+            body["title"] = json!(title);
+        }
+        self.feature(
+            Method::POST,
+            &format!("/v1/conversations/{id}/fork"),
+            body,
+            Duration::from_secs(60),
+        )
+        .await
+    }
+
+    /// 곁질문 (POST /v1/conversations/{id}/btw). 답 글만 돌려준다. 최대 5분이 걸릴 수 있다.
+    pub async fn btw(&self, id: u64, text: &str) -> Result<String, Error> {
+        let body = self
+            .feature(
+                Method::POST,
+                &format!("/v1/conversations/{id}/btw"),
+                json!({ "text": text }),
+                Duration::from_secs(300),
+            )
+            .await?;
+        body["answer"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| Error::Refused("서버의 답을 읽을 수 없습니다.".into()))
+    }
+
+    /// 새 기능 경로 호출. 404이면 서버가 기능을 모르는 것이다.
+    async fn feature(&self, method: Method, path: &str, body: Value, timeout: Duration) -> Result<Value, Error> {
+        let response = self
+            .http
+            .request(method, format!("{}{path}", self.base))
+            .timeout(timeout)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|_| Error::Offline)?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Err(Error::Refused("서버가 이 기능을 지원하지 않습니다.".into()));
+        }
+        check(response)
+            .await?
+            .json()
+            .await
+            .map_err(|_| Error::Refused("서버의 답을 읽을 수 없습니다.".into()))
+    }
+
     pub async fn delete(&self, id: u64) -> Result<Value, Error> {
         self.call(Method::DELETE, &format!("/v1/conversations/{id}"), None)
             .await

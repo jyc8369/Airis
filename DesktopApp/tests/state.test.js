@@ -147,3 +147,22 @@ test("모델 설명은 서버가 준 것만 옮긴다", () => {
   const [, a, b] = choices(catalog, "claude", "", "").models;
   assert.deepEqual([a.description, b.description], ["빠름", ""]);
 });
+
+test("입력창 / 명령은 이름이 맞을 때만 명령이다", () => {
+  assert.deepEqual(S.parseSlash("/btw 이건 무슨 뜻?"), { name: "btw", arg: "이건 무슨 뜻?" });
+  assert.deepEqual(S.parseSlash("/btw"), { name: "btw", arg: "" });
+  assert.deepEqual(S.parseSlash("/fork  첫 메시지 \n둘째"), { name: "fork", arg: "첫 메시지 \n둘째" });
+  assert.equal(S.parseSlash("/btwx 질문"), null);
+  assert.equal(S.parseSlash("/unknown"), null);
+  assert.equal(S.parseSlash("안녕 /btw"), null);
+});
+
+test("명령 목록은 / 뒤의 글자로 거른다", () => {
+  const names = (t) => S.slashMatches(t).map((c) => c.name);
+  assert.deepEqual(names("/"), ["btw", "fork"]);
+  assert.deepEqual(names("/f"), ["fork"]);
+  assert.deepEqual(names("/fork"), ["fork"]);
+  assert.deepEqual(names("/x"), []);
+  assert.deepEqual(names("/btw "), []);
+  assert.deepEqual(names("hi"), []);
+});

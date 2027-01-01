@@ -38,6 +38,9 @@
   let quick = null; // 큰 보기 { owned, url, savable, id, name }
   let noticePath = null;
   let noticeTimer = null;
+  let slashItems = []; // 입력창 "/" 목록에 보이는 명령
+  let slashIndex = 0;
+  let btwTicket = 0; // 곁질문 답이 늦게 와도 지금 카드에 맞는 것만 그린다
 
   function el(tag, cls, text) {
     const node = document.createElement(tag);
@@ -155,6 +158,7 @@
     // 항목은 누르는 즉시 다시 그려질 수 있어 e.target 대신 누른 순간의 경로를 본다.
     if (!e.composedPath().some((n) => n.id === "engine-menu" || n.id === "engine-chip")) closePicker();
     if (!e.target.closest("#context-pop, #ctx-meter")) closeContext();
+    if (!e.target.closest("#slash-menu, #input")) closeSlash();
   });
   window.addEventListener("resize", closeMenu);
   $("scroll").addEventListener("scroll", () => closeMenu());
@@ -162,6 +166,7 @@
   function conversationItems(c) {
     return [
       { label: "이름 바꾸기", run: () => askRename(c.id) },
+      { label: "분기", run: () => fork(c.id, "") },
       { label: c.archived ? "아카이브 해제" : "아카이브", run: () => setArchived(c.id, !c.archived) },
       { separator: true },
       { label: "삭제", danger: true, run: () => askDelete(c.id) },
@@ -169,7 +174,7 @@
   }
 
   function chatItems(c) {
-    const items = [{ label: "이름 바꾸기", run: () => askRename(c.id) }];
+    const items = [{ label: "이름 바꾸기", run: () => askRename(c.id) }, { label: "분기", run: () => fork(c.id, "") }];
     if (c.engine === "claude") {
       items.push({ label: "컨텍스트 압축", disabled: store.isRunning(c.id), run: () => compact(c.id) });
     }
@@ -576,12 +581,14 @@
     $("input").value = next.text;
     grow();
     renderFiles();
+    closeSlash();
   }
 
   async function openConversation(id) {
     showError("");
     leaveUsage();
     closePicker();
+    closeBtw();
     switchDraft(id);
     await load(id);
     toBottom();
@@ -592,6 +599,7 @@
     showError("");
     leaveUsage();
     closePicker();
+    closeBtw();
     switchDraft(0);
     const c = current();
     if (c) draft = { engine: c.engine, model: c.model || "", effort: c.effort || "" };
@@ -603,6 +611,8 @@
   async function submit() {
     if (sending) return;
     const message = $("input").value;
+    const slash = Airis.parseSlash(message);
+    if (slash) return runSlash(slash, message);
     if (files.some((f) => f.uploading)) return showError("파일을 다 올린 뒤에 보내 주세요.");
     if (files.some((f) => f.error)) return showError("올리지 못한 파일을 빼고 보내 주세요.");
     if (!message.trim() && !files.length) return;
@@ -639,6 +649,97 @@
       showError(e);
     } finally {
       sending = false;
+    }
+  }
+
+  // ---- "/" 명령: /btw 곁질문, /fork 분기 ----
+  function closeSlash() {
+    $("slash-menu").hidden = true;
+    slashItems = [];
+  }
+
+  function renderSlash() {
+    slashItems = Airis.slashMatches($("input").value);
+    if (!slashItems.length) return closeSlash();
+    slashIndex = Math.min(slashIndex, slashItems.length - 1);
+    $("slash-menu").replaceChildren(
+      ...slashItems.map((c, i) => {
+        const b = el("button", "slash-item" + (i === slashIndex ? " on" : ""));
+        b.type = "button";
+        b.setAttribute("role", "option");
+        b.setAttribute("aria-selected", i === slashIndex ? "true" : "false");
+        b.append(el("span", "slash-name", "/" + c.name), el("span", "slash-label", c.label), el("span", "slash-hint", c.hint));
+        b.addEventListener("click", () => pickSlash(c));
+        return b;
+      }),
+    );
+    $("slash-menu").hidden = false;
+  }
+
+  // 고른 명령은 "/이름 " 으로 넣는다. 내용을 적고 Enter를 누르면 실행된다.
+  function pickSlash(c) {
+    $("input").value = "/" + c.name + " ";
+    grow();
+    closeSlash();
+    $("input").focus();
+  }
+
+  function closeBtw() {
+    btwTicket += 1;
+    $("btw").hidden = true;
+  }
+
+  async function askBtw(question) {
+    if (!store.open) return showError("대화를 먼저 시작하세요.");
+    const id = store.open.id;
+    const ticket = (btwTicket += 1);
+    showError("");
+    $("btw-question").textContent = question;
+    $("btw-body").replaceChildren(el("p", "btw-wait", "답을 기다리는 중…"));
+    $("btw").hidden = false;
+    try {
+      const answer = await invoke("ask_btw", { id, text: question });
+      if (ticket === btwTicket) await renderMarkdown($("btw-body"), answer);
+    } catch (e) {
+      if (ticket === btwTicket) $("btw-body").replaceChildren(el("p", "bad", String(e)));
+    }
+  }
+
+  // 분기한 뒤 새 대화로 옮겨 간다. 첫 메시지가 있으면 보낸다. 실패하면 false.
+  async function fork(id, first) {
+    showError("");
+    try {
+      const info = await invoke("fork_conversation", { id, title: null });
+      store.putInfo(info);
+      await openConversation(info.id);
+      if (first) {
+        $("input").value = first;
+        grow();
+        await submit();
+      }
+      return true;
+    } catch (e) {
+      showError(e);
+      return false;
+    }
+  }
+
+  async function runSlash(slash, typed) {
+    if (slash.name === "btw") {
+      if (!slash.arg) return showError("질문을 입력해 주세요.");
+      if (!store.open) return showError("대화를 먼저 시작하세요.");
+      $("input").value = "";
+      grow();
+      closeSlash();
+      return askBtw(slash.arg);
+    }
+    if (!store.open) return showError("대화를 먼저 시작하세요.");
+    $("input").value = "";
+    grow();
+    closeSlash();
+    if (!(await fork(store.open.id, slash.arg))) {
+      $("input").value = typed;
+      grow();
     }
   }
 
@@ -987,8 +1088,24 @@
     input.style.height = "auto";
     input.style.height = Math.min(input.scrollHeight, 200) + "px";
   }
-  $("input").addEventListener("input", grow);
+  $("input").addEventListener("input", () => {
+    grow();
+    slashIndex = 0;
+    renderSlash();
+  });
   $("input").addEventListener("keydown", (e) => {
+    const n = slashItems.length;
+    if (n && !$("slash-menu").hidden && !e.isComposing && e.keyCode !== 229) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        slashIndex = (slashIndex + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
+        return renderSlash();
+      }
+      if (Airis.isSendKey(e)) {
+        e.preventDefault();
+        return pickSlash(slashItems[slashIndex]);
+      }
+    }
     if (Airis.isSendKey(e)) {
       e.preventDefault();
       submit();
@@ -1000,6 +1117,7 @@
     else submit();
   });
   $("new-chat").addEventListener("click", newChat);
+  $("btw-close").addEventListener("click", closeBtw);
   if (mac) $("new-kbd").textContent = "⌘ N";
 
   $("ctx-meter").addEventListener("click", toggleContext);
@@ -1024,6 +1142,10 @@
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Escape" && !$("menu").hidden) {
       closeMenu();
+      return;
+    }
+    if (e.key === "Escape" && !$("slash-menu").hidden) {
+      closeSlash();
       return;
     }
     const mod = mac ? e.metaKey : e.ctrlKey;

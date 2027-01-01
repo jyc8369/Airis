@@ -257,6 +257,60 @@ try:
     js("document.getElementById('confirm-ok').click()")
     wait("document.querySelectorAll('#sessions .session').length === 1", "삭제")
 
+    # "/" 명령: 목록, /btw 곁질문 카드, /fork 분기 (기록과 원본은 그대로)
+    def type_text(t):
+        js("const i=document.getElementById('input'); i.value=arguments[0];"
+           "i.dispatchEvent(new Event('input',{bubbles:true}))", t)
+
+    def press(name, code):
+        js("document.getElementById('input').dispatchEvent(new KeyboardEvent('keydown',"
+           "{key:arguments[0],keyCode:arguments[1],bubbles:true,cancelable:true}))", name, code)
+
+    js("document.getElementById('new-chat').click()")
+    type_text("/btw 새 대화에서")
+    press("Enter", 13)
+    wait("document.getElementById('error').textContent.includes('대화를 먼저 시작하세요') && document.getElementById('input').value === '/btw 새 대화에서'", "새 대화에서 /btw는 안내, 글은 그대로")
+    type_text("")
+    say("분기 원본")
+    wait("document.querySelector('#entries .md h2') && !document.getElementById('send').classList.contains('stop')", "분기 원본 대화와 답")
+    type_text("/")
+    wait("[...document.querySelectorAll('#slash-menu .slash-name')].map(x=>x.textContent).join() === '/btw,/fork'", "/ 를 치면 명령 목록")
+    shot("slash")
+    press("ArrowDown", 40)
+    wait("document.querySelector('#slash-menu .slash-item.on .slash-name').textContent === '/fork'", "방향키로 고름")
+    press("ArrowUp", 38)
+    press("Enter", 13)
+    wait("document.getElementById('input').value === '/btw ' && document.getElementById('slash-menu').hidden", "Enter로 /btw 를 넣음")
+    type_text("/btw 이건 무슨 뜻?")
+    press("Enter", 13)
+    wait("!document.getElementById('btw').hidden && document.getElementById('btw-question').textContent === '이건 무슨 뜻?'", "곁질문 카드에 질문")
+    wait("document.getElementById('btw-body').textContent.includes('기록에 남지 않습니다') && document.querySelector('#btw-body strong')", "곁답이 마크다운으로 그려짐")
+    wait("document.querySelectorAll('.user').length === 1 && document.getElementById('input').value === ''", "곁질문은 기록에 남지 않음")
+    shot("btw")
+    js("document.getElementById('btw-close').click()")
+    wait("document.getElementById('btw').hidden", "곁질문 카드 닫기")
+    type_text("/fork")
+    press("Enter", 13)
+    wait("document.getElementById('input').value === '/fork '", "Enter로 /fork 를 넣음")
+    type_text("/fork 분기 첫 메시지")
+    press("Enter", 13)
+    wait("document.getElementById('title').textContent === '분기 원본 (분기)' && [...document.querySelectorAll('.user')].map(u=>u.textContent).join() .includes('분기 첫 메시지')"
+         " && document.querySelectorAll('.user').length === 2", "분기: 새 대화로 옮겨 가고 첫 메시지를 보냄")
+    wait("!document.getElementById('send').classList.contains('stop') && document.querySelectorAll('#entries .md').length >= 2", "분기한 대화의 답")
+    shot("forked")
+    # 원본에 글을 더해도 분기본에는 들어가지 않는다
+    js("[...document.querySelectorAll('#sessions .open')].find(b => b.textContent.includes('분기 원본') && !b.textContent.includes('(분기)')).click()")
+    wait("document.getElementById('title').textContent === '분기 원본' && document.querySelectorAll('.user').length === 1", "원본 대화 열기")
+    say("원본만")
+    wait("!document.getElementById('send').classList.contains('stop') && document.getElementById('entries').textContent.includes('원본만')", "원본에 글 추가")
+    js("[...document.querySelectorAll('#sessions .open')].find(b => b.textContent.includes('(분기)')).click()")
+    wait("document.getElementById('title').textContent === '분기 원본 (분기)' && !document.getElementById('entries').textContent.includes('원본만')", "분기본에는 원본 이후 글이 없음")
+    # 대화 메뉴의 분기
+    js("document.getElementById('chat-more').click()")
+    menu_click("분기")
+    wait("document.getElementById('title').textContent === '분기 원본 (분기) (분기)' && document.querySelectorAll('.user').length === 2", "대화 메뉴의 분기")
+    print("ok   곁질문과 분기 확인 끝")
+
     # 문서: 받기, 폴더, 읽기, 위키링크, 그림, 그래프 (fake_relay의 볼트 복사본)
     def click_row(text):
         js(f"[...document.querySelectorAll('#docs-list .docs-row')].find(b=>b.textContent.includes({json.dumps(text)})).click()")

@@ -91,6 +91,50 @@ async fn model_catalog_or_missing() {
     assert!(Api::new(&old.1).unwrap().models().await.is_err());
 }
 
+/// 대화가 쉴 때까지 기다린다(분기는 끝난 turn까지만 된다).
+async fn settle(api: &Api, id: u64) {
+    for _ in 0..200 {
+        if api.history(id).await.unwrap()["info"]["state"] == "idle" {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("대화가 쉬지 않습니다");
+}
+
+#[tokio::test]
+async fn fork_and_btw_or_unsupported() {
+    let server = fake(&[]);
+    let api = Api::new(&server.1).unwrap();
+    let made = api.create("claude", None, None).await.unwrap();
+    let id = made["id"].as_u64().unwrap();
+    api.send(id, "첫 질문", &[]).await.unwrap();
+    api.send(id, "둘째 질문", &[]).await.unwrap();
+    settle(&api, id).await;
+    let forked = api.fork(id, Some(" 새 이름 ")).await.unwrap();
+    assert_eq!(forked["title"], "새 이름");
+    let new_id = forked["id"].as_u64().unwrap();
+    assert_ne!(new_id, id);
+    assert_eq!(api.history(new_id).await.unwrap()["entries"].as_array().unwrap().len(), 3);
+    // 분기 뒤 원본에 생긴 글은 분기본에 들어가지 않는다
+    api.send(id, "원본만", &[]).await.unwrap();
+    settle(&api, id).await;
+    assert_eq!(api.history(new_id).await.unwrap()["entries"].as_array().unwrap().len(), 3);
+    // 곁질문은 답만 돌려주고 기록에 남기지 않는다
+    let answer = api.btw(id, "이건 무슨 뜻?").await.unwrap();
+    assert!(answer.contains("곁답"));
+    let before = api.history(id).await.unwrap()["entries"].as_array().unwrap().len();
+    assert_eq!(api.history(id).await.unwrap()["entries"].as_array().unwrap().len(), before);
+    assert_eq!(api.btw(id, "  ").await.unwrap_err(), Error::Refused("질문이 비어 있습니다.".into()));
+    // 404는 기능이 없다는 뜻으로 통일한다(없는 대화도 404)
+    let unsupported = Error::Refused("서버가 이 기능을 지원하지 않습니다.".into());
+    assert_eq!(api.fork(9999, None).await.unwrap_err(), unsupported);
+    let old = fake(&["--no-branch"]);
+    let old = Api::new(&old.1).unwrap();
+    assert_eq!(old.fork(id, None).await.unwrap_err(), unsupported);
+    assert_eq!(old.btw(id, "질문").await.unwrap_err(), unsupported);
+}
+
 #[tokio::test]
 async fn usage_or_missing() {
     let server = fake(&[]);
