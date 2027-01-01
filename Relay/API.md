@@ -12,7 +12,7 @@ No token. Access is decided by network address and by the request's headers, on 
 - The one exception is `POST /v1/attachments`, whose body is the file itself and must be `Content-Type: application/octet-stream`. Every other route takes JSON.
 
 Anyone who can reach the server's address on the tailnet has full control of the server. JSON bodies are at most 256 KiB. A file upload is at most 20 MiB (the only larger body).
-Errors: `{"error":"<code>","message":"<Korean, from sessions::Error Display>"}` with
+Errors: `{"error":"<code>","message":"<English, from sessions::Error Display>"}` with
 not_found 404, busy 409, invalid 400, unsupported 400, too_large 413, full 429, storage 500, closed 503, engine 502, timeout 504; plus forbidden 403 and unsupported_media 415 from the checks above.
 
 ## Types
@@ -20,7 +20,7 @@ not_found 404, busy 409, invalid 400, unsupported 400, too_large 413, full 429, 
 - Context: `{"used":<tokens>,"window":<tokens|null>,"model":null,"compactions":0,"updated":<unix ms>}` (`context`, see Context and subagents)
 - Agent: `{"id":"...","title":"...","state":"running|done|failed","started":<unix ms>,"ended":<unix ms|null>,"status":null,"parent":null,"model":null}` (`agents`, see Context and subagents)
 - Entry: `{"seq":1,"role":"user|assistant","engine":"claude","text":"...","ok":true,"stopped":false,"error":null,"time":<unix ms>,"attachments":[]}`, where each attachment is `{"id":"<32 hex>","name":"...","size":<bytes>}`
-- Done: `{"ok":true,"text":"...","stopped":false,"error":null|"<Korean>","model":null,"effort":null,"thinking":null,"context":null,"window":null}`
+- Done: `{"ok":true,"text":"...","stopped":false,"error":null|"<English>","model":null,"effort":null,"thinking":null,"context":null,"window":null}`
 
 ## Routes
 | Method, path | Body | Response |
@@ -66,7 +66,7 @@ Files are not passed to the CLI directly. Instead, a list of paths is appended t
 - 메모.txt (5 bytes): /var/lib/airis-relay/attachments/<number>/data.txt
 ```
 
-The server appends this block to the message for the CLI. Its Korean text means "You can read the files at the paths below." The sample filename `메모.txt` means "memo.txt".
+The server appends this block to the message for the CLI. It is model-only text, in Korean, and is never shown to the user: it says "You can read the files at the paths below." The sample filename `메모.txt` is a user-content example.
 
 ## Context and subagents
 
@@ -83,7 +83,7 @@ The server appends this block to the message for the CLI. Its Korean text means 
 
 ## Forks and side questions
 
-`POST /v1/conversations/{id}/fork` splits the current conversation and creates a new one. The new conversation's history is copied only up to the last completed normal turn, and the new conversation's CLI context is split at that same point. This works even while the original is answering; a turn still in progress is not included. Messages added to the original after the fork are not included in the fork, and the fork keeps working even if the original is deleted. The new conversation's title is `title` if one was given; otherwise it is `<original title> (분기)`, where `분기` means "fork".
+`POST /v1/conversations/{id}/fork` splits the current conversation and creates a new one. The new conversation's history is copied only up to the last completed normal turn, and the new conversation's CLI context is split at that same point. This works even while the original is answering; a turn still in progress is not included. Messages added to the original after the fork are not included in the fork, and the fork keeps working even if the original is deleted. The new conversation's title is `title` if one was given; otherwise it is `<original title> (fork)`, .
 The fork's CLI conversation is created when its first message is sent. Until then, the original's position stays in the conversation.
 - Claude: cut at the `uuid` of the last normal turn's top-level assistant message (`--resume --fork-session --resume-session-at`).
 - Codex: cut at the last normal turn ID (`lastTurnId`) (`thread/fork`).
@@ -93,19 +93,19 @@ The fork's CLI conversation is created when its first message is sent. Until the
 `POST /v1/conversations/{id}/btw` answers one side question. It borrows the conversation's context and returns only the answer.
 It does not change the history, state, or CLI conversation number. It can be used while the original is answering; in that case, only the context up to the last completed turn is used.
 It works only with Claude: all tools, MCP servers, and skills are turned off, and no session file is written. Codex cannot turn off its tools, and grok cannot be prevented from keeping records, so both return 400 `unsupported`.
-If `history` contains earlier side questions and answers, they are sent before this question, marked `[앞선 곁질문과 답 ...]` ("earlier side questions and answers"), in the order `질문 N:` ("question N:") and `답 N:` ("answer N:"). This question comes after `[이번 곁질문]` ("this side question"). This list is not stored either.
+If `history` contains earlier side questions and answers, they are sent before this question, marked `[앞선 곁질문과 답 ...]`, in the order `질문 N:` and `답 N:`. This question comes after `[이번 곁질문]`. These wrappers are model-only text, in Korean, and are never shown to the user. This list is not stored either.
 At most 2 can run at once (429 `full` beyond that). The time limit for one is 5 minutes (504 `timeout`). The answer is not stored.
 
 ## Compaction
 
 `POST /v1/conversations/{id}/compact` works only with Claude. When the conversation is idle, it sends `/compact` to the CLI and records that turn's answer.
-If the answer is empty, it records `대화를 압축했습니다.` ("The conversation was compacted."). While working, or when messages are queued, it returns 409 `busy`. Codex and grok return 400 `unsupported`.
+If the answer is empty, it records `Conversation compacted.`. While working, or when messages are queued, it returns 409 `busy`. Codex and grok return 400 `unsupported`.
 Only automatic compaction by Codex is counted in `compactions`.
 
 ## Models
 `{"claude":[{"id":"opus","label":"Opus","efforts":["low","medium","high","xhigh","max"]}],"codex":[...],"grok":[...]}`
 
-Pick `model` and `effort` from these lists; `null`/omitted means the engine's default (`기본값`, "default").
+Pick `model` and `effort` from these lists; `null`/omitted means the engine's default (`default`).
 The order is the engine's preference. An empty model array means "unknown": offer only the default. An
 empty `efforts` means that model takes no effort setting. Cached for about 10 minutes (30 s when an
 engine was unknown); the first call can take a few seconds.
@@ -116,7 +116,7 @@ Each SSE message is one `data:` line of JSON: `{"n":<global seq>,"id":<conversat
 |---|---|
 | turn_started | |
 | text | `text` (append) |
-| status | `text` (short activity description in Korean) |
+| status | `text` (short activity description in English) |
 | done | `done`: Done |
 | changed | `info`: Conversation (sent when compaction, subagents, name, or archive status changes) |
 | message | `entry`: Entry |
@@ -147,14 +147,14 @@ Asks only for the remaining limits from the Claude, Codex, and Grok CLIs. No mod
 ```
 {"time":<unix ms>,"providers":[
  {"engine":"claude","ok":true,"error":null,"plan":null,"fetched":<unix ms>,
-  "limits":[{"name":"5시간","used_percent":94.0,"resets_at":<unix ms|null>},{"name":"주간","used_percent":23.0,"resets_at":...}]},
+  "limits":[{"name":"5-hour","used_percent":94.0,"resets_at":<unix ms|null>},{"name":"Weekly","used_percent":23.0,"resets_at":...}]},
  {"engine":"codex", ...},
- {"engine":"grok","ok":true,"error":null,"plan":"Premium","fetched":...,"limits":[{"name":"주간","used_percent":61.3,"resets_at":...}]}
+ {"engine":"grok","ok":true,"error":null,"plan":"Premium","fetched":...,"limits":[{"name":"Weekly","used_percent":61.3,"resets_at":...}]}
 ]}
 ```
 
-- On failure, `ok:false`, `error` is a short Korean sentence, and `limits` is `[]`. The raw CLI output, paths, and account information are neither included in the response nor written to logs.
-- `used_percent` is 0..100. Names are short Korean labels; when there is a scope, it is appended like `주간 · Opus` ("weekly · Opus").
+- On failure, `ok:false`, `error` is a short English sentence, and `limits` is `[]`. The raw CLI output, paths, and account information are neither included in the response nor written to logs.
+- `used_percent` is 0..100. Names are short English labels; when there is a scope, it is appended like `Weekly · Opus` ("weekly · Opus").
 - If one provider takes longer than 25 seconds, it is cut off. If one fails, the others are still returned as usual.
 - The answer is remembered for 60 seconds. `refresh=1` asks again only if 10 seconds have passed since the last lookup. Overlapping requests share one lookup.
 - The response has `Cache-Control: no-store`.
@@ -194,7 +194,7 @@ When a conversation's turn ends, a notification is sent to the registered device
 
 Notification content (passes through Google and Apple). Conversation titles and text are not included.
 
-- Title `Airis`, body such as `Claude 작업이 끝났습니다` ("Claude has finished its work") / `Codex 작업이 실패했습니다` ("Codex work failed"). The engine name is `Claude`, `Codex`, or `Grok`.
+- Title `Airis`, body such as `Claude finished its work` / `Codex work failed`. The engine name is `Claude`, `Codex`, or `Grok`.
 - FCM data: `{"conversation":"<conversation number, as a string>"}`. Notifications are grouped into one per conversation (`collapse_key` `conversation-<number>`).
 - APNs: the same title and body in `aps.alert`, and the same number in the top-level key `conversation`. `apns-collapse-id` is `conversation-<number>`.
 

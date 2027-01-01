@@ -222,7 +222,7 @@ async fn new_thread_turns() {
     let (events, done) = turn(&mut h).await;
     assert_eq!(events[0], Event::TurnStarted);
     assert!(events.contains(&Event::Text("answer 1".into())));
-    assert!(events.contains(&Event::Status("생각 중".into())));
+    assert!(events.contains(&Event::Status("Thinking".into())));
     // Automatic compaction arrives as a `contextCompaction` item.
     assert!(events.contains(&Event::Compacted), "{events:?}");
     assert_eq!(

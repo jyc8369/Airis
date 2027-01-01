@@ -165,8 +165,8 @@ impl Message {
             Engine::Codex => "Codex",
             Engine::Grok => "Grok",
         };
-        let state = if ok { "끝났습니다" } else { "실패했습니다" };
-        Message { conversation, body: format!("{name} 작업이 {state}") }
+        let body = if ok { format!("{name} finished its work") } else { format!("{name} work failed") };
+        Message { conversation, body }
     }
 }
 
@@ -543,7 +543,7 @@ mod tests {
     fn message_names_engine_and_outcome_only() {
         let m = Message::new(7, Engine::Grok, false);
         assert_eq!(m.conversation, 7);
-        assert_eq!(m.body, "Grok 작업이 실패했습니다");
-        assert_eq!(Message::new(1, Engine::Claude, true).body, "Claude 작업이 끝났습니다");
+        assert_eq!(m.body, "Grok work failed");
+        assert_eq!(Message::new(1, Engine::Claude, true).body, "Claude finished its work");
     }
 }

@@ -173,10 +173,10 @@ async fn turn_history_partial_and_files() {
     f.emit(Event::Session("abc".into()));
     f.emit(Event::TurnStarted);
     f.emit(Event::Text("반".into()));
-    f.emit(Event::Status("생각 중".into()));
+    f.emit(Event::Status("Thinking".into()));
     sleep(QUIET).await;
     let snap = r.manager.history(id, 0).await.unwrap();
-    assert_eq!((snap.partial.as_str(), snap.status.as_deref()), ("반", Some("생각 중")));
+    assert_eq!((snap.partial.as_str(), snap.status.as_deref()), ("반", Some("Thinking")));
     assert_eq!(snap.info.state, State::Running);
     assert_eq!(snap.info.title, "안녕");
     assert!(snap.cursor > 0);
@@ -595,9 +595,9 @@ async fn compaction_is_a_turn_that_counts_and_reports_the_window() {
         ..Done::default()
     })));
     let done = r.done(id).await;
-    assert_eq!(done.text, "대화를 압축했습니다.");
+    assert_eq!(done.text, "Conversation compacted.");
     let snap = r.manager.history(id, 0).await.unwrap();
-    assert_eq!(snap.entries.last().unwrap().text, "대화를 압축했습니다.");
+    assert_eq!(snap.entries.last().unwrap().text, "Conversation compacted.");
     let c = snap.info.context.unwrap();
     assert_eq!((c.used, c.window, c.compactions, c.model.as_deref()), (4000, Some(200000), 1, Some("m")));
 }
@@ -625,11 +625,11 @@ async fn subagents_are_kept_after_the_turn_and_reset_by_the_next() {
     let (id, mut f) = r.running().await;
     f.emit(Event::Agent(AgentUpdate::Started { id: "t1".into(), title: "조사".into(), parent: None, model: Some("haiku".into()) }));
     f.emit(Event::Agent(AgentUpdate::Started { id: "t2".into(), title: "안쪽".into(), parent: Some("t1".into()), model: None }));
-    f.emit(Event::Agent(AgentUpdate::Status { id: "t2".into(), text: "읽는 중".into() }));
+    f.emit(Event::Agent(AgentUpdate::Status { id: "t2".into(), text: "Reading".into() }));
     let info = r.info_until(id, |i| i.agents.get(1).is_some_and(|a| a.status.is_some())).await;
     let (outer, inner) = (&info.agents[0], &info.agents[1]);
     assert_eq!((outer.title.as_str(), outer.state, outer.parent.as_deref(), outer.model.as_deref()), ("조사", AgentState::Running, None, Some("haiku")));
-    assert_eq!((inner.state, inner.parent.as_deref(), inner.status.as_deref()), (AgentState::Running, Some("t1"), Some("읽는 중")));
+    assert_eq!((inner.state, inner.parent.as_deref(), inner.status.as_deref()), (AgentState::Running, Some("t1"), Some("Reading")));
     f.emit(Event::Agent(AgentUpdate::Ended { id: "t2".into(), ok: false }));
     r.info_until(id, |i| i.agents.get(1).is_some_and(|a| a.state == AgentState::Failed)).await;
     // Even when the work ends, the list remains and all remaining agents end (done if the work succeeded).

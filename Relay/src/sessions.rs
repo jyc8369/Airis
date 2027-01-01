@@ -33,7 +33,7 @@ pub const MAX_QUEUE: usize = 20;
 /// The number of sub-agents one conversation remembers. Past this, the oldest are dropped first.
 const MAX_AGENTS: usize = 50;
 /// The text left when compaction finishes with no reply.
-const COMPACTED: &str = "대화를 압축했습니다.";
+const COMPACTED: &str = "Conversation compacted.";
 /// How many side questions (btw) may run at once, and the time limit for one.
 pub const MAX_ASKS: usize = 2;
 pub const ASK_LIMIT: Duration = Duration::from_secs(5 * 60);
@@ -291,20 +291,20 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Error::NotFound => "대화를 찾을 수 없습니다.",
-            Error::Busy => "작업 중입니다. 멈춘 뒤에 바꾸세요.",
-            Error::Invalid => "보낼 수 없는 내용입니다.",
-            Error::Full => "밀린 말이 너무 많습니다.",
-            Error::Storage => "저장하지 못했습니다.",
-            Error::Closed => "대화 관리자가 꺼졌습니다.",
-            Error::Unsupported => "이 엔진은 압축을 지원하지 않습니다.",
-            Error::TooLarge => "파일 하나는 20MB까지만 보낼 수 있습니다.",
-            Error::TooMany => "파일은 한 번에 10개까지 붙일 수 있습니다.",
-            Error::MissingFile => "첨부 파일을 찾을 수 없습니다. 다시 올려 주세요.",
-            Error::Unforkable => "이 대화는 지금 엔진에서 분기할 수 없습니다.",
-            Error::Unasked => "이 엔진은 곁질문을 지원하지 않습니다.",
+            Error::NotFound => "Conversation not found.",
+            Error::Busy => "Busy. Stop the current work before changing it.",
+            Error::Invalid => "This message cannot be sent.",
+            Error::Full => "Too many messages are queued.",
+            Error::Storage => "Could not save.",
+            Error::Closed => "The conversation manager has stopped.",
+            Error::Unsupported => "This engine does not support compacting.",
+            Error::TooLarge => "Each file can be up to 20 MB.",
+            Error::TooMany => "You can attach up to 10 files at a time.",
+            Error::MissingFile => "The attachment was not found. Upload it again.",
+            Error::Unforkable => "This conversation cannot be forked on its current engine.",
+            Error::Unasked => "This engine does not support side questions.",
             Error::Engine(failure) => failure.message(),
-            Error::Timeout => "곁질문이 제한 시간 안에 끝나지 않았습니다.",
+            Error::Timeout => "The side question did not finish in time.",
         })
     }
 }
@@ -1189,7 +1189,7 @@ impl Core {
         let title = match title.map(|t| t.trim().chars().take(200).collect::<String>()) {
             Some(t) if !t.is_empty() => t,
             _ if s.title.is_empty() => String::new(),
-            _ => format!("{} (분기)", s.title).chars().take(200).collect(),
+            _ => format!("{} (fork)", s.title).chars().take(200).collect(),
         };
         let id_new = now_ms().max(self.last_id + 1);
         let c = Conversation::new(Saved {

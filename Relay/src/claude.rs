@@ -389,7 +389,7 @@ impl Adapter {
                 if let Some(turn) = &mut self.turn {
                     turn.live = true;
                 }
-                self.status("시작하는 중");
+                self.status("Starting");
             }
             "command_lifecycle" => self.lifecycle(&line),
             "assistant" => self.assistant(&line),
@@ -443,7 +443,7 @@ impl Adapter {
     fn compact(&mut self) -> Next {
         let next = self.send("/compact".into());
         if matches!(next, Next::Go) {
-            self.status("컨텍스트 압축 중");
+            self.status("Compacting context");
         }
         next
     }
@@ -512,9 +512,9 @@ impl Adapter {
                     }
                     self.status(tool_status(name));
                 }
-                Some("thinking") => self.status("생각 중"),
+                Some("thinking") => self.status("Thinking"),
                 Some("text") => {
-                    self.status("답변 쓰는 중");
+                    self.status("Writing reply");
                     self.text(block["text"].as_str().unwrap_or(""));
                 }
                 _ => {}
@@ -530,7 +530,7 @@ impl Adapter {
         let input = &block["input"];
         let title = word(&input["description"])
             .or_else(|| word(&input["subagent_type"]))
-            .unwrap_or_else(|| "하위 작업".into());
+            .unwrap_or_else(|| "Subtask".into());
         let model = word(&input["model"]);
         self.agents.insert(id.into());
         self.known.insert(id.into());
@@ -928,13 +928,13 @@ fn is_agent_tool(name: &str) -> bool {
 
 fn tool_status(name: &str) -> &'static str {
     match name.to_lowercase().as_str() {
-        "bash" | "bashoutput" | "powershell" => "명령 실행 중",
-        "edit" | "write" | "multiedit" | "notebookedit" => "파일 고치는 중",
-        "read" | "ls" => "파일 읽는 중",
-        "glob" | "grep" => "파일 찾는 중",
-        "webfetch" | "websearch" => "웹 찾아보는 중",
-        "task" | "agent" => "하위 작업 맡기는 중",
-        _ => "도구 사용 중",
+        "bash" | "bashoutput" | "powershell" => "Running command",
+        "edit" | "write" | "multiedit" | "notebookedit" => "Editing files",
+        "read" | "ls" => "Reading files",
+        "glob" | "grep" => "Searching files",
+        "webfetch" | "websearch" => "Searching the web",
+        "task" | "agent" => "Delegating subtask",
+        _ => "Using a tool",
     }
 }
 

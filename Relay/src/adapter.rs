@@ -123,11 +123,11 @@ pub enum Failure {
 impl Failure {
     pub fn message(self) -> &'static str {
         match self {
-            Failure::Login => "로그인이 필요합니다.",
-            Failure::Limit => "사용 한도에 걸렸습니다.",
-            Failure::NoSession => "이전 대화를 찾을 수 없습니다. 다시 보내면 새 대화로 시작합니다.",
-            Failure::Failed => "CLI 실행에 실패했습니다.",
-            Failure::Unsupported => "이 엔진은 그 일을 지원하지 않습니다.",
+            Failure::Login => "Sign-in is required.",
+            Failure::Limit => "The usage limit was reached.",
+            Failure::NoSession => "The previous conversation was not found. Sending again starts a new conversation.",
+            Failure::Failed => "The CLI failed to run.",
+            Failure::Unsupported => "This engine does not support that.",
         }
     }
 }

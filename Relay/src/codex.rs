@@ -663,16 +663,16 @@ impl Session {
                 }
                 let status = match params["item"]["type"].as_str().unwrap_or("") {
                     "userMessage" | "hookPrompt" | "functionCallOutput" => return,
-                    "agentMessage" => "답변 쓰는 중",
-                    "reasoning" => "생각 중",
-                    "plan" => "계획 정리하는 중",
-                    "commandExecution" => "명령 실행 중",
-                    "fileChange" => "파일 고치는 중",
-                    "mcpToolCall" | "dynamicToolCall" => "도구 사용 중",
-                    "collabAgentToolCall" | "subAgentActivity" => "하위 작업 맡기는 중",
-                    "webSearch" => "웹 찾아보는 중",
-                    "contextCompaction" => "대화 정리하는 중",
-                    _ => "작업 중",
+                    "agentMessage" => "Writing reply",
+                    "reasoning" => "Thinking",
+                    "plan" => "Planning",
+                    "commandExecution" => "Running command",
+                    "fileChange" => "Editing files",
+                    "mcpToolCall" | "dynamicToolCall" => "Using a tool",
+                    "collabAgentToolCall" | "subAgentActivity" => "Delegating subtask",
+                    "webSearch" => "Searching the web",
+                    "contextCompaction" => "Compacting conversation",
+                    _ => "Working",
                 };
                 if turn.status != status {
                     turn.status = status;

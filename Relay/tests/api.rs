@@ -536,7 +536,7 @@ async fn usage_route() {
     let engines: Vec<&str> = providers.iter().map(|p| p["engine"].as_str().unwrap()).collect();
     assert_eq!(engines, ["claude", "codex", "grok"]);
     assert_eq!((providers[0]["ok"].clone(), providers[0]["limits"].clone()), (json!(false), json!([])));
-    assert_eq!((providers[1]["ok"].clone(), providers[1]["error"].clone()), (json!(false), json!("시간 초과되었습니다.")));
+    assert_eq!((providers[1]["ok"].clone(), providers[1]["error"].clone()), (json!(false), json!("Timed out.")));
     assert_eq!(providers[2]["ok"], true);
     assert_eq!(providers[2]["limits"][0]["used_percent"], 100.0);
     assert_eq!(providers[2]["limits"][0]["resets_at"], Value::Null);
@@ -583,7 +583,7 @@ async fn rename_archive_and_compact() {
     let mut compacted = false;
     for _ in 0..300 {
         let (_, history) = rig.call("GET", &path, "").await;
-        if history["entries"].as_array().unwrap().iter().any(|e| e["text"] == "대화를 압축했습니다.") {
+        if history["entries"].as_array().unwrap().iter().any(|e| e["text"] == "Conversation compacted.") {
             compacted = true;
             break;
         }

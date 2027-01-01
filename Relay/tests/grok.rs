@@ -162,7 +162,7 @@ fn send(handle: &Handle, text: &str) {
 }
 
 async fn until_tool(handle: &mut Handle) {
-    while next(handle).await.expect("events closed") != Event::Status("명령 실행 중".into()) {}
+    while next(handle).await.expect("events closed") != Event::Status("Running command".into()) {}
 }
 
 /// Closing also shuts down the commands the fake started.

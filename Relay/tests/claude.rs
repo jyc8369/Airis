@@ -246,7 +246,7 @@ async fn turns_report_what_was_seen() {
 async fn message_during_tool_joins_the_turn() {
     let mut h = fake(&dir("absorb"), None).await;
     send(&h, "hold");
-    until_status(&mut h, "명령 실행 중").await;
+    until_status(&mut h, "Running command").await;
     send(&h, "absorb");
     let (seen, done) = turn(&mut h).await;
     assert_eq!((starts(&seen), done.text.as_str()), (0, "both"));
@@ -276,7 +276,7 @@ async fn interrupt_drops_queued_and_keeps_the_process() {
     let mut h = fake(&dir("interrupt"), None).await;
     h.commands.send(Command::Interrupt).unwrap();
     send(&h, "hold");
-    until_status(&mut h, "명령 실행 중").await;
+    until_status(&mut h, "Running command").await;
     send(&h, "queued");
     h.commands.send(Command::Interrupt).unwrap();
     // Messages sent while stopped become new tasks after it has stopped.
@@ -303,7 +303,7 @@ async fn interrupt_kills(name: &str) {
     let cwd = dir(name);
     let mut h = fake(&cwd, None).await;
     send(&h, name);
-    until_status(&mut h, "명령 실행 중").await;
+    until_status(&mut h, "Running command").await;
     let pid = child_pid(&cwd).await;
     send(&h, "queued");
     h.commands.send(Command::Interrupt).unwrap();
@@ -428,7 +428,7 @@ async fn real_cli() {
         &h,
         "Run `sleep 20` with the Bash tool in the foreground, then reply DONE.",
     );
-    until_status(&mut h, "명령 실행 중").await;
+    until_status(&mut h, "Running command").await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     send(&h, "Also include the word PINEAPPLE in your final reply.");
     let (seen, done) = turn(&mut h).await;
@@ -439,7 +439,7 @@ async fn real_cli() {
         &h,
         "Run `sleep 20` with the Bash tool in the foreground, then reply DONE.",
     );
-    until_status(&mut h, "명령 실행 중").await;
+    until_status(&mut h, "Running command").await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     send(&h, "After that run `sleep 21` with the Bash tool.");
     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -458,7 +458,7 @@ async fn real_cli() {
     assert!(done.ok);
 
     send(&h, "Write the numbers from 1 to 200, one per line.");
-    until_status(&mut h, "시작하는 중").await;
+    until_status(&mut h, "Starting").await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
     send(&h, "Now reply with just SECOND.");
     let (_, first) = turn(&mut h).await;
@@ -537,7 +537,7 @@ async fn subagents_window_and_compaction_are_reported() {
     let started = Event::Agent(AgentUpdate::Started { id: "toolu_a".into(), title: "자료 조사".into(), parent: None, model: None });
     assert!(seen.contains(&started), "{seen:?}");
     // Tool use inside a sub-agent is progress for that agent. That text is not an answer.
-    let status = Event::Agent(AgentUpdate::Status { id: "toolu_a".into(), text: "파일 읽는 중".into() });
+    let status = Event::Agent(AgentUpdate::Status { id: "toolu_a".into(), text: "Reading files".into() });
     assert!(seen.contains(&status), "{seen:?}");
     let ended = Event::Agent(AgentUpdate::Ended { id: "toolu_a".into(), ok: true });
     assert!(seen.contains(&ended), "{seen:?}");
@@ -561,7 +561,7 @@ async fn subagents_window_and_compaction_are_reported() {
     let at = |i: &Event| seen.iter().position(|e| e == i).unwrap_or_else(|| panic!("missing {i:?} in {seen:?}"));
     // The inner task starts after the outer one starts, and its call becomes progress for the outer task.
     assert!(at(&outer) < at(&inner));
-    let read = Event::Agent(AgentUpdate::Status { id: "toolu_c".into(), text: "파일 읽는 중".into() });
+    let read = Event::Agent(AgentUpdate::Status { id: "toolu_c".into(), text: "Reading files".into() });
     assert!(at(&inner) < at(&read));
     // The inner task ends in failure, and the outer task still succeeds.
     let inner_failed = Event::Agent(AgentUpdate::Ended { id: "toolu_c".into(), ok: false });

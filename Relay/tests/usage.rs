@@ -78,8 +78,8 @@ async fn all_three_providers_report_limits() {
     assert_eq!(
         claude["limits"],
         json!([
-            {"name": "5시간", "used_percent": 94.0, "resets_at": 1_798_840_696_000u64},
-            {"name": "주간", "used_percent": 23.0, "resets_at": 1_798_934_400_000u64},
+            {"name": "5-hour", "used_percent": 94.0, "resets_at": 1_798_840_696_000u64},
+            {"name": "Weekly", "used_percent": 23.0, "resets_at": 1_798_934_400_000u64},
         ])
     );
 
@@ -89,8 +89,8 @@ async fn all_three_providers_report_limits() {
     assert_eq!(
         codex["limits"],
         json!([
-            {"name": "5시간", "used_percent": 12.0, "resets_at": 1_798_000_000_000u64},
-            {"name": "주간", "used_percent": 40.0, "resets_at": 1_798_600_000_000u64},
+            {"name": "5-hour", "used_percent": 12.0, "resets_at": 1_798_000_000_000u64},
+            {"name": "Weekly", "used_percent": 40.0, "resets_at": 1_798_600_000_000u64},
         ])
     );
 
@@ -99,7 +99,7 @@ async fn all_three_providers_report_limits() {
     assert_eq!(grok["plan"], "Premium");
     assert_eq!(
         grok["limits"],
-        json!([{"name": "주간", "used_percent": 61.3, "resets_at": 1_798_840_696_000u64}])
+        json!([{"name": "Weekly", "used_percent": 61.3, "resets_at": 1_798_840_696_000u64}])
     );
 }
 
@@ -119,12 +119,12 @@ async fn failing_and_hanging_providers_do_not_break_the_others() {
 
     let claude = provider(&report, "claude");
     assert_eq!(claude["ok"], false);
-    assert_eq!(claude["error"], "로그인이 필요하거나 한도 정보를 받을 수 없습니다.");
+    assert_eq!(claude["error"], "Sign-in is required, or usage information cannot be retrieved.");
     assert_eq!(claude["limits"], json!([]));
     assert_eq!(claude["plan"], Value::Null);
 
     let codex = provider(&report, "codex");
-    assert_eq!((codex["ok"].as_bool(), codex["error"].as_str()), (Some(false), Some("시간 초과되었습니다.")));
+    assert_eq!((codex["ok"].as_bool(), codex["error"].as_str()), (Some(false), Some("Timed out.")));
     assert_eq!(codex["limits"], json!([]));
 
     assert_eq!(provider(&report, "grok")["ok"], true);
@@ -146,7 +146,7 @@ async fn missing_binary_is_reported_without_paths() {
 
     let report = usage.get(false).await.json();
     let claude = provider(&report, "claude");
-    assert_eq!((claude["ok"].as_bool(), claude["error"].as_str()), (Some(false), Some("실행 파일을 찾을 수 없습니다.")));
+    assert_eq!((claude["ok"].as_bool(), claude["error"].as_str()), (Some(false), Some("The executable was not found.")));
     assert!(!report.to_string().contains(dir.to_str().unwrap()));
     assert_eq!(provider(&report, "grok")["ok"], true);
 }

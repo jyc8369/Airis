@@ -450,12 +450,12 @@ async fn fcm_sends_on_done_and_on_failure_without_the_text() {
     assert!(first["message"].get("notification").is_none());
     assert_eq!(first["message"]["android"]["priority"], "high");
     assert_eq!(first["message"]["data"]["title"], "Airis");
-    assert_eq!(first["message"]["data"]["body"], "Claude 작업이 끝났습니다");
+    assert_eq!(first["message"]["data"]["body"], "Claude finished its work");
     assert!(first["message"]["data"]["conversation"].is_string());
     assert!(first["message"]["android"]["collapse_key"].as_str().unwrap().starts_with("conversation-"));
     assert!(!sends[0].body.contains("secret-text"), "본문이 알림에 들어갔습니다");
     let second: Value = serde_json::from_str(&sends[1].body).unwrap();
-    assert_eq!(second["message"]["data"]["body"], "Claude 작업이 실패했습니다");
+    assert_eq!(second["message"]["data"]["body"], "Claude work failed");
 
     // The access token request is signed with RS256, and the signature matches the public key.
     let request = seen.iter().find(|s| s.path == "/token").unwrap();
@@ -542,7 +542,7 @@ async fn apns_uses_the_sandbox_host_per_device_and_drops_rejected_tokens() {
     assert_eq!(claims["iss"], "TEAMID1234");
     let payload: Value = serde_json::from_str(&good.body).unwrap();
     assert_eq!(payload["aps"]["alert"]["title"], "Airis");
-    assert_eq!(payload["aps"]["alert"]["body"], "Grok 작업이 끝났습니다");
+    assert_eq!(payload["aps"]["alert"]["body"], "Grok finished its work");
     assert_eq!(payload["conversation"], "9");
 
     // The provider token is reused as-is for 20 minutes.

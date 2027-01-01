@@ -579,9 +579,9 @@ impl Relay {
     fn on_update(&mut self, update: &Value) {
         let Some(turn) = &mut self.turn else { return };
         let (status, piece) = match update["sessionUpdate"].as_str().unwrap_or_default() {
-            "agent_message_chunk" => ("답변 쓰는 중", update["content"]["text"].as_str()),
-            "agent_thought_chunk" => ("생각 중", None),
-            "plan" => ("계획 정리하는 중", None),
+            "agent_message_chunk" => ("Writing reply", update["content"]["text"].as_str()),
+            "agent_thought_chunk" => ("Thinking", None),
+            "plan" => ("Planning", None),
             "tool_call" => {
                 turn.boundary = true;
                 let kind = update["kind"]
@@ -639,13 +639,13 @@ impl Relay {
 
 fn tool_status(kind: &str) -> &'static str {
     match kind {
-        "execute" => "명령 실행 중",
-        "edit" | "delete" | "move" => "파일 고치는 중",
-        "read" => "파일 읽는 중",
-        "search" => "파일 찾는 중",
-        "fetch" => "웹 찾아보는 중",
-        "think" => "생각 중",
-        _ => "도구 사용 중",
+        "execute" => "Running command",
+        "edit" | "delete" | "move" => "Editing files",
+        "read" => "Reading files",
+        "search" => "Searching files",
+        "fetch" => "Searching the web",
+        "think" => "Thinking",
+        _ => "Using a tool",
     }
 }
 

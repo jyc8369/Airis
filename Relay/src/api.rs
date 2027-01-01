@@ -187,30 +187,30 @@ pub fn router(config: Config) -> Router {
 async fn guard(State(app): Shared, request: Request, next: Next) -> Response {
     let peer = request.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
     if !peer.is_some_and(access::allowed_address) {
-        return problem(StatusCode::FORBIDDEN, "forbidden", "이 주소에서 온 요청은 받지 않습니다.");
+        return problem(StatusCode::FORBIDDEN, "forbidden", "Requests from this address are not accepted.");
     }
     let binary = request.method() == Method::POST && request.uri().path() == "/v1/attachments";
     match access::browser_refusal(request.headers(), app.bind, binary) {
         None => next.run(request).await,
         Some(Refusal::Media) => {
-            problem(StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media", "본문은 application/json이어야 합니다.")
+            problem(StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media", "The body must be application/json.")
         }
         Some(Refusal::Octet) => problem(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "unsupported_media",
-            "파일 본문은 application/octet-stream이어야 합니다.",
+            "The file body must be application/octet-stream.",
         ),
         Some(Refusal::Origin | Refusal::FetchSite) => {
-            problem(StatusCode::FORBIDDEN, "forbidden", "브라우저에서 온 요청은 받지 않습니다.")
+            problem(StatusCode::FORBIDDEN, "forbidden", "Requests from a browser are not accepted.")
         }
         Some(Refusal::Host) => {
-            problem(StatusCode::FORBIDDEN, "forbidden", "Host 주소가 서버의 주소와 다릅니다.")
+            problem(StatusCode::FORBIDDEN, "forbidden", "The Host address does not match the server address.")
         }
     }
 }
 
 async fn missing() -> Response {
-    problem(StatusCode::NOT_FOUND, "not_found", "없는 주소입니다.")
+    problem(StatusCode::NOT_FOUND, "not_found", "No such address.")
 }
 
 fn problem(status: StatusCode, code: &str, message: &str) -> Response {
@@ -400,7 +400,7 @@ async fn download(State(app): Shared, UrlPath(raw): UrlPath<String>) -> Response
             }
             no_store(response)
         }
-        Err(Error::MissingFile) => problem(StatusCode::NOT_FOUND, "not_found", "파일이 없습니다."),
+        Err(Error::MissingFile) => problem(StatusCode::NOT_FOUND, "not_found", "The file does not exist."),
         Err(e) => Failed::from(e).into_response(),
     }
 }
@@ -660,7 +660,7 @@ async fn docs_list(State(app): Shared) -> Response {
 
 /// One file of a listed kind. Unreachable paths and missing files all return 404.
 async fn docs_file(State(app): Shared, RawQuery(query): RawQuery) -> Response {
-    let missing = || problem(StatusCode::NOT_FOUND, "not_found", "없는 문서입니다.");
+    let missing = || problem(StatusCode::NOT_FOUND, "not_found", "No such document.");
     let Some(raw) = query_value(query.as_deref(), "path") else {
         return missing();
     };
@@ -677,9 +677,9 @@ async fn docs_file(State(app): Shared, RawQuery(query): RawQuery) -> Response {
 }
 
 async fn apk(State(app): Shared) -> Response {
-    let missing = || problem(StatusCode::NOT_FOUND, "not_found", "파일이 없습니다.");
+    let missing = || problem(StatusCode::NOT_FOUND, "not_found", "The file does not exist.");
     let Ok(permit) = app.downloads.clone().try_acquire_owned() else {
-        return problem(StatusCode::TOO_MANY_REQUESTS, "full", "내려받는 연결이 너무 많습니다.");
+        return problem(StatusCode::TOO_MANY_REQUESTS, "full", "Too many downloads are in progress.");
     };
     // Links are not followed. `O_NONBLOCK` keeps opening a FIFO from hanging.
     let opened = tokio::fs::OpenOptions::new()
@@ -728,7 +728,7 @@ async fn updates_list(State(app): Shared) -> Response {
 
 /// One update file for a platform. A platform not in the list, a missing file, or a file with a different size all return 404.
 async fn update_file(State(app): Shared, UrlPath(platform): UrlPath<String>) -> Response {
-    let missing = || problem(StatusCode::NOT_FOUND, "not_found", "파일이 없습니다.");
+    let missing = || problem(StatusCode::NOT_FOUND, "not_found", "The file does not exist.");
     let Some(name) = updates::file_name(&platform) else {
         return missing();
     };
@@ -744,7 +744,7 @@ async fn update_file(State(app): Shared, UrlPath(platform): UrlPath<String>) -> 
         _ => return Failed::from(Error::Storage).into_response(),
     };
     let Ok(permit) = app.downloads.clone().try_acquire_owned() else {
-        return problem(StatusCode::TOO_MANY_REQUESTS, "full", "내려받는 연결이 너무 많습니다.");
+        return problem(StatusCode::TOO_MANY_REQUESTS, "full", "Too many downloads are in progress.");
     };
     let path = app.updates.join(name);
     let opened = tokio::fs::OpenOptions::new()

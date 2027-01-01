@@ -61,11 +61,11 @@ enum Failure {
 impl Failure {
     fn message(self) -> &'static str {
         match self {
-            Failure::NotFound => "실행 파일을 찾을 수 없습니다.",
-            Failure::CannotRun => "실행할 수 없습니다.",
-            Failure::Timeout => "시간 초과되었습니다.",
-            Failure::NotLoggedIn => "로그인이 필요하거나 한도 정보를 받을 수 없습니다.",
-            Failure::BadFormat => "응답 형식을 알 수 없습니다.",
+            Failure::NotFound => "The executable was not found.",
+            Failure::CannotRun => "It cannot be run.",
+            Failure::Timeout => "Timed out.",
+            Failure::NotLoggedIn => "Sign-in is required, or usage information cannot be retrieved.",
+            Failure::BadFormat => "Unknown response format.",
         }
     }
 }
@@ -343,11 +343,11 @@ fn scope_label(scope: &Value) -> Option<&str> {
 
 fn claude_name(kind: &str, group: &str, scope: Option<&str>) -> String {
     match kind {
-        "session" => "5시간".into(),
-        "weekly_all" => "주간".into(),
+        "session" => "5-hour".into(),
+        "weekly_all" => "Weekly".into(),
         _ => {
             let what = scope.filter(|s| !s.is_empty()).unwrap_or(kind);
-            if group == "weekly" { format!("주간 · {what}") } else { what.into() }
+            if group == "weekly" { format!("Weekly · {what}") } else { what.into() }
         }
     }
 }
@@ -399,10 +399,10 @@ fn parse_codex(result: &Value) -> Result<Snapshot, Failure> {
 /// A name decided by the window length in minutes. 300 minutes is 5 hours, 10080 minutes is weekly.
 fn codex_window_name(minutes: Option<i64>) -> String {
     match minutes {
-        Some(300) => "5시간".into(),
-        Some(10080) => "주간".into(),
-        Some(n) => format!("{n}분"),
-        None => "기간 미상".into(),
+        Some(300) => "5-hour".into(),
+        Some(10080) => "Weekly".into(),
+        Some(n) => format!("{n} min"),
+        None => "Unknown period".into(),
     }
 }
 
@@ -420,10 +420,10 @@ fn parse_grok(out: &str) -> Result<Snapshot, Failure> {
     }
     let used = v["usedPercent"].as_f64().ok_or(Failure::BadFormat)?;
     let name = match v["period"].as_str() {
-        Some("daily") => "일간",
-        Some("weekly") => "주간",
-        Some("monthly") => "월간",
-        _ => "기간 미상",
+        Some("daily") => "Daily",
+        Some("weekly") => "Weekly",
+        Some("monthly") => "Monthly",
+        _ => "Unknown period",
     };
     Ok(Snapshot {
         plan: v["plan"].as_str().map(str::to_owned),
@@ -534,9 +534,9 @@ mod tests {
         );
         let snap = parse_claude(out).unwrap();
         assert_eq!(snap.limits.len(), 3);
-        assert_eq!(snap.limits[0], Limit { name: "5시간".into(), used_percent: 94.0, resets_at: Some(1_798_840_696_000) });
-        assert_eq!(snap.limits[1].name, "주간");
-        assert_eq!(snap.limits[2], Limit { name: "주간 · Opus".into(), used_percent: 100.0, resets_at: None });
+        assert_eq!(snap.limits[0], Limit { name: "5-hour".into(), used_percent: 94.0, resets_at: Some(1_798_840_696_000) });
+        assert_eq!(snap.limits[1].name, "Weekly");
+        assert_eq!(snap.limits[2], Limit { name: "Weekly · Opus".into(), used_percent: 100.0, resets_at: None });
     }
 
     #[test]
@@ -547,18 +547,18 @@ mod tests {
         }});
         let snap = parse_codex(&result).unwrap();
         assert_eq!(snap.plan.as_deref(), Some("plus"));
-        assert_eq!(snap.limits[0], Limit { name: "5시간".into(), used_percent: 12.0, resets_at: Some(1_798_000_000_000) });
-        assert_eq!(snap.limits[1], Limit { name: "주간 · Spark".into(), used_percent: 40.0, resets_at: None });
+        assert_eq!(snap.limits[0], Limit { name: "5-hour".into(), used_percent: 12.0, resets_at: Some(1_798_000_000_000) });
+        assert_eq!(snap.limits[1], Limit { name: "Weekly · Spark".into(), used_percent: 40.0, resets_at: None });
     }
 
     #[test]
     fn grok_needs_status_ok() {
         let snap = parse_grok(r#"{"status":"ok","plan":"Premium","period":"weekly","usedPercent":61.3,"resetsAt":"2027-01-01T21:58:16Z","x":1}"#).unwrap();
         assert_eq!(snap.plan.as_deref(), Some("Premium"));
-        assert_eq!(snap.limits[0].name, "주간");
+        assert_eq!(snap.limits[0].name, "Weekly");
         assert!(matches!(parse_grok(r#"{"status":"error"}"#), Err(Failure::NotLoggedIn)));
         assert!(matches!(parse_grok("noise"), Err(Failure::BadFormat)));
         let pretty = "{\n  \"status\": \"ok\",\n  \"period\": \"weekly\",\n  \"usedPercent\": 61.3\n}\n";
-        assert_eq!(parse_grok(pretty).unwrap().limits[0].name, "주간");
+        assert_eq!(parse_grok(pretty).unwrap().limits[0].name, "Weekly");
     }
 }
