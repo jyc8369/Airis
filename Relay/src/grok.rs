@@ -22,6 +22,10 @@ const MAX_STDERR: usize = 16 * 1024;
 const REMOTE: &str = "remote-turn-";
 
 pub async fn start(config: Config) -> Result<Handle, Failure> {
+    // grok은 분기 자리를 정할 수 없고 곁질문도 기록을 남기지 않게 할 수 없어 지원하지 않는다.
+    if config.fork || config.cut.is_some() || config.ephemeral {
+        return Err(Failure::Unsupported);
+    }
     let (agent, session) = Agent::launch(&config, config.session_id.as_deref()).await?;
     let (commands, command_rx) = mpsc::unbounded_channel();
     let (events, event_rx) = mpsc::unbounded_channel();
@@ -625,6 +629,7 @@ impl Relay {
             context: usage["inputTokens"].as_u64().filter(|_| usage["modelCalls"] == 1),
             // grok ACP는 컨텍스트 창 크기를 알려 주지 않는다.
             window: None,
+            cursor: None,
         })));
         if let Some(next) = self.deferred.take() {
             self.begin(next);

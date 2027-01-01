@@ -33,6 +33,10 @@ const MAX_SCAN: u64 = 64 * 1024 * 1024;
 type Stderr = Arc<Mutex<Vec<u8>>>;
 
 pub async fn start(config: Config) -> Result<Handle, Failure> {
+    // 곁질문은 도구를 끌 방법이 없어 지원하지 않는다. 분기는 턴 번호가 있어야 그 자리에서 자를 수 있다.
+    if config.ephemeral || (config.cut.is_some() && !config.fork) || (config.fork && config.cut.is_none()) {
+        return Err(Failure::Unsupported);
+    }
     let marker = proc::new_marker();
     let mut command = tokio::process::Command::new(&config.bin);
     command
@@ -297,7 +301,14 @@ impl Session {
                 params["threadId"] = json!(id);
                 // 지난 작업들은 받지 않는다. 긴 대화면 답 한 줄이 한도를 넘는다.
                 params["excludeTurns"] = json!(true);
-                "thread/resume"
+                match &self.config.cut {
+                    // 분기: 원본은 그대로 두고, 이 턴까지만 담은 새 대화를 만든다.
+                    Some(turn) if self.config.fork => {
+                        params["lastTurnId"] = json!(turn);
+                        "thread/fork"
+                    }
+                    _ => "thread/resume",
+                }
             }
             None => "thread/start",
         };
@@ -767,6 +778,7 @@ impl Session {
             thinking: turn.thinking,
             context: turn.context,
             window: turn.window,
+            cursor: turn.id.clone().filter(|_| ok),
         }
     }
 

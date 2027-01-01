@@ -13,7 +13,7 @@ No token. Access is decided by network address and by the request's headers, on 
 
 Anyone who can reach the server's address on the tailnet has full control of the server. JSON bodies are at most 256 KiB. A file upload is at most 20 MiB (the only larger body).
 Errors: `{"error":"<code>","message":"<Korean, from sessions::Error Display>"}` with
-not_found 404, busy 409, invalid 400, unsupported 400, too_large 413, full 429, storage 500, closed 503; plus forbidden 403 and unsupported_media 415 from the checks above.
+not_found 404, busy 409, invalid 400, unsupported 400, too_large 413, full 429, storage 500, closed 503, engine 502, timeout 504; plus forbidden 403 and unsupported_media 415 from the checks above.
 
 ## Types
 - Conversation: `{"id":1,"title":"...","engine":"claude|codex|grok","model":null,"effort":null,"state":"idle|queued|running|interrupted","updated":<unix ms>,"archived":false,"context":null,"agents":[]}`
@@ -33,6 +33,8 @@ not_found 404, busy 409, invalid 400, unsupported 400, too_large 413, full 429, 
 | PATCH /v1/conversations/{id} | `{"title"?,"archived"?}` (at least one; a blank title is 400) | Conversation (as the server now sees it) |
 | POST /v1/conversations/{id}/messages | `{"text"?:"...","attachments"?:["<id>",...]}` (text or attachments required) | `{"ok":true}` (sending while running adds to the running turn) |
 | POST /v1/conversations/{id}/compact | | `{"ok":true}`. 409 while working; 400 `unsupported` for codex and grok |
+| POST /v1/conversations/{id}/fork | `{"title"?:"..."}` (`{}` if none) | 201 Conversation (the new one). 400 `unsupported` when the engine cannot split here (see 분기와 곁질문). Never 409 for claude and codex |
+| POST /v1/conversations/{id}/btw | `{"text":"..."}` | `{"answer":"..."}`. Side question, see 분기와 곁질문. 409 `busy` when there is no finished turn to ask from while it is working; 429 `full` when two are already running; 400 `unsupported` for codex and grok; 504 `timeout` after 5 minutes (502 `engine` when the CLI fails) |
 | POST /v1/attachments?name=<percent-encoded> | raw file bytes, `Content-Type: application/octet-stream` | `{"id":"<32 hex>","name":"...","size":<bytes>}` |
 | GET /v1/attachments/{id} | | the file, `application/octet-stream`, `Content-Disposition: attachment; filename*=UTF-8''<name>`, 404 if unknown |
 | POST /v1/conversations/{id}/interrupt | | `{"ok":true}` |
@@ -85,6 +87,22 @@ CLI에는 파일을 직접 넣지 않고, 메시지 끝에 경로 목록을 붙�
   - 작업이 끝나도 목록은 남긴다. 다음 작업이 시작될 때 비운다. 저장된 대화를 다시 열면 끝나지 않은 것은 `failed`가 된다.
   - 목록은 최근 50개까지 기억한다.
   - Codex와 grok의 하위 에이전트는 CLI 출력에서 확인하지 못해 없다(`[]`).
+
+## 분기와 곁질문
+
+`POST /v1/conversations/{id}/fork`는 지금 대화를 나눠 새 대화를 만든다. 새 대화의 기록은 마지막으로 끝난 정상 턴까지만 옮기고,
+새 대화의 CLI 문맥도 그 자리에서 나눈다. 원본이 답하는 중이어도 되며, 진행 중인 턴은 들어가지 않는다. 분기 뒤 원본에 생긴 말은
+분기본에 들어가지 않고, 원본을 지워도 분기본은 동작한다. 새 대화의 제목은 `title`이 있으면 그것이고, 없으면 `원제목 (분기)`다.
+분기본의 CLI 대화는 첫 말을 보낼 때 만들어진다. 그때까지 원본의 자리는 대화 안에 남는다.
+- Claude: 마지막 정상 턴의 최상위 어시스턴트 메시지 번호(`uuid`)에서 자른다(`--resume --fork-session --resume-session-at`).
+- Codex: 마지막 정상 턴 번호(`lastTurnId`)에서 자른다(`thread/fork`).
+- Grok: 자리를 정할 수 없어 400 `unsupported`다. 자리가 없는 대화도 CLI 대화가 있으면 400이다. 엔진을 바꾼 뒤에는 자리가 지워져서 기록이 있으면 400이다.
+- 아직 말이 없던 대화의 분기는 빈 대화다.
+
+`POST /v1/conversations/{id}/btw`는 곁질문 하나에 답한다. 대화의 문맥을 빌려 답만 돌려준다.
+기록, 상태, CLI 대화 번호를 바꾸지 않는다. 원본이 답하는 중이어도 되며, 그때는 마지막으로 끝난 턴까지의 문맥만 쓴다.
+Claude에서만 동작한다: 도구, MCP 서버, 스킬을 모두 끄고 세션 파일을 쓰지 않는다. Codex는 도구를 끌 수 없어, grok은 기록을 남기지 않게 할 수 없어 400 `unsupported`다.
+동시에 2개까지다(넘으면 429 `full`). 한 번의 제한 시간은 5분이다(504 `timeout`). 답은 저장하지 않는다.
 
 ## 압축
 

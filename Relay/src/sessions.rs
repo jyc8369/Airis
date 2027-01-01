@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -34,6 +34,9 @@ pub const MAX_QUEUE: usize = 20;
 const MAX_AGENTS: usize = 50;
 /// 압축이 끝났을 때 답이 없으면 남기는 글.
 const COMPACTED: &str = "대화를 압축했습니다.";
+/// 곁질문(btw)이 동시에 도는 수와 한 번의 제한 시간.
+pub const MAX_ASKS: usize = 2;
+pub const ASK_LIMIT: Duration = Duration::from_secs(5 * 60);
 /// 방금 말이 오간 어댑터는 이만큼 지나야 자리를 내준다. `Done` 바로 뒤에 스스로 다음 작업을
 /// 시작하는 것을 닫지 않기 위해서다.
 const EVICT_GRACE: Duration = Duration::from_millis(500);
@@ -93,6 +96,8 @@ pub struct Options {
     pub attachments: PathBuf,
     /// 턴이 끝났을 때 부른다. 멈춘 턴은 부르지 않는다.
     pub finished: Option<Finished>,
+    /// 곁질문 한 번의 제한 시간.
+    pub ask_limit: Duration,
 }
 
 impl Options {
@@ -113,6 +118,7 @@ impl Options {
             start_timeout: Duration::from_secs(90),
             close_grace: Duration::from_secs(15),
             finished: None,
+            ask_limit: ASK_LIMIT,
         }
     }
 
@@ -269,6 +275,14 @@ pub enum Error {
     TooMany,
     /// 보낸 첨부 번호의 파일이 없다.
     MissingFile,
+    /// 이 대화는 지금 엔진에서 분기할 수 없다(자리를 정할 수 없다).
+    Unforkable,
+    /// 이 엔진은 곁질문을 지원하지 않는다.
+    Unasked,
+    /// 엔진이 실패했다.
+    Engine(Failure),
+    /// 곁질문이 제한 시간 안에 끝나지 않았다.
+    Timeout,
 }
 
 impl std::fmt::Display for Error {
@@ -284,6 +298,10 @@ impl std::fmt::Display for Error {
             Error::TooLarge => "파일 하나는 20MB까지만 보낼 수 있습니다.",
             Error::TooMany => "파일은 한 번에 10개까지 붙일 수 있습니다.",
             Error::MissingFile => "첨부 파일을 찾을 수 없습니다. 다시 올려 주세요.",
+            Error::Unforkable => "이 대화는 지금 엔진에서 분기할 수 없습니다.",
+            Error::Unasked => "이 엔진은 곁질문을 지원하지 않습니다.",
+            Error::Engine(failure) => failure.message(),
+            Error::Timeout => "곁질문이 제한 시간 안에 끝나지 않았습니다.",
         })
     }
 }
@@ -301,6 +319,8 @@ enum Request {
     Interrupt(Id, Reply<Result<(), Error>>),
     Delete(Id, Reply<Result<(), Error>>),
     Switch(Id, Engine, Option<String>, Option<String>, Reply<Result<Info, Error>>),
+    Fork(Id, Option<String>, Reply<Result<Info, Error>>),
+    Plan(Id, Reply<Result<(Engine, Config), Error>>),
     History(Id, u64, Reply<Result<Snapshot, Error>>),
     Busy(Reply<usize>),
     Shutdown(Reply<()>),
@@ -312,6 +332,9 @@ pub struct Manager {
     requests: mpsc::UnboundedSender<Request>,
     notices: broadcast::WeakSender<Notice>,
     store: Store,
+    starter: Starter,
+    asks: Arc<Semaphore>,
+    ask_limit: Duration,
 }
 
 impl Manager {
@@ -324,9 +347,10 @@ impl Manager {
         let (internal, internal_rx) = mpsc::unbounded_channel();
         let (notices, _) = broadcast::channel(1024);
         let weak = notices.downgrade();
+        let ask_limit = options.ask_limit;
         let core = Core {
             options,
-            starter,
+            starter: starter.clone(),
             last_id: conversations.keys().copied().max().unwrap_or(0),
             conversations,
             slots: HashMap::new(),
@@ -337,7 +361,14 @@ impl Manager {
             ticket: 0,
         };
         tokio::spawn(core.run(request_rx, internal_rx));
-        Ok(Manager { requests, notices: weak, store })
+        Ok(Manager {
+            requests,
+            notices: weak,
+            store,
+            starter,
+            asks: Arc::new(Semaphore::new(MAX_ASKS)),
+            ask_limit,
+        })
     }
 
     async fn ask<T>(&self, make: impl FnOnce(Reply<T>) -> Request) -> Result<T, Error> {
@@ -443,6 +474,28 @@ impl Manager {
         self.ask(|r| Request::Switch(id, engine, model, effort, r)).await?
     }
 
+    /// 지금 대화의 문맥을 나눠 새 대화를 만든다. 기록은 마지막으로 끝난 정상 턴까지만 옮긴다.
+    /// 원본이 답하는 중이어도 된다. 새 대화의 문맥은 첫 말을 보낼 때 그 턴 자리에서 나눈다.
+    pub async fn fork(&self, id: Id, title: Option<String>) -> Result<Info, Error> {
+        self.ask(|r| Request::Fork(id, title, r)).await?
+    }
+
+    /// 곁질문 하나. 대화의 문맥을 빌려 답만 돌려준다. 기록과 문맥은 건드리지 않는다.
+    /// 동시에 `MAX_ASKS`개까지이고, 넘으면 `Full`이다. 제한 시간이 넘으면 `Timeout`이다.
+    pub async fn btw(&self, id: Id, text: impl Into<String>) -> Result<String, Error> {
+        let text = text.into();
+        if text.trim().is_empty() || text.chars().count() > MAX_TEXT {
+            return Err(Error::Invalid);
+        }
+        let _permit = self.asks.clone().try_acquire_owned().map_err(|_| Error::Full)?;
+        let (engine, config) = self.ask(|r| Request::Plan(id, r)).await??;
+        let starting = (self.starter)(engine, config);
+        match tokio::time::timeout(self.ask_limit, run_ask(starting, text)).await {
+            Ok(answer) => answer,
+            Err(_) => Err(Error::Timeout),
+        }
+    }
+
     pub async fn history(&self, id: Id, after_seq: u64) -> Result<Snapshot, Error> {
         self.ask(|r| Request::History(id, after_seq, r)).await?
     }
@@ -468,6 +521,36 @@ impl Manager {
     }
 }
 
+/// 곁질문 하나를 어댑터로 돌린다. 답이 나오면 어댑터를 닫는다. 끝까지 남지 않도록 핸들은 여기서 버린다.
+async fn run_ask(starting: Starting, text: String) -> Result<String, Error> {
+    let Handle { commands, mut events } = starting.await.map_err(|f| match f {
+        Failure::Unsupported => Error::Unasked,
+        other => Error::Engine(other),
+    })?;
+    let _ = commands.send(Command::Send(text));
+    while let Some(event) = events.recv().await {
+        if let Event::Done(done) = event {
+            let _ = commands.send(Command::Close);
+            return if done.ok { Ok(done.text) } else { Err(Error::Engine(done.error.unwrap_or(Failure::Failed))) };
+        }
+    }
+    Err(Error::Engine(Failure::Failed))
+}
+
+/// 분기의 원본. 어느 CLI 대화의 어디까지를 가져갈지.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Source {
+    session: String,
+    at: String,
+}
+
+/// 기록 안의 자리. `seq`까지의 기록이 `cursor`까지의 CLI 문맥과 맞는다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Point {
+    seq: u64,
+    cursor: String,
+}
+
 /// 파일 하나에 남는 것.
 #[derive(Serialize, Deserialize)]
 struct Saved {
@@ -491,6 +574,12 @@ struct Saved {
     /// 마지막 작업의 하위 에이전트. 다음 작업이 시작될 때 비운다.
     #[serde(default)]
     agents: Vec<AgentInfo>,
+    /// 분기로 만든 대화가 아직 CLI 대화를 얻지 못했을 때의 원본 자리. 첫 말이 끝나면 지운다.
+    #[serde(default)]
+    fork: Option<Source>,
+    /// 마지막으로 끝난 정상 턴의 자리. 분기와 곁질문이 여기서 자른다.
+    #[serde(default)]
+    point: Option<Point>,
 }
 
 /// 어댑터에 넘길 일. 말이거나 대화 줄이기다.
@@ -803,6 +892,12 @@ impl Core {
             Request::Switch(id, engine, model, effort, reply) => {
                 let _ = reply.send(self.switch(id, engine, model, effort));
             }
+            Request::Fork(id, title, reply) => {
+                let _ = reply.send(self.fork(id, title));
+            }
+            Request::Plan(id, reply) => {
+                let _ = reply.send(self.plan(id));
+            }
             Request::History(id, after, reply) => {
                 let cursor = self.n;
                 let snapshot = self.conversations.get(&id).map(|c| Snapshot {
@@ -844,6 +939,8 @@ impl Core {
             usage: None,
             compactions: 0,
             agents: Vec::new(),
+            fork: None,
+            point: None,
         });
         save(&self.options.dir, &c.saved).map_err(|_| Error::Storage)?;
         self.last_id = id;
@@ -1013,11 +1110,14 @@ impl Core {
         if (s.engine, &s.model, &s.effort) == (engine, &model, &effort) {
             return Ok(c.info());
         }
+        // 자리와 분기 원본은 지금 엔진의 대화에 딸리므로 엔진을 바꾸면 버린다.
         let before = (s.engine, s.model.clone(), s.effort.clone(), s.updated, s.usage.take(), s.compactions);
+        let before_cut = (s.fork.take(), s.point.take());
         // 컨텍스트와 압축 횟수는 엔진의 대화에 딸리므로 엔진을 바꾸면 처음부터 센다.
         (s.engine, s.model, s.effort, s.updated, s.compactions) = (engine, model, effort, now_ms(), 0);
         if save(&self.options.dir, s).is_err() {
             (s.engine, s.model, s.effort, s.updated, s.usage, s.compactions) = before;
+            (s.fork, s.point) = before_cut;
             return Err(Error::Storage);
         }
         if let Some(slot) = c.live.and_then(|e| self.slots.get_mut(&e)) {
@@ -1027,6 +1127,87 @@ impl Core {
         c.announced = info.state;
         self.notify(id, Update::Changed(info.clone()));
         Ok(info)
+    }
+
+    /// 분기한다. 정상 턴의 자리가 있어야 한다. 자리가 없는 오래된 대화는 나눌 수 없다.
+    fn fork(&mut self, id: Id, title: Option<String>) -> Result<Info, Error> {
+        let c = self.conversations.get(&id).ok_or(Error::NotFound)?;
+        let s = &c.saved;
+        let engine = s.engine;
+        let session = s
+            .sessions
+            .get(&engine)
+            .cloned()
+            .or_else(|| s.fork.as_ref().map(|f| f.session.clone()));
+        let (history, next_seq, point, source) = match &s.point {
+            Some(point) => {
+                let session = session.ok_or(Error::Unforkable)?;
+                let history: VecDeque<Entry> = s.history.iter().filter(|e| e.seq <= point.seq).cloned().collect();
+                let source = Source { session, at: point.cursor.clone() };
+                (history, point.seq + 1, Some(point.clone()), Some(source))
+            }
+            // 자리가 없는데 CLI 대화나 기록이 있으면 어디까지인지 모른다. 빈 사본으로 속이지 않는다.
+            None if session.is_some() || !s.history.is_empty() => return Err(Error::Unforkable),
+            None => (VecDeque::new(), 1, None, None),
+        };
+        let title = match title.map(|t| t.trim().chars().take(200).collect::<String>()) {
+            Some(t) if !t.is_empty() => t,
+            _ if s.title.is_empty() => String::new(),
+            _ => format!("{} (분기)", s.title).chars().take(200).collect(),
+        };
+        let id_new = now_ms().max(self.last_id + 1);
+        let c = Conversation::new(Saved {
+            id: id_new,
+            title,
+            engine,
+            model: s.model.clone(),
+            effort: s.effort.clone(),
+            sessions: HashMap::new(),
+            updated: now_ms(),
+            next_seq,
+            busy: false,
+            interrupted: false,
+            history,
+            archived: false,
+            usage: None,
+            compactions: 0,
+            agents: Vec::new(),
+            fork: source,
+            point,
+        });
+        save(&self.options.dir, &c.saved).map_err(|_| Error::Storage)?;
+        self.last_id = id_new;
+        let info = c.info();
+        self.conversations.insert(id_new, c);
+        self.notify(id_new, Update::Changed(info.clone()));
+        Ok(info)
+    }
+
+    /// 곁질문이 쓸 자리. 도는 중에는 정상 턴의 자리가 있어야 하고, 없으면 `Busy`다.
+    fn plan(&mut self, id: Id) -> Result<(Engine, Config), Error> {
+        let c = self.conversations.get(&id).ok_or(Error::NotFound)?;
+        let s = &c.saved;
+        let running = !matches!(c.turn, Turn::None) || !c.queue.is_empty();
+        let (session, cut) = match (s.sessions.get(&s.engine), &s.fork, &s.point) {
+            (Some(session), _, point) => (Some(session.clone()), point.as_ref().map(|p| p.cursor.clone())),
+            (None, Some(fork), _) => (Some(fork.session.clone()), Some(fork.at.clone())),
+            (None, None, _) => (None, None),
+        };
+        if session.is_some() && cut.is_none() && running {
+            return Err(Error::Busy);
+        }
+        let config = Config {
+            bin: self.options.bin(s.engine),
+            cwd: self.options.cwd.clone(),
+            session_id: session,
+            fork: false,
+            cut,
+            ephemeral: true,
+            model: s.model.clone(),
+            effort: s.effort.clone(),
+            prompt: self.options.prompt.clone(),
+        };
+        Ok((s.engine, config))
     }
 
     fn internal(&mut self, message: Internal) {
@@ -1091,6 +1272,7 @@ impl Core {
         match event {
             Event::Session(session) => {
                 c.saved.sessions.insert(engine, session.clone());
+                c.saved.fork = None;
                 self.persist(id);
                 self.notify(id, Update::Event(Event::Session(session)));
             }
@@ -1225,8 +1407,12 @@ impl Core {
             agent.ended = Some(now);
         }
         let (done_ok, done_stopped) = (done.ok, done.stopped);
+        let cursor = done.cursor.take();
         let error = done.error.map(|f| f.message().to_string());
         let entry = c.add_entry(Role::Assistant, done.text.clone(), (done.ok, done.stopped, error), Vec::new());
+        if let Some(cursor) = cursor.filter(|_| done_ok) {
+            c.saved.point = Some(Point { seq: entry.seq, cursor });
+        }
         let info = c.info();
         self.persist(id);
         self.notify(id, Update::Message(entry));
@@ -1296,10 +1482,19 @@ impl Core {
             return;
         };
         let engine = c.saved.engine;
+        // 분기로 만든 대화는 원본의 자리까지 받아 새 대화 번호를 받는다. 그 뒤로는 자기 대화를 잇는다.
+        let (session_id, fork, cut) = match (c.saved.sessions.get(&engine), &c.saved.fork) {
+            (Some(session), _) => (Some(session.clone()), false, None),
+            (None, Some(source)) => (Some(source.session.clone()), true, Some(source.at.clone())),
+            (None, None) => (None, false, None),
+        };
         let config = Config {
             bin: self.options.bin(engine),
             cwd: self.options.cwd.clone(),
-            session_id: c.saved.sessions.get(&engine).cloned(),
+            session_id,
+            fork,
+            cut,
+            ephemeral: false,
             model: c.saved.model.clone(),
             effort: c.saved.effort.clone(),
             prompt: self.options.prompt.clone(),

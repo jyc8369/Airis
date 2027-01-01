@@ -24,6 +24,12 @@ pub struct Config {
     pub cwd: PathBuf,
     /// 이어 갈 CLI의 대화 번호. 없으면 새 대화.
     pub session_id: Option<String>,
+    /// `true`면 `session_id`를 이어 가되 새 대화 번호를 받는다(분기). 원본은 건드리지 않는다.
+    pub fork: bool,
+    /// 문맥을 여기까지만 쓴다(`Done::cursor` 값). 분기와 곁질문에서 쓴다. 없으면 끝까지.
+    pub cut: Option<String>,
+    /// `true`면 곁질문이다. 도구를 쓰지 않고, 대화 기록을 CLI에 남기지 않는다.
+    pub ephemeral: bool,
     pub model: Option<String>,
     pub effort: Option<String>,
     /// 운영자가 정한 추가 안내(`AIRIS_RELAY_PROMPT_FILE`의 내용).
@@ -98,6 +104,9 @@ pub struct Done {
     pub context: Option<u64>,
     /// 모델의 컨텍스트 창 크기(토큰). CLI가 알려 준 경우만.
     pub window: Option<u64>,
+    /// 이 턴이 끝난 자리의 표지. `Config::cut`에 넘기면 그 자리까지의 문맥을 쓴다.
+    /// 정상으로 끝난 턴에만 준다. claude는 마지막 어시스턴트 메시지 번호, codex는 턴 번호.
+    pub cursor: Option<String>,
 }
 
 /// CLI의 원문은 싣지 않는다.
@@ -107,6 +116,8 @@ pub enum Failure {
     Limit,
     NoSession,
     Failed,
+    /// 이 엔진은 그 일(분기, 곁질문)을 지원하지 않는다.
+    Unsupported,
 }
 
 impl Failure {
@@ -116,6 +127,7 @@ impl Failure {
             Failure::Limit => "사용 한도에 걸렸습니다.",
             Failure::NoSession => "이전 대화를 찾을 수 없습니다. 다시 보내면 새 대화로 시작합니다.",
             Failure::Failed => "CLI 실행에 실패했습니다.",
+            Failure::Unsupported => "이 엔진은 그 일을 지원하지 않습니다.",
         }
     }
 }

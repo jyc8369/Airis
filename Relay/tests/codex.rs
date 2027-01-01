@@ -235,6 +235,7 @@ async fn new_thread_turns() {
             thinking: Some(7),
             context: Some(40),
             window: Some(200000),
+            cursor: Some("turn-1".into()),
             ..Done::default()
         }
     );

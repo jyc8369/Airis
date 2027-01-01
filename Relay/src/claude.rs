@@ -30,6 +30,9 @@ pub async fn start(config: Config) -> Result<Handle, Failure> {
     if config.session_id.as_deref().is_some_and(|id| !valid_id(id)) {
         return Err(Failure::NoSession);
     }
+    if config.cut.as_deref().is_some_and(|c| !valid_id(c)) || (config.fork && config.session_id.is_none()) {
+        return Err(Failure::Failed);
+    }
     let mut cmd = tokio::process::Command::new(&config.bin);
     cmd.args([
         "-p",
@@ -44,10 +47,25 @@ pub async fn start(config: Config) -> Result<Handle, Failure> {
         ("--resume", &config.session_id),
         ("--model", &config.model),
         ("--effort", &config.effort),
+        ("--resume-session-at", &config.cut),
     ] {
         if let Some(value) = value {
             cmd.args([flag, value]);
         }
+    }
+    if config.fork {
+        // 원본을 이어 받되 새 대화 번호를 받는다. `--resume-session-at`이 그 자리까지만 가져간다.
+        cmd.arg("--fork-session");
+    }
+    if config.ephemeral {
+        // 곁질문: 도구도 MCP 서버도 스킬도 없고, 세션 파일도 쓰지 않는다.
+        cmd.args([
+            "--no-session-persistence",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+        ]);
     }
     if let Some(prompt) = &config.prompt {
         cmd.args(["--append-system-prompt", prompt]);
@@ -85,6 +103,7 @@ pub async fn start(config: Config) -> Result<Handle, Failure> {
     let effort_from = config
         .session_id
         .as_deref()
+        .filter(|_| !config.fork && !config.ephemeral)
         .and_then(|id| session_file(&config.cwd, id))
         .and_then(|path| std::fs::metadata(&path).ok().map(|m| (path, m.len())));
     let reaper = proc::Reaper::new(pid as i32, &marker);
@@ -106,6 +125,7 @@ pub async fn start(config: Config) -> Result<Handle, Failure> {
         model: None,
         effort_from,
         requests: 0,
+        cursor: None,
     };
     tokio::spawn(adapter.run(child, reaper, command_rx, lines, stderr));
     Ok(Handle {
@@ -166,6 +186,8 @@ struct Adapter {
     /// (세션 파일, 이번 작업 전의 크기).
     effort_from: Option<(PathBuf, u64)>,
     requests: u64,
+    /// 이번 작업의 마지막 최상위 어시스턴트 메시지 번호. 정상으로 끝나면 `Done::cursor`가 된다.
+    cursor: Option<String>,
 }
 
 impl Adapter {
@@ -436,6 +458,11 @@ impl Adapter {
     }
 
     fn assistant(&mut self, line: &Value) {
+        if line["parent_tool_use_id"].is_null()
+            && let Some(uuid) = line["uuid"].as_str().filter(|u| valid_id(u))
+        {
+            self.cursor = Some(uuid.to_string());
+        }
         // 하위 작업의 말은 답이 아니다. 그 도구 사용은 그 작업의 진행 설명이고, 그 안의 Task/Agent 호출은
         // 그 작업이 부른 하위 작업(중첩)이다. 말은 바로 부른 쪽의 도구 번호(parent_tool_use_id)로 온다.
         if !line["parent_tool_use_id"].is_null() {
@@ -603,6 +630,7 @@ impl Adapter {
         };
         let effort = self.effort();
         let window = context_window(&line["modelUsage"], self.model.as_deref());
+        let cursor = self.cursor.take().filter(|_| ok);
         self.agents.clear();
         self.emit(Event::Done(Box::new(Done {
             ok,
@@ -614,6 +642,7 @@ impl Adapter {
             thinking: line["usage"]["output_tokens_details"]["thinking_tokens"].as_u64(),
             context: turn.context,
             window,
+            cursor,
         })));
         if !self.lifecycle {
             self.pending.clear();

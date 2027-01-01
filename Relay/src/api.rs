@@ -165,6 +165,8 @@ pub fn router(config: Config) -> Router {
         .route("/v1/conversations/{id}/interrupt", post(interrupt))
         .route("/v1/conversations/{id}/engine", post(switch))
         .route("/v1/conversations/{id}/compact", post(compact))
+        .route("/v1/conversations/{id}/fork", post(fork))
+        .route("/v1/conversations/{id}/btw", post(btw))
         .route("/v1/attachments", post(upload))
         .route("/v1/attachments/{id}", get(download))
         .route("/v1/events", get(events))
@@ -235,6 +237,9 @@ impl From<Error> for Failed {
             Error::Unsupported => (StatusCode::BAD_REQUEST, "unsupported"),
             Error::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
             Error::TooMany | Error::MissingFile => (StatusCode::BAD_REQUEST, "invalid"),
+            Error::Unforkable | Error::Unasked => (StatusCode::BAD_REQUEST, "unsupported"),
+            Error::Engine(_) => (StatusCode::BAD_GATEWAY, "engine"),
+            Error::Timeout => (StatusCode::GATEWAY_TIMEOUT, "timeout"),
         };
         Failed(problem(status, code, &e.to_string()))
     }
@@ -278,6 +283,17 @@ struct Message {
     /// `POST /v1/attachments`가 준 번호들.
     #[serde(default)]
     attachments: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Fork {
+    title: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Aside {
+    #[serde(default)]
+    text: String,
 }
 
 /// 제목과 보관 여부. 없는 것은 그대로 둔다.
@@ -330,6 +346,20 @@ async fn rename(State(app): Shared, UrlPath(raw): UrlPath<String>, patch: Result
         return Err(Error::Invalid.into());
     }
     Ok(Json(json!(app.manager.update(id(&raw)?, p.title, p.archived).await?)))
+}
+
+/// 분기해 새 대화를 만든다. 새 대화는 `201`이다.
+async fn fork(State(app): Shared, UrlPath(raw): UrlPath<String>, settings: Result<Bytes, BytesRejection>) -> Result<Response, Failed> {
+    let f: Fork = body(settings)?;
+    let info = app.manager.fork(id(&raw)?, f.title).await?;
+    Ok((StatusCode::CREATED, Json(json!(info))).into_response())
+}
+
+/// 곁질문 하나에 답한다. 기록은 바뀌지 않는다.
+async fn btw(State(app): Shared, UrlPath(raw): UrlPath<String>, settings: Result<Bytes, BytesRejection>) -> Answer {
+    let a: Aside = body(settings)?;
+    let answer = app.manager.btw(id(&raw)?, a.text).await?;
+    Ok(Json(json!({"answer": answer})))
 }
 
 async fn compact(State(app): Shared, UrlPath(raw): UrlPath<String>) -> Answer {
