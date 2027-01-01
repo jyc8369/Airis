@@ -91,6 +91,10 @@ dialog form { display: flex; flex-direction: column; gap: 12px; }
 dialog h2 { margin: 0; font-size: 16px; }
 dialog p { margin: 0; font-size: 12px; }
 .hint { color: var(--dim); }
+.chrome-link { display: flex; flex-direction: column; gap: 8px; }
+.chrome-link[hidden] { display: none; }
+.chrome-link h3 { margin: 0; font-size: 13px; }
+.chrome-link .hint { line-height: 1.5; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; }
 .api-block-text { white-space: pre-line; line-height: 1.5; margin: 12px 0 16px; }
 

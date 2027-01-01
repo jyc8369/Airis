@@ -1213,10 +1213,30 @@
     $("server").value = s.server;
     $("settings-error").textContent = message || "";
     $("settings-error").hidden = !message;
+    const folder = await invoke("chrome_link").catch(() => null);
+    $("chrome-link").hidden = !folder;
+    $("chrome-path").value = folder || "";
     if (!$("settings").open) $("settings").showModal();
   }
   $("open-settings").addEventListener("click", () => openSettings());
   $("settings-cancel").addEventListener("click", () => $("settings").close());
+  $("chrome-open").addEventListener("click", async () => {
+    try {
+      await invoke("open_extension_folder");
+    } catch (err) {
+      $("settings-error").textContent = err;
+      $("settings-error").hidden = false;
+    }
+  });
+  $("chrome-copy").addEventListener("click", async () => {
+    const field = $("chrome-path");
+    try {
+      await navigator.clipboard.writeText(field.value);
+    } catch {
+      field.select();
+      document.execCommand("copy");
+    }
+  });
   $("settings-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
