@@ -11,7 +11,7 @@ permissions:
 jobs:
   app:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
       - name: Tests
@@ -29,14 +29,12 @@ jobs:
             Write-Error "airis-browser-host.exe was not built"
             exit 1
           }
-      - name: Installer
-        working-directory: DesktopApp/src-tauri
-        run: |
-          npx -y @tauri-apps/cli@2 build --bundles nsis
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build
+        working-directory: DesktopApp
+        run: cargo build --release -p airis
       - uses: actions/upload-artifact@v4
         with:
           name: airis-windows
-          path: DesktopApp/target/release/bundle/nsis/*.exe
+          path: DesktopApp/target/release/Airis.exe
           if-no-files-found: error
           retention-days: 7

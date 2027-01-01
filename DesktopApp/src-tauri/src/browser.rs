@@ -14,6 +14,11 @@ use tauri::Manager;
 /// 확장 ID. 빌드할 때 저장소의 파일에서 읽는다.
 const EXTENSION_ID_FILE: &str = include_str!("../../../Browser/extension-id.txt");
 
+/// build.rs가 만든 표: 호스트 exe와 확장 파일들.
+mod embedded {
+    include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
+}
+
 /// 콘솔이 없는 릴리스 빌드에서도 남도록 `setup.log`에도 적는다.
 fn log(dir: &Path, message: &str) {
     eprintln!("{message}");
@@ -33,27 +38,29 @@ fn write_if_changed(path: &Path, wanted: &[u8], dir: &Path) {
     }
 }
 
-/// 번들 호스트 exe를 설치 위치에 복사한다. Chrome이 잠가 두면 이전 파일을 그대로 둔다.
-fn install_host(bundled: &Path, dst: &Path, dir: &Path) {
-    let wanted = match fs::read(bundled) {
-        Ok(bytes) => bytes,
-        Err(e) => return log(dir, &format!("번들 호스트를 읽지 못했습니다: {e}")),
+/// 앱 안에 든 호스트 exe를 설치 위치에 쓴다. 내용이 같으면 건드리지 않고, Chrome이 잠가 두면 이전 파일을 둔다.
+fn install_host(bundled: Option<&[u8]>, dst: &Path, dir: &Path) {
+    let Some(wanted) = bundled else {
+        return log(dir, "이 빌드에는 호스트(airis-browser-host.exe)가 들어 있지 않습니다.");
     };
     let current = fs::read(dst).ok();
-    if !bs::needs_write(&wanted, current.as_deref()) {
+    if !bs::needs_write(wanted, current.as_deref()) {
         return;
     }
-    if let Err(e) = fs::write(dst, &wanted) {
+    if let Err(e) = fs::write(dst, wanted) {
         log(dir, &format!("호스트를 교체하지 못해 이전 파일을 유지합니다: {e}"));
     }
 }
 
-/// 번들 확장을 설치 위치에 복사한다. 설치본이 없거나 번들이 더 새로울 때만 한다. 내리지 않는다.
-fn install_extension(bundled: &Path, dst: &Path, dir: &Path) {
-    let Ok(bundled_manifest) = fs::read_to_string(bundled.join("manifest.json")) else {
+/// 앱 안에 든 확장을 설치 위치에 쓴다. 설치본이 없거나 번들이 더 새로울 때만 한다. 내리지 않는다.
+fn install_extension(files: &[(&str, &[u8])], dst: &Path, dir: &Path) {
+    let Some(bundled_manifest) = files.iter().find(|(rel, _)| *rel == "manifest.json") else {
+        return log(dir, "이 빌드에는 확장 파일이 들어 있지 않습니다.");
+    };
+    let Ok(bundled_text) = std::str::from_utf8(bundled_manifest.1) else {
         return log(dir, "번들 확장의 manifest.json을 읽지 못했습니다.");
     };
-    let Some(version) = bs::manifest_version(&bundled_manifest) else {
+    let Some(version) = bs::manifest_version(bundled_text) else {
         return log(dir, "번들 확장의 버전을 읽지 못했습니다.");
     };
     let installed = fs::read_to_string(dst.join("manifest.json"))
@@ -62,32 +69,30 @@ fn install_extension(bundled: &Path, dst: &Path, dir: &Path) {
     if dst.exists() && !bs::is_newer(&version, installed.as_deref()) {
         return;
     }
-    if let Err(e) = copy_dir(bundled, dst) {
-        log(dir, &format!("확장을 복사하지 못했습니다: {e}"));
+    if let Err(e) = write_files(files, dst) {
+        log(dir, &format!("확장을 설치하지 못했습니다: {e}"));
     }
 }
 
-fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(dst)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let target = dst.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_dir(&entry.path(), &target)?;
-        } else {
-            fs::copy(entry.path(), &target)?;
+/// 상대 경로대로 파일을 쓴다. 폴더는 필요하면 만든다.
+fn write_files(files: &[(&str, &[u8])], root: &Path) -> std::io::Result<()> {
+    for (rel, bytes) in files {
+        let target = rel.split('/').fold(root.to_path_buf(), |p, part| p.join(part));
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
         }
+        fs::write(&target, bytes)?;
     }
     Ok(())
 }
 
 /// 호스트 파일과 확장 폴더를 맞추고, 서버 주소가 있으면 호스트 설정을 쓴다.
-fn install(dir: &Path, bundled: &Path, server: &str) {
+fn install(dir: &Path, host: Option<&[u8]>, files: &[(&str, &[u8])], server: &str) {
     if let Err(e) = fs::create_dir_all(dir) {
         return log(dir, &format!("설정 폴더를 만들지 못했습니다: {e}"));
     }
-    install_host(&bundled.join(bs::HOST_EXE), &dir.join(bs::HOST_EXE), dir);
-    install_extension(&bundled.join(bs::EXTENSION_DIR), &dir.join(bs::EXTENSION_DIR), dir);
+    install_host(host, &dir.join(bs::HOST_EXE), dir);
+    install_extension(files, &dir.join(bs::EXTENSION_DIR), dir);
     if server.trim().is_empty() {
         return;
     }
@@ -106,11 +111,8 @@ pub fn sync(app: &AppHandle, server: &str) {
     let Ok(local) = app.path().local_data_dir() else {
         return;
     };
-    let Ok(resources) = app.path().resource_dir() else {
-        return;
-    };
     let dir = bs::browser_dir(&local);
-    install(&dir, &resources.join("browser"), server);
+    install(&dir, embedded::HOST_EXE, embedded::EXTENSION, server);
     match bs::extension_id(EXTENSION_ID_FILE) {
         Ok(id) => {
             let manifest = dir.join(bs::NATIVE_MANIFEST);
@@ -153,8 +155,6 @@ pub fn extension_dir(_app: &AppHandle) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
-    const ID: &str = "cndlboohoopocclmgndhlnghgjojkgfd";
-
     /// 테스트마다 따로 쓰는 임시 폴더. 끝에 지운다.
     struct Scratch(PathBuf);
 
@@ -176,21 +176,24 @@ mod tests {
         }
     }
 
-    fn bundle(root: &Path, version: &str) {
-        fs::create_dir_all(root.join("extension/popup")).unwrap();
-        fs::write(root.join("extension/manifest.json"), format!(r#"{{"version":"{version}"}}"#)).unwrap();
-        fs::write(root.join("extension/background.js"), format!("// {version}")).unwrap();
-        fs::write(root.join("extension/popup/popup.js"), "p").unwrap();
-        fs::write(root.join(bs::HOST_EXE), b"host-bytes").unwrap();
+    fn ext(version: &str) -> Vec<(&'static str, Vec<u8>)> {
+        vec![
+            ("manifest.json", format!(r#"{{"version":"{version}"}}"#).into_bytes()),
+            ("background.js", format!("// {version}").into_bytes()),
+            ("popup/popup.js", b"p".to_vec()),
+        ]
+    }
+
+    fn borrow<'a>(files: &'a [(&'static str, Vec<u8>)]) -> Vec<(&'static str, &'a [u8])> {
+        files.iter().map(|(r, b)| (*r, b.as_slice())).collect()
     }
 
     #[test]
     fn copies_extension_when_missing() {
         let s = Scratch::new("missing");
-        let bundled = s.path().join("res");
-        bundle(&bundled, "0.1.0");
         let dir = s.path().join("Airis/browser");
-        install(&dir, &bundled, "");
+        let files = ext("0.1.0");
+        install(&dir, Some(b"host-bytes"), &borrow(&files), "");
         assert_eq!(fs::read_to_string(dir.join("extension/manifest.json")).unwrap(), r#"{"version":"0.1.0"}"#);
         assert!(dir.join("extension/popup/popup.js").exists());
         assert_eq!(fs::read(dir.join(bs::HOST_EXE)).unwrap(), b"host-bytes");
@@ -201,47 +204,41 @@ mod tests {
     #[test]
     fn never_downgrades_an_installed_extension() {
         let s = Scratch::new("downgrade");
-        let bundled = s.path().join("res");
-        bundle(&bundled, "0.1.0");
         let dir = s.path().join("browser");
         fs::create_dir_all(dir.join("extension")).unwrap();
         fs::write(dir.join("extension/manifest.json"), r#"{"version":"0.2.0"}"#).unwrap();
         fs::write(dir.join("extension/background.js"), "// server update").unwrap();
-        install(&dir, &bundled, "");
+        let files = ext("0.1.0");
+        install(&dir, None, &borrow(&files), "");
         assert_eq!(fs::read_to_string(dir.join("extension/background.js")).unwrap(), "// server update");
     }
 
     #[test]
     fn replaces_extension_when_bundle_is_newer() {
         let s = Scratch::new("newer");
-        let bundled = s.path().join("res");
-        bundle(&bundled, "0.1.10");
         let dir = s.path().join("browser");
         fs::create_dir_all(dir.join("extension")).unwrap();
         fs::write(dir.join("extension/manifest.json"), r#"{"version":"0.1.9"}"#).unwrap();
-        install(&dir, &bundled, "");
+        let files = ext("0.1.10");
+        install(&dir, None, &borrow(&files), "");
         assert_eq!(fs::read_to_string(dir.join("extension/background.js")).unwrap(), "// 0.1.10");
     }
 
     #[test]
     fn host_is_replaced_only_when_content_differs() {
         let s = Scratch::new("host");
-        let bundled = s.path().join("res");
-        bundle(&bundled, "0.1.0");
         let dir = s.path().join("browser");
-        install(&dir, &bundled, "");
-        fs::write(bundled.join(bs::HOST_EXE), b"new-host").unwrap();
-        install(&dir, &bundled, "");
+        install(&dir, Some(b"old-host"), &[], "");
+        assert_eq!(fs::read(dir.join(bs::HOST_EXE)).unwrap(), b"old-host");
+        install(&dir, Some(b"new-host"), &[], "");
         assert_eq!(fs::read(dir.join(bs::HOST_EXE)).unwrap(), b"new-host");
     }
 
     #[test]
     fn writes_host_config_for_the_server_host() {
         let s = Scratch::new("config");
-        let bundled = s.path().join("res");
-        bundle(&bundled, "0.1.0");
         let dir = s.path().join("browser");
-        install(&dir, &bundled, "http://100.64.0.1:8788");
+        install(&dir, None, &[], "http://100.64.0.1:8788");
         let text = fs::read_to_string(dir.join(bs::HOST_CONFIG)).unwrap();
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value["server"], "ws://100.64.0.1:8790/host");
@@ -249,17 +246,24 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_bundle_is_logged_not_fatal() {
-        let s = Scratch::new("nobundle");
+    fn missing_embedded_parts_are_logged_not_fatal() {
+        let s = Scratch::new("nothing");
         let dir = s.path().join("browser");
-        install(&dir, &s.path().join("absent"), "http://100.64.0.1:8788");
+        install(&dir, None, &[], "http://100.64.0.1:8788");
         assert!(!dir.join("extension").exists());
+        assert!(!dir.join(bs::HOST_EXE).exists());
         let log = fs::read_to_string(dir.join("setup.log")).unwrap();
-        assert!(log.contains("번들 호스트를 읽지 못했습니다"));
+        assert!(log.contains("호스트(airis-browser-host.exe)가 들어 있지 않습니다"));
     }
 
     #[test]
     fn embedded_extension_id_is_valid() {
-        assert_eq!(bs::extension_id(EXTENSION_ID_FILE).unwrap(), ID);
+        assert_eq!(bs::extension_id(EXTENSION_ID_FILE).unwrap(), "cndlboohoopocclmgndhlnghgjojkgfd");
+    }
+
+    #[test]
+    fn embedded_extension_is_only_on_windows() {
+        let has_manifest = embedded::EXTENSION.iter().any(|(rel, _)| *rel == "manifest.json");
+        assert_eq!(has_manifest, cfg!(windows));
     }
 }

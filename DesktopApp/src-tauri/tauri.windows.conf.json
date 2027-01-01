@@ -1,9 +1,1 @@
-{
-  "version": "0.1.0",
-  "bundle": {
-    "resources": {
-      "../../Browser/target/release/airis-browser-host.exe": "browser/airis-browser-host.exe",
-      "../../Browser/extension/": "browser/extension/"
-    }
-  }
-}
+{"version":"0.1.0"}
