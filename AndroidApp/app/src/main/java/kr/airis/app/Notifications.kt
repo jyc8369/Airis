@@ -21,8 +21,8 @@ object Notifications {
 
     fun createChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(SERVICE, "연결 유지", NotificationManager.IMPORTANCE_LOW))
-        manager.createNotificationChannel(NotificationChannel(DONE, "작업 완료", NotificationManager.IMPORTANCE_HIGH))
+        manager.createNotificationChannel(NotificationChannel(SERVICE, "Connection", NotificationManager.IMPORTANCE_LOW))
+        manager.createNotificationChannel(NotificationChannel(DONE, "Task done", NotificationManager.IMPORTANCE_HIGH))
     }
 
     private fun open(context: Context, id: Long?): PendingIntent {
@@ -37,7 +37,7 @@ object Notifications {
     fun service(context: Context, running: Int): Notification =
         Notification.Builder(context, SERVICE)
             .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle(if (running > 0) "작업 중인 대화 ${running}개" else "서버에 연결해 두는 중")
+            .setContentTitle(if (running > 0) "${running} chats running" else "Keeping the server connection")
             .setContentIntent(open(context, null))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -45,10 +45,10 @@ object Notifications {
 
     fun finished(context: Context, conversation: Conversation, done: Done?) {
         val title = when {
-            done?.stopped == true -> "작업을 멈췄습니다"
-            done?.ok == false -> "작업이 실패했습니다"
-            done == null && conversation.state == RunState.INTERRUPTED -> "작업이 중단되었습니다"
-            else -> "작업이 끝났습니다"
+            done?.stopped == true -> "Task stopped"
+            done?.ok == false -> "Task failed"
+            done == null && conversation.state == RunState.INTERRUPTED -> "Task interrupted"
+            else -> "Task finished"
         }
         val detail = (done?.error ?: done?.text)?.take(200)?.takeIf { it.isNotBlank() }
         val text = listOfNotNull(conversation.displayTitle, detail).joinToString("\n")

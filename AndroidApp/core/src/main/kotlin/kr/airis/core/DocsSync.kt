@@ -48,7 +48,7 @@ class RelayDocsRemote(private val baseUrl: String) : DocsRemote {
     private fun get(url: String): ByteArray {
         val request = Request.Builder().url(url).get().build()
         docsHttp.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw DocsHttpException(response.code, "서버 오류 (${response.code})")
+            if (!response.isSuccessful) throw DocsHttpException(response.code, "Server error (${response.code})")
             return response.body.bytes()
         }
     }
@@ -66,7 +66,7 @@ class DocsStore(val root: File) {
     }.getOrNull()
 
     fun file(path: String): File {
-        require(DocPaths.isSafe(path)) { "문서 경로가 올바르지 않습니다: $path" }
+        require(DocPaths.isSafe(path)) { "Invalid doc path: $path" }
         return File(root, path)
     }
 
@@ -140,7 +140,7 @@ class DocsSync(
                 continue
             }
             val bytes = remote.file(entry.path)
-            if (sha256Hex(bytes) != entry.hash) throw IOException("받은 파일이 목록과 다릅니다: ${entry.path}")
+            if (sha256Hex(bytes) != entry.hash) throw IOException("Downloaded file doesn't match the list: ${entry.path}")
             store.write(entry.path, bytes)
             downloaded++
         }

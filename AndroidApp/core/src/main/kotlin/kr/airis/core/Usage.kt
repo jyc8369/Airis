@@ -35,22 +35,22 @@ fun usageLevel(percent: Double): UsageLevel = when {
 
 fun clampPercent(value: Double): Double = if (value.isNaN()) 0.0 else value.coerceIn(0.0, 100.0)
 
-fun usagePercentText(percent: Double): String = "${Math.round(clampPercent(percent))}% 사용"
+fun usagePercentText(percent: Double): String = "${Math.round(clampPercent(percent))}% used"
 
 /** Based on Korea Standard Time (UTC+9). Within one day: "in 3h 12m"; otherwise the date and time. */
 fun resetText(now: Long, at: Long): String {
     val left = at - now
-    if (left <= MINUTE) return "곧 초기화"
+    if (left <= MINUTE) return "Resets soon"
     if (left < DAY) {
         val minutes = left / MINUTE
         return when (val hours = minutes / 60) {
-            0L -> "${minutes % 60}분 뒤 초기화"
-            else -> if (minutes % 60 == 0L) "${hours}시간 뒤 초기화" else "${hours}시간 ${minutes % 60}분 뒤 초기화"
+            0L -> "Resets in ${minutes % 60}m"
+            else -> if (minutes % 60 == 0L) "Resets in ${hours}h" else "Resets in ${hours}h ${minutes % 60}m"
         }
     }
     val t = civil(at + ZONE)
-    val prefix = if (t.year == civil(now + ZONE).year) "" else "${t.year}년 "
-    return "$prefix${t.month}월 ${t.day}일 ${"%02d".format(t.hour)}:${"%02d".format(t.minute)} 초기화"
+    val prefix = if (t.year == civil(now + ZONE).year) "" else "${t.year}/"
+    return "Resets $prefix${t.month}/${t.day} ${"%02d".format(t.hour)}:${"%02d".format(t.minute)}"
 }
 
 data class CivilTime(val year: Long, val month: Long, val day: Long, val hour: Long, val minute: Long)
@@ -94,17 +94,22 @@ data class UsageCard(
     val rows: List<UsageRow>,
 )
 
+/** The server sends limit names and some messages in Korean; show them in English. Old servers send the Korean text. */
+fun englishLimitName(name: String): String = name.replace("5시간", "5-hour").replace("주간", "Weekly")
+
+fun englishServerText(text: String): String = text.replace("로그인이 필요합니다.", "Login required.")
+
 fun usageCards(response: UsageResponse, now: Long): List<UsageCard> = response.providers.map { p ->
     val engine = Engine.entries.find { it.wire == p.engine }
     UsageCard(
         engine = engine,
         name = engine?.label ?: p.engine,
         plan = p.plan?.takeIf { it.isNotBlank() },
-        error = if (p.ok) null else p.error?.takeIf { it.isNotBlank() } ?: "사용량을 가져오지 못했습니다.",
+        error = if (p.ok) null else p.error?.takeIf { it.isNotBlank() }?.let(::englishServerText) ?: "Couldn't load usage.",
         rows = if (!p.ok) emptyList() else p.limits.map { l ->
             val percent = clampPercent(l.usedPercent)
             UsageRow(
-                name = l.name,
+                name = englishLimitName(l.name),
                 percent = percent,
                 percentText = usagePercentText(percent),
                 level = usageLevel(percent),
@@ -128,10 +133,10 @@ sealed interface UsageState {
 fun usageFailure(e: Throwable): UsageState = when (e) {
     is ApiException -> when (e.status) {
         404 -> UsageState.Old
-        else -> UsageState.Failed(e.message ?: "사용량을 가져오지 못했습니다.")
+        else -> UsageState.Failed(e.message ?: "Couldn't load usage.")
     }
     is IOException -> UsageState.Offline
-    else -> UsageState.Failed("사용량 응답을 읽을 수 없습니다.")
+    else -> UsageState.Failed("Couldn't read the usage response.")
 }
 
 /** One engine's bar in the chat header. [percent] is the highest limit; null when unknown. */

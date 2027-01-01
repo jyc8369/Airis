@@ -145,7 +145,7 @@ fun DocsScreen(docs: DocsController, onClose: () -> Unit) {
     fun pop() { if (stack.size > 1) stack.removeAt(stack.lastIndex) else onClose() }
     fun openNote(target: String) {
         val found = findNote(target, ui.entries)
-        if (found != null) push("d:${found.path}") else Toast.makeText(context, "문서를 찾을 수 없습니다: $target", Toast.LENGTH_SHORT).show()
+        if (found != null) push("d:${found.path}") else Toast.makeText(context, "Document not found: $target", Toast.LENGTH_SHORT).show()
     }
     BackHandler { pop() }
 
@@ -160,7 +160,7 @@ fun DocsScreen(docs: DocsController, onClose: () -> Unit) {
             onWiki = ::openNote,
         )
         top.startsWith("s:") -> NoteListScreen(
-            title = if (top == "s:plans") "계획" else "진행 중",
+            title = if (top == "s:plans") "Plans" else "In progress",
             notes = shortcuts(ui.entries).let { if (top == "s:plans") it.plans else it.inProgress },
             onBack = ::pop,
             onNote = { push("d:$it") },
@@ -178,7 +178,7 @@ fun DocsScreen(docs: DocsController, onClose: () -> Unit) {
     }
 }
 
-private val timeFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+private val timeFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -199,35 +199,35 @@ private fun HomeScreen(
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 40.dp)) {
             item {
                 TopBar(
-                    title = if (root) "문서" else DocPaths.name(folder),
+                    title = if (root) "Docs" else DocPaths.name(folder),
                     onBack = onBack,
-                    actions = { TextButton(onClick = onGraph) { Text("그래프", color = DocAccent) } },
+                    actions = { TextButton(onClick = onGraph) { Text("Graph", color = DocAccent) } },
                 )
             }
             item { SyncStatus(ui) }
             if (root) {
                 item {
                     Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ShortcutCard("진행 중", "${short.inProgress.size}개", Modifier.weight(1f), Color(0xFFE8894A)) { onShortcut("s:progress") }
-                        ShortcutCard("계획", "${short.plans.size}개", Modifier.weight(1f), Color(0xFFA678F0)) { onShortcut("s:plans") }
-                        ShortcutCard("보류", null, Modifier.weight(1f), Color(0xFF8E8E93)) {
+                        ShortcutCard("In progress", "${short.inProgress.size} notes", Modifier.weight(1f), Color(0xFFE8894A)) { onShortcut("s:progress") }
+                        ShortcutCard("Plans", "${short.plans.size} notes", Modifier.weight(1f), Color(0xFFA678F0)) { onShortcut("s:plans") }
+                        ShortcutCard("On hold", null, Modifier.weight(1f), Color(0xFF8E8E93)) {
                             short.hold?.let { onNote(it.path) }
                         }
                     }
                 }
-                item { SectionLabel("폴더") }
+                item { SectionLabel("Folders") }
             }
             if (listing.folders.isNotEmpty()) {
                 item { Group { listing.folders.forEachIndexed { i, f -> FolderRow(f.name, "${f.count}", i > 0) { onFolder(f.path) } } } }
             }
             if (listing.notes.isNotEmpty()) {
-                item { SectionLabel(if (root) "문서" else "이 폴더의 문서") }
+                item { SectionLabel(if (root) "Docs" else "Docs in this folder") }
                 item { Group { listing.notes.forEachIndexed { i, n -> NoteRow(n, i > 0) { onNote(n.path) } } } }
             }
             if (listing.folders.isEmpty() && listing.notes.isEmpty()) {
                 item {
                     Text(
-                        if (ui.syncedAt == null) "아직 받은 문서가 없습니다. 연결되면 자동으로 받습니다." else "문서가 없습니다.",
+                        if (ui.syncedAt == null) "No docs synced yet. They download automatically once connected." else "No docs.",
                         Modifier.padding(20.dp), color = Dim,
                     )
                 }
@@ -240,12 +240,12 @@ private fun HomeScreen(
 private fun SyncStatus(ui: DocsUi) {
     val now = remember(ui.syncedAt) { System.currentTimeMillis() }
     val (dot, text) = when {
-        ui.noServer -> Color(0xFF8E8E93) to "서버 주소를 설정하면 문서를 받습니다"
-        ui.syncing -> DocAccent to "받는 중…"
+        ui.noServer -> Color(0xFF8E8E93) to "Set a server address to sync docs"
+        ui.syncing -> DocAccent to "Syncing…"
         ui.error != null -> DocAccent to ui.error
         ui.syncedAt != null -> Color(0xFF5DD38A) to
-            (if (now - ui.syncedAt < 60_000) "방금 받음" else "받음") + " · " + timeFormat.format(ui.syncedAt)
-        else -> Color(0xFF8E8E93) to "받은 적 없음"
+            (if (now - ui.syncedAt < 60_000) "Synced just now" else "Synced") + " · " + timeFormat.format(ui.syncedAt)
+        else -> Color(0xFF8E8E93) to "Never synced"
     }
     val failed = ui.error != null
     Column(Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
@@ -257,7 +257,7 @@ private fun SyncStatus(ui: DocsUi) {
         // Even when the connection drops, show the last time data was received.
         if (failed && ui.syncedAt != null) {
             Text(
-                "마지막으로 받은 시각 " + timeFormat.format(ui.syncedAt),
+                "Last synced " + timeFormat.format(ui.syncedAt),
                 color = Dim,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(start = 16.dp),
@@ -324,7 +324,7 @@ private fun NoteRow(entry: DocEntry, divider: Boolean, onClick: () -> Unit) {
 private fun NoteListScreen(title: String, notes: List<DocEntry>, onBack: () -> Unit, onNote: (String) -> Unit) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 40.dp)) {
         item { TopBar(title, onBack) }
-        if (notes.isEmpty()) item { Text("문서가 없습니다.", Modifier.padding(20.dp), color = Dim) }
+        if (notes.isEmpty()) item { Text("No docs.", Modifier.padding(20.dp), color = Dim) }
         item { Group { notes.forEachIndexed { i, n -> NoteRow(n, i > 0) { onNote(n.path) } } } }
     }
 }
@@ -343,11 +343,11 @@ private fun ReaderScreen(
     val entry = entries.firstOrNull { it.path == path }
     val blocks = remember(text) { text?.let { parseDocBody(splitFrontmatter(it).body) }.orEmpty() }
     val subtitle = DocPaths.folders(path).joinToString(" / ").ifEmpty { null }
-        ?.let { s -> entry?.modified?.takeIf { it > 0 }?.let { "$s · ${timeFormat.format(it * 1000)} 수정" } ?: s }
+        ?.let { s -> entry?.modified?.takeIf { it > 0 }?.let { "$s · modified ${timeFormat.format(it * 1000)}" } ?: s }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 48.dp)) {
         item { TopBar(DocPaths.stem(path), onBack, subtitle = subtitle) }
         if (text != null && entry == null && text.isNullOrEmpty()) {
-            item { Text("저장본에 이 문서가 없습니다.", Modifier.padding(20.dp), color = Dim) }
+            item { Text("This doc isn't in the saved copy.", Modifier.padding(20.dp), color = Dim) }
         }
         items(blocks) { block ->
             Box(Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
@@ -474,7 +474,7 @@ private fun DocImage(docs: DocsController, entries: List<DocEntry>, name: String
     if (loaded != null) {
         Image(loaded, contentDescription = name, modifier = modifier.padding(vertical = 6.dp), contentScale = ContentScale.FillWidth)
     } else {
-        Text("그림을 찾을 수 없음: $name", color = Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 6.dp))
+        Text("Image not found: $name", color = Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 6.dp))
     }
 }
 
@@ -541,10 +541,10 @@ private fun GraphScreen(docs: DocsController, ui: DocsUi, onBack: () -> Unit, on
     val shownCount = if (g == null) 0 else visibleLabels(plans, scale) + if (selected >= 0 && plans[selected].zoom > scale) 1 else 0
 
     Column(Modifier.fillMaxSize()) {
-        TopBar("그래프", onBack)
+        TopBar("Graph", onBack)
         Box(
             Modifier.weight(1f).fillMaxWidth().testTag("docs_graph")
-                .semantics { contentDescription = "그래프, 이름 ${shownCount}개 표시" }
+                .semantics { contentDescription = "Graph, showing ${shownCount} names" }
                 .onSizeChanged { canvasSize = it }
                 .pointerInput(Unit) {
                     // Several events can arrive in one frame, so do not trust values from before the screen was redrawn,
@@ -626,7 +626,7 @@ private fun GraphScreen(docs: DocsController, ui: DocsUi, onBack: () -> Unit, on
                     }
                 }
             } else {
-                Text("그래프를 만드는 중…", color = Dim, modifier = Modifier.align(Alignment.Center))
+                Text("Building graph…", color = Dim, modifier = Modifier.align(Alignment.Center))
             }
         }
     }

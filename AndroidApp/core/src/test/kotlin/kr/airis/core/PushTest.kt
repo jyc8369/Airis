@@ -25,11 +25,11 @@ class PushTest {
         assertEquals(PushState.AVAILABLE, pushState(true, true, true, true))
     }
 
-    @Test fun labelsAreTheKoreanLines() {
-        assertEquals("사용 가능", PushState.AVAILABLE.label)
-        assertEquals("서버 설정 없음", PushState.NO_SERVER.label)
-        assertEquals("앱 설정 파일 없음", PushState.NO_APP_CONFIG.label)
-        assertEquals("권한 없음", PushState.NO_PERMISSION.label)
+    @Test fun labelsAreTheEnglishLines() {
+        assertEquals("Available", PushState.AVAILABLE.label)
+        assertEquals("No server set", PushState.NO_SERVER.label)
+        assertEquals("App config file missing", PushState.NO_APP_CONFIG.label)
+        assertEquals("Permission denied", PushState.NO_PERMISSION.label)
     }
 
     @Test fun nothingToDoWhenTheRegistrationIsCurrent() {

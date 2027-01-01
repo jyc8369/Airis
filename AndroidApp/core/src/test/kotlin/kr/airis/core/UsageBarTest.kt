@@ -8,10 +8,10 @@ class UsageBarTest {
     @Test fun barsTakeTheHighestLimitAndDropFailures() {
         val cards = listOf(
             UsageCard(Engine.CLAUDE, "Claude", null, null, listOf(
-                UsageRow("5시간", 94.0, "94% 사용", UsageLevel.WARN, null),
-                UsageRow("주간", 23.0, "23% 사용", UsageLevel.NORMAL, null),
+                UsageRow("5-hour", 94.0, "94% used", UsageLevel.WARN, null),
+                UsageRow("Weekly", 23.0, "23% used", UsageLevel.NORMAL, null),
             )),
-            UsageCard(Engine.CODEX, "Codex", null, "로그인이 필요합니다.", emptyList()),
+            UsageCard(Engine.CODEX, "Codex", null, "Login required.", emptyList()),
         )
         val bars = usageBars(UsageState.Ready(cards))
         assertEquals(listOf(Engine.CLAUDE, Engine.CODEX, Engine.GROK), bars.map { it.engine })

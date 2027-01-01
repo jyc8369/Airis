@@ -35,7 +35,7 @@ data class Conversation(
     /** Sub-agents of this conversation; empty when none or when the server does not report them. */
     val agents: List<Agent> = emptyList(),
 ) {
-    val displayTitle get() = title.ifBlank { "새 대화" }
+    val displayTitle get() = title.ifBlank { "New chat" }
     val runningAgents get() = agents.count { it.state == AgentState.RUNNING }
 }
 

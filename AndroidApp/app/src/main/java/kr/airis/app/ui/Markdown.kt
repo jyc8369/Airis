@@ -98,11 +98,11 @@ private fun CodeBlock(block: Block.Code) {
     val context = LocalContext.current
     Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).background(Surface1)) {
         Row(Modifier.fillMaxWidth().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(block.language.ifEmpty { "코드" }, Modifier.weight(1f), color = Dim, style = MaterialTheme.typography.labelMedium)
+            Text(block.language.ifEmpty { "Code" }, Modifier.weight(1f), color = Dim, style = MaterialTheme.typography.labelMedium)
             IconButton({
                 val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
                 clipboard.setPrimaryClip(android.content.ClipData.newPlainText("code", block.code))
-            }) { Icon(Icons.Copy, "복사", tint = Dim) }
+            }) { Icon(Icons.Copy, "Copy", tint = Dim) }
         }
         Text(
             block.code,

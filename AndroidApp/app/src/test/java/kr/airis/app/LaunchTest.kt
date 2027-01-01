@@ -26,11 +26,11 @@ class LaunchTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
 
     @Test fun firstLaunchShowsSettings() {
-        rule.onNodeWithText("저장하고 연결").assertIsDisplayed()
+        rule.onNodeWithText("Save and connect").assertIsDisplayed()
         // No address is assumed; the user is asked for one, and saving nothing does not crash.
-        rule.onNodeWithText("서버 주소를 입력하세요. 예: http://100.64.0.1:8788", useUnmergedTree = true).assertExists()
-        rule.onNodeWithText("저장하고 연결").performClick()
-        rule.onNodeWithText("서버 주소를 입력하세요.").assertExists()
+        rule.onNodeWithText("Enter a server address. Example: http://100.64.0.1:8788", useUnmergedTree = true).assertExists()
+        rule.onNodeWithText("Save and connect").performClick()
+        rule.onNodeWithText("Enter a server address.").assertExists()
     }
 
     @Test fun serviceStartsInForegroundAndNotificationIsPosted() {
@@ -45,6 +45,6 @@ class LaunchTest {
         }
         val manager = app.getSystemService(NotificationManager::class.java)
         val posted = shadowOf(manager).getNotification("5", 2)
-        assertEquals("작업이 끝났습니다", posted.extras.getCharSequence("android.title").toString())
+        assertEquals("Task finished", posted.extras.getCharSequence("android.title").toString())
     }
 }

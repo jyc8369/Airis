@@ -11,17 +11,17 @@ import kr.airis.core.ApiVerdict
 
 /** The popup text: both API versions, and which side to update when the numbers say so. */
 fun apiBlockText(verdict: ApiVerdict.Mismatch, appApi: String = API_VERSION): String {
-    val server = verdict.serverApi ?: "알 수 없음"
+    val server = verdict.serverApi ?: "Unknown"
     val hint = when (verdict.side) {
-        ApiSide.SERVER_OLDER -> "서버를 업데이트하세요."
-        ApiSide.APP_OLDER -> "앱을 업데이트하세요."
-        ApiSide.UNKNOWN -> if (verdict.serverApi == null) "구버전 서버일 수 있습니다." else ""
+        ApiSide.SERVER_OLDER -> "Update the server."
+        ApiSide.APP_OLDER -> "Update the app."
+        ApiSide.UNKNOWN -> if (verdict.serverApi == null) "The server may be an old version." else ""
     }
     return listOf(
-        "앱과 서버의 API 버전이 맞지 않아 이 앱을 사용할 수 없습니다.",
+        "The app and server API versions don't match, so this app can't be used.",
         "",
-        "앱 API 버전: $appApi",
-        "서버 API 버전: $server",
+        "App API version: $appApi",
+        "Server API version: $server",
         "",
         hint,
     ).joinToString("\n").trimEnd()
@@ -33,9 +33,9 @@ fun ApiBlockedDialog(verdict: ApiVerdict.Mismatch, onRecheck: () -> Unit, onSett
     AlertDialog(
         onDismissRequest = {},
         properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
-        title = { Text("사용할 수 없습니다") },
+        title = { Text("Can't use this app") },
         text = { Text(apiBlockText(verdict)) },
-        confirmButton = { TextButton(onClick = onRecheck) { Text("다시 확인") } },
-        dismissButton = { TextButton(onClick = onSettings) { Text("설정 열기") } },
+        confirmButton = { TextButton(onClick = onRecheck) { Text("Check again") } },
+        dismissButton = { TextButton(onClick = onSettings) { Text("Open settings") } },
     )
 }

@@ -59,10 +59,10 @@ class RelayClient(private val config: ServerConfig) {
         .url(config.baseUrl + path)
 
     private fun error(response: Response): ApiException {
-        val message = if (response.code == 401) "서버가 요청을 거부했습니다. 서버 주소를 확인하세요." else runCatching {
+        val message = if (response.code == 401) "The server refused the request. Check the server address." else runCatching {
             json.parseToJsonElement(response.peekBody(64 * 1024).string())
                 .jsonObject["message"]?.jsonPrimitive?.contentOrNull
-        }.getOrNull() ?: "서버 오류 (${response.code})"
+        }.getOrNull() ?: "Server error (${response.code})"
         return ApiException(response.code, message)
     }
 

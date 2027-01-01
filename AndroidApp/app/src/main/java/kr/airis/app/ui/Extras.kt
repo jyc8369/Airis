@@ -108,7 +108,7 @@ fun ContextLevel.tint(): Color = when (this) {
 @Composable
 fun ContextRing(percent: Double, level: ContextLevel, onClick: () -> Unit) {
     Box(
-        Modifier.padding(end = 4.dp).size(40.dp).clip(CircleShape).clickable(onClickLabel = "컨텍스트 사용량", onClick = onClick),
+        Modifier.padding(end = 4.dp).size(40.dp).clip(CircleShape).clickable(onClickLabel = "Context usage", onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.size(32.dp)) {
@@ -129,7 +129,7 @@ fun ContextRing(percent: Double, level: ContextLevel, onClick: () -> Unit) {
 @Composable
 fun UsageBarsRow(bars: List<UsageBar>, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClickLabel = "사용량 보기", onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().clickable(onClickLabel = "View usage", onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         bars.forEach { bar ->
@@ -169,7 +169,7 @@ fun ContextReportSheet(
             Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("컨텍스트 사용량", style = MaterialTheme.typography.titleLarge)
+            Text("Context usage", style = MaterialTheme.typography.titleLarge)
             val percent = contextPercent(context)
             Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Surface2).padding(18.dp)) {
                 if (percent != null) {
@@ -183,31 +183,31 @@ fun ContextReportSheet(
                 }
                 Text(
                     buildString {
-                        append("사용 ${"%,d".format(context.used)}")
-                        context.window?.takeIf { it > 0 }?.let { append(" / 전체 ${"%,d".format(it)}") }
+                        append("Used ${"%,d".format(context.used)}")
+                        context.window?.takeIf { it > 0 }?.let { append(" / total ${"%,d".format(it)}") }
                     },
                     color = Dim, style = MaterialTheme.typography.bodySmall,
                 )
                 contextRemaining(context)?.let {
-                    Text("남은 토큰 ${"%,d".format(it)}", color = Dim, style = MaterialTheme.typography.bodySmall)
+                    Text("Tokens left ${"%,d".format(it)}", color = Dim, style = MaterialTheme.typography.bodySmall)
                 }
             }
             Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Surface2).padding(horizontal = 18.dp, vertical = 6.dp)) {
                 ReportRow("AI", info.engine.label)
-                context.model?.takeIf { it.isNotBlank() }?.let { ReportRow("모델", it) }
-                ReportRow("압축 횟수", "${context.compactions}번")
-                if (context.updated > 0) ReportRow("마지막 갱신", stamp(context.updated))
+                context.model?.takeIf { it.isNotBlank() }?.let { ReportRow("Model", it) }
+                ReportRow("Compactions", "${context.compactions}")
+                if (context.updated > 0) ReportRow("Last updated", stamp(context.updated))
             }
             if (canCompact(info.engine) && !running) {
                 Row(
                     Modifier.fillMaxWidth().height(52.dp).clip(MaterialTheme.shapes.large).background(Ink)
-                        .clickable(onClickLabel = "컨텍스트 압축", onClick = onCompact),
+                        .clickable(onClickLabel = "Compact context", onClick = onCompact),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(Icons.Compact, null, tint = Color.Black, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("컨텍스트 압축", color = Color.Black, style = MaterialTheme.typography.titleMedium)
+                    Text("Compact context", color = Color.Black, style = MaterialTheme.typography.titleMedium)
                 }
             }
         }
@@ -223,7 +223,7 @@ private fun ReportRow(label: String, value: String) {
     }
 }
 
-private fun stamp(ms: Long): String = SimpleDateFormat("yyyy년 M월 d일 a h:mm", Locale.KOREA).format(ms)
+private fun stamp(ms: Long): String = SimpleDateFormat("MMM d, yyyy h:mm a", Locale.US).format(ms)
 
 /** A line under the conversation that opens the list of sub-agents. */
 @Composable
@@ -231,7 +231,7 @@ fun AgentsLine(agents: List<Agent>, onClick: () -> Unit) {
     val text = agentsLine(agents) ?: return
     Row(
         Modifier.padding(horizontal = 12.dp).fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Surface1)
-            .clickable(onClickLabel = "하위 에이전트 보기", onClick = onClick).padding(horizontal = 14.dp, vertical = 10.dp),
+            .clickable(onClickLabel = "View sub-agent", onClick = onClick).padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.Users, null, tint = Dim, modifier = Modifier.size(18.dp))
@@ -252,9 +252,9 @@ private fun agentColor(state: AgentState): Color = when (state) {
 }
 
 private fun agentStateLabel(state: AgentState): String = when (state) {
-    AgentState.RUNNING -> "작업 중"
-    AgentState.DONE -> "완료"
-    AgentState.FAILED -> "실패"
+    AgentState.RUNNING -> "Running"
+    AgentState.DONE -> "Done"
+    AgentState.FAILED -> "Failed"
 }
 
 /**
@@ -272,12 +272,12 @@ fun AgentsScreen(agents: List<Agent>, rootName: String, rootSubtitle: String, on
         Modifier.fillMaxSize().background(Bg).windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClickLabel = "뒤로 가기", onClick = onClose), contentAlignment = Alignment.Center) {
-                Icon(Icons.Back, "뒤로 가기", tint = Ink, modifier = Modifier.size(22.dp))
+            Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClickLabel = "Back", onClick = onClose), contentAlignment = Alignment.Center) {
+                Icon(Icons.Back, "Back", tint = Ink, modifier = Modifier.size(22.dp))
             }
-            Text("하위 에이전트", Modifier.weight(1f).padding(start = 4.dp), color = Ink, style = MaterialTheme.typography.titleLarge)
-            Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClickLabel = "닫기", onClick = onClose), contentAlignment = Alignment.Center) {
-                Icon(Icons.Close, "닫기", tint = Ink, modifier = Modifier.size(22.dp))
+            Text("Sub-agents", Modifier.weight(1f).padding(start = 4.dp), color = Ink, style = MaterialTheme.typography.titleLarge)
+            Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClickLabel = "Close", onClick = onClose), contentAlignment = Alignment.Center) {
+                Icon(Icons.Close, "Close", tint = Ink, modifier = Modifier.size(22.dp))
             }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
@@ -286,10 +286,10 @@ fun AgentsScreen(agents: List<Agent>, rootName: String, rootSubtitle: String, on
             Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            SummaryChip("모두 ${tree.total}개", null)
-            SummaryChip("작업 중 ${tree.running}", RunOrange)
-            SummaryChip("완료 ${tree.done}", DoneGreen)
-            if (tree.failed > 0) SummaryChip("실패 ${tree.failed}", ErrorRed)
+            SummaryChip("All ${tree.total}", null)
+            SummaryChip("Running ${tree.running}", RunOrange)
+            SummaryChip("Done ${tree.done}", DoneGreen)
+            if (tree.failed > 0) SummaryChip("Failed ${tree.failed}", ErrorRed)
         }
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -298,7 +298,7 @@ fun AgentsScreen(agents: List<Agent>, rootName: String, rootSubtitle: String, on
             ) {
                 RootCard(rootName, rootSubtitle, running = tree.running > 0)
                 if (tree.rows.isEmpty()) {
-                    Text("하위 에이전트가 없습니다.", Modifier.padding(top = 12.dp), color = Dim, style = MaterialTheme.typography.bodyMedium)
+                    Text("No sub-agents.", Modifier.padding(top = 12.dp), color = Dim, style = MaterialTheme.typography.bodyMedium)
                 }
                 tree.rows.forEach { row ->
                     TreeRow(row, now) { picked = row.id }
@@ -387,14 +387,14 @@ private fun AgentCard(agent: Agent, now: Long, onClick: () -> Unit) {
     Column(
         Modifier.fillMaxWidth().clip(shape).background(Surface1)
             .border(1.dp, if (running) RunOrange.copy(alpha = 0.8f) else Line, shape)
-            .clickable(onClickLabel = "세부 보기", onClick = onClick)
+            .clickable(onClickLabel = "View details", onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(9.dp).clip(CircleShape).background(agentColor(agent.state)))
             Spacer(Modifier.width(10.dp))
             Text(
-                agent.title.ifBlank { "이름 없음" }, Modifier.weight(1f),
+                agent.title.ifBlank { "Unnamed" }, Modifier.weight(1f),
                 color = Ink, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
@@ -422,17 +422,17 @@ private fun AgentDetailPanel(row: AgentRow, tree: AgentTree, rootName: String, n
             Box(Modifier.size(9.dp).clip(CircleShape).background(agentColor(agent.state)))
             Spacer(Modifier.width(10.dp))
             Text(
-                agent.title.ifBlank { "이름 없음" }, Modifier.weight(1f),
+                agent.title.ifBlank { "Unnamed" }, Modifier.weight(1f),
                 color = Ink, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
         }
         Spacer(Modifier.height(10.dp))
-        DetailField("맡긴 쪽", tree.parentOf(row)?.title?.ifBlank { "이름 없음" } ?: rootName)
-        agent.model?.takeIf { it.isNotBlank() }?.let { DetailField("모델", it) }
-        agent.status?.takeIf { it.isNotBlank() }?.let { DetailField("지금 하는 일", it) }
-        DetailField("걸린 시간", durationText(agentElapsedSeconds(agent, now)))
+        DetailField("Delegated by", tree.parentOf(row)?.title?.ifBlank { "Unnamed" } ?: rootName)
+        agent.model?.takeIf { it.isNotBlank() }?.let { DetailField("Model", it) }
+        agent.status?.takeIf { it.isNotBlank() }?.let { DetailField("Current step", it) }
+        DetailField("Elapsed", durationText(agentElapsedSeconds(agent, now)))
         if (children.isNotEmpty()) {
-            DetailField("아래에 맡긴 것", "${children.size}개 (${children.joinToString { it.title.ifBlank { "이름 없음" } }})")
+            DetailField("Delegated below", "${children.size} (${children.joinToString { it.title.ifBlank { "Unnamed" } }})")
         }
     }
 }
@@ -455,7 +455,7 @@ fun RenameDialog(current: String, onConfirm: (String) -> Unit, onDismiss: () -> 
     var text by remember { mutableStateOf(current) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("이름 바꾸기") },
+        title = { Text("Rename") },
         text = {
             OutlinedTextField(
                 value = text,
@@ -465,9 +465,9 @@ fun RenameDialog(current: String, onConfirm: (String) -> Unit, onDismiss: () -> 
             )
         },
         confirmButton = {
-            TextButton(onClick = { if (text.isNotBlank()) onConfirm(text.trim()) }, enabled = text.isNotBlank()) { Text("저장") }
+            TextButton(onClick = { if (text.isNotBlank()) onConfirm(text.trim()) }, enabled = text.isNotBlank()) { Text("Save") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
 
@@ -483,15 +483,15 @@ fun ConversationMenu(
     onCompact: (() -> Unit)? = null,
 ) {
     DropdownMenu(expanded, onDismiss, shape = MaterialTheme.shapes.medium, containerColor = Surface2) {
-        DropdownMenuItem(text = { Text("이름 바꾸기") }, leadingIcon = { Icon(Icons.Pencil, null, tint = Ink) }, onClick = { onDismiss(); onRename() })
+        DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Pencil, null, tint = Ink) }, onClick = { onDismiss(); onRename() })
         if (onCompact != null) {
-            DropdownMenuItem(text = { Text("컨텍스트 압축") }, leadingIcon = { Icon(Icons.Compact, null, tint = Ink) }, onClick = { onDismiss(); onCompact() })
+            DropdownMenuItem(text = { Text("Compact context") }, leadingIcon = { Icon(Icons.Compact, null, tint = Ink) }, onClick = { onDismiss(); onCompact() })
         }
         DropdownMenuItem(
-            text = { Text(if (archived) "아카이브 해제" else "아카이브") },
+            text = { Text(if (archived) "Unarchive" else "Archive") },
             leadingIcon = { Icon(Icons.Archive, null, tint = Ink) },
             onClick = { onDismiss(); onArchive() },
         )
-        DropdownMenuItem(text = { Text("삭제", color = ErrorRed) }, leadingIcon = { Icon(Icons.Trash, null, tint = ErrorRed) }, onClick = { onDismiss(); onDelete() })
+        DropdownMenuItem(text = { Text("Delete", color = ErrorRed) }, leadingIcon = { Icon(Icons.Trash, null, tint = ErrorRed) }, onClick = { onDismiss(); onDelete() })
     }
 }

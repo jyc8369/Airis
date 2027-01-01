@@ -25,6 +25,6 @@ fun UpdateBand(version: String, onInstall: () -> Unit) {
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("새 버전 $version 설치", color = Ink, style = MaterialTheme.typography.bodyMedium)
+        Text("Install version $version", color = Ink, style = MaterialTheme.typography.bodyMedium)
     }
 }

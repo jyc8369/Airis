@@ -8,10 +8,10 @@ import kotlinx.serialization.json.put
 
 /** The push state Settings shows, in the order it is decided. */
 enum class PushState(val label: String) {
-    AVAILABLE("사용 가능"),
-    NO_SERVER("서버 설정 없음"),
-    NO_APP_CONFIG("앱 설정 파일 없음"),
-    NO_PERMISSION("권한 없음"),
+    AVAILABLE("Available"),
+    NO_SERVER("No server set"),
+    NO_APP_CONFIG("App config file missing"),
+    NO_PERMISSION("Permission denied"),
 }
 
 /** GET /v1/push: which push channels the server is set up for. */

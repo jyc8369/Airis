@@ -19,14 +19,14 @@ object ServerAddress {
 
     fun parse(input: String): Result {
         var text = input.trim()
-        if (text.isEmpty()) return Result.Rejected("서버 주소를 입력하세요.")
+        if (text.isEmpty()) return Result.Rejected("Enter a server address.")
         if ("://" !in text) text = "http://$text"
-        val url = text.toHttpUrlOrNull() ?: return Result.Rejected("주소 형식이 올바르지 않습니다.")
+        val url = text.toHttpUrlOrNull() ?: return Result.Rejected("Address format is invalid.")
         if (url.username.isNotEmpty() || url.password.isNotEmpty() || url.encodedPath != "/" ||
             url.query != null || url.fragment != null
-        ) return Result.Rejected("주소에는 호스트와 포트만 넣으세요.")
+        ) return Result.Rejected("Enter only a host and port.")
         if (!url.isHttps && !isTailscale(url.host)) {
-            return Result.Rejected("암호화되지 않은 http는 Tailscale 주소(100.64.0.0/10)에만 쓸 수 있습니다. 다른 주소는 https를 쓰세요.")
+            return Result.Rejected("Plain http works only with Tailscale addresses (100.64.0.0/10). Use https for other addresses.")
         }
         return Result.Ok(url.toString().removeSuffix("/"))
     }

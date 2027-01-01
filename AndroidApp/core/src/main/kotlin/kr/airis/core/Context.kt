@@ -26,8 +26,8 @@ fun canCompact(engine: Engine) = engine == Engine.CLAUDE
 fun agentsLine(agents: List<Agent>): String? {
     val running = agents.count { it.state == AgentState.RUNNING }
     return when {
-        running > 0 -> "하위 에이전트 ${running}개 작업 중"
-        agents.isNotEmpty() -> "하위 에이전트 ${agents.size}개"
+        running > 0 -> "${running} sub-agents running"
+        agents.isNotEmpty() -> "${agents.size} sub-agents"
         else -> null
     }
 }
@@ -36,7 +36,7 @@ fun agentsLine(agents: List<Agent>): String? {
 fun agentElapsedSeconds(agent: Agent, now: Long): Long = maxOf(((agent.ended ?: now) - agent.started) / 1000, 0)
 
 /** "4m 48s" or "30s". */
-fun durationText(seconds: Long): String = if (seconds >= 60) "${seconds / 60}분 ${seconds % 60}초" else "${seconds}초"
+fun durationText(seconds: Long): String = if (seconds >= 60) "${seconds / 60}m ${seconds % 60}s" else "${seconds}s"
 
 /** Context line for the report sheet and the footer. Null when the server has no usage yet. */
 fun contextSummary(context: ContextUsage?): String? {

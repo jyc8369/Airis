@@ -83,7 +83,7 @@ class UpdateController(
         settings.lastUpdateCheck = now
         val address = ServerAddress.parse(settings.address) as? ServerAddress.Result.Ok
         if (address == null) {
-            if (manual) _state.update { it.copy(notice = "서버 주소를 먼저 저장하세요.") }
+            if (manual) _state.update { it.copy(notice = "Save a server address first.") }
             return@withLock
         }
         _state.update { it.copy(checking = true) }
@@ -92,15 +92,15 @@ class UpdateController(
             val manifest = client.updates()
             val offer = manifest?.android
             when {
-                manifest == null -> notice(manual, "이 서버는 업데이트 기능이 없습니다.")
+                manifest == null -> notice(manual, "This server has no update feature.")
                 offer == null || !UpdatePolicy.androidNewer(offer, installedCode) ->
-                    notice(manual, "최신 버전입니다. (현재 $installedName)")
+                    notice(manual, "You're up to date. (current $installedName)")
                 else -> fetch(client, offer)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            notice(manual, "업데이트를 확인하지 못했습니다. ${e.message.orEmpty()}".trim())
+            notice(manual, "Couldn't check for updates. ${e.message.orEmpty()}".trim())
         } finally {
             _state.update { it.copy(checking = false) }
         }
@@ -120,16 +120,16 @@ class UpdateController(
             try {
                 client.downloadUpdate(UpdatePlatform.ANDROID, part)
                 if (!verifyDownload(part, offer)) {
-                    throw IllegalStateException("받은 파일이 서버 정보와 다릅니다.")
+                    throw IllegalStateException("The downloaded file doesn't match the server's info.")
                 }
-                if (!part.renameTo(target)) throw IllegalStateException("받은 파일을 저장하지 못했습니다.")
+                if (!part.renameTo(target)) throw IllegalStateException("Couldn't save the downloaded file.")
             } finally {
                 part.delete()
             }
         }
         dir.listFiles()?.filter { it.name != target.name }?.forEach { it.delete() }
         _state.update {
-            it.copy(ready = ReadyUpdate(offer.version, code, target), notice = "새 버전 ${offer.version}을 받았습니다.")
+            it.copy(ready = ReadyUpdate(offer.version, code, target), notice = "New version ${offer.version} downloaded.")
         }
     }
 
@@ -144,12 +144,12 @@ class UpdateController(
                 android.net.Uri.parse("package:${app.packageName}"),
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             runCatching { app.startActivity(intent) }
-            _state.update { it.copy(notice = "이 출처의 앱 설치를 허용한 뒤 다시 누르세요.") }
+            _state.update { it.copy(notice = "Allow app installs from this source, then tap again.") }
             return
         }
         scope.launch(Dispatchers.IO) {
             runCatching { writeSession(ready) }
-                .onFailure { _state.update { s -> s.copy(notice = "설치를 시작하지 못했습니다. ${it.message.orEmpty()}".trim()) } }
+                .onFailure { _state.update { s -> s.copy(notice = "Couldn't start the install. ${it.message.orEmpty()}".trim()) } }
         }
     }
 
@@ -191,7 +191,7 @@ class UpdateController(
     /** Called by [UpdateReceiver] when the system reports the install's result (not for a pending user step). */
     fun onInstallResult(status: Int, message: String?) {
         if (status == PackageInstaller.STATUS_SUCCESS) return
-        _state.update { it.copy(notice = "설치하지 못했습니다 (코드 $status). ${message.orEmpty()}".trim()) }
+        _state.update { it.copy(notice = "Couldn't install (code $status). ${message.orEmpty()}".trim()) }
     }
 }
 

@@ -55,17 +55,17 @@ fun SettingsScreen(
     val context = LocalContext.current
 
     Column(Modifier.fillMaxSize()) {
-        TopBar("설정", onBack.takeIf { canGoBack })
+        TopBar("Settings", onBack.takeIf { canGoBack })
         Column(
             Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             OutlinedTextField(
                 server, { server = it; error = null }, Modifier.fillMaxWidth(),
-                label = { Text("서버 주소") }, singleLine = true, shape = MaterialTheme.shapes.medium,
+                label = { Text("Server address") }, singleLine = true, shape = MaterialTheme.shapes.medium,
                 placeholder = { Text(ServerAddress.EXAMPLE) },
                 supportingText = if (server.isBlank()) {
-                    { Text("서버 주소를 입력하세요. 예: ${ServerAddress.EXAMPLE}") }
+                    { Text("Enter a server address. Example: ${ServerAddress.EXAMPLE}") }
                 } else {
                     null
                 },
@@ -74,14 +74,14 @@ fun SettingsScreen(
             error?.let { Text(it, color = ErrorRed, style = MaterialTheme.typography.bodyMedium) }
             linkText(link)?.let { Text(it, color = Dim, style = MaterialTheme.typography.bodyMedium) }
             Text(
-                "http는 Tailscale IP 주소(100.64.0.0/10)에만 허용됩니다. 그 밖의 주소는 https가 필요합니다. 휴대전화의 Tailscale이 켜져 있어야 합니다.",
+                "Plain http is allowed only for Tailscale IP addresses (100.64.0.0/10). Other addresses need https. Tailscale must be on for this phone.",
                 color = Dim, style = MaterialTheme.typography.bodySmall,
             )
-            Text("푸시 알림: ${pushState.label}", color = Dim, style = MaterialTheme.typography.bodyMedium)
-            Text("현재 버전 $appVersion", color = Dim, style = MaterialTheme.typography.bodyMedium)
+            Text("Push notifications: ${pushState.label}", color = Dim, style = MaterialTheme.typography.bodyMedium)
+            Text("Current version $appVersion", color = Dim, style = MaterialTheme.typography.bodyMedium)
             updateNotice?.let { Text(it, color = Dim, style = MaterialTheme.typography.bodySmall) }
             TextButton(onClick = onCheckUpdate, enabled = !checking) {
-                Text(if (checking) "확인하는 중..." else "업데이트 확인")
+                Text(if (checking) "Checking..." else "Check for updates")
             }
             Button(
                 onClick = {
@@ -91,14 +91,14 @@ fun SettingsScreen(
                     }
                 },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            ) { Text("저장하고 연결") }
+            ) { Text("Save and connect") }
 
             Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Surface1).padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("항상 연결", style = MaterialTheme.typography.titleMedium)
+                        Text("Always connected", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "배터리를 더 씁니다. 알림 하나가 계속 표시됩니다. 끄면 앱을 보고 있거나 작업 중일 때만 연결합니다.",
+                            "Uses more battery. One notification stays visible. Turn off to connect only while you're viewing the app or a task is running.",
                             color = Dim, style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -106,13 +106,13 @@ fun SettingsScreen(
                 }
                 if (always) {
                     Text(
-                        "화면이 꺼진 동안 알림이 늦으면 배터리 최적화에서 Airis를 제외하세요. 제외하면 배터리를 더 쓸 수 있습니다.",
+                        "If notifications are late while the screen is off, exclude Airis from battery optimization. Excluding it uses more battery.",
                         Modifier.padding(top = 12.dp), color = Dim, style = MaterialTheme.typography.bodySmall,
                     )
                     TextButton({
                         // The system list screen; needs no permission.
                         runCatching { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
-                    }) { Text("배터리 최적화 설정 열기") }
+                    }) { Text("Open battery optimization settings") }
                 }
             }
         }

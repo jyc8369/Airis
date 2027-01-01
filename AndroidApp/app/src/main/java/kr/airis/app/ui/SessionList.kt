@@ -66,9 +66,9 @@ fun SessionListScreen(
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             TopBar("Airis") {
-                TextButton(onClick = onDocs) { Text("문서", color = Dim) }
-                IconAction(Icons.Gauge, "사용량", onUsage)
-                IconAction(Icons.Settings, "설정", onSettings)
+                TextButton(onClick = onDocs) { Text("Docs", color = Dim) }
+                IconAction(Icons.Gauge, "Usage", onUsage)
+                IconAction(Icons.Settings, "Settings", onSettings)
             }
             linkText(state.link)?.let {
                 Text(
@@ -83,7 +83,7 @@ fun SessionListScreen(
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                listOf("진행 중" to active, "최근" to recent).forEach { (title, list) ->
+                listOf("In progress" to active, "Recent" to recent).forEach { (title, list) ->
                     if (list.isNotEmpty()) {
                         item(key = title) {
                             Text(title, Modifier.padding(start = 4.dp, top = 8.dp), color = Dim, style = MaterialTheme.typography.titleSmall)
@@ -95,13 +95,13 @@ fun SessionListScreen(
                     item(key = "archive") {
                         Row(
                             Modifier.fillMaxWidth().padding(top = 12.dp).clip(MaterialTheme.shapes.small)
-                                .clickable(onClickLabel = "아카이브 펼치기") { archiveOpen = !archiveOpen }
+                                .clickable(onClickLabel = "Expand archive") { archiveOpen = !archiveOpen }
                                 .padding(horizontal = 4.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(Icons.Chevron, null, tint = Dim, modifier = Modifier.size(16.dp).rotate(if (archiveOpen) 90f else 0f))
                             Spacer(Modifier.width(6.dp))
-                            Text("아카이브 · ${archived.size}", color = Dim, style = MaterialTheme.typography.titleSmall)
+                            Text("Archive · ${archived.size}", color = Dim, style = MaterialTheme.typography.titleSmall)
                         }
                     }
                     if (archiveOpen) {
@@ -111,7 +111,7 @@ fun SessionListScreen(
                     }
                 }
                 if (state.listLoaded && state.conversations.isEmpty()) {
-                    item { Text("아직 대화가 없습니다.", Modifier.padding(16.dp), color = Dim) }
+                    item { Text("No chats yet.", Modifier.padding(16.dp), color = Dim) }
                 }
             }
         }
@@ -124,12 +124,12 @@ fun SessionListScreen(
         ) {
             Icon(Icons.Plus, null)
             Spacer(Modifier.width(8.dp))
-            Text("새 대화")
+            Text("New chat")
         }
     }
 
     if (creating) {
-        EngineSheet("새 대화", "시작", Engine.CLAUDE, state.models, onDismiss = { creating = false }) { engine, model, effort ->
+        EngineSheet("New chat", "Start", Engine.CLAUDE, state.models, onDismiss = { creating = false }) { engine, model, effort ->
             creating = false
             onCreate(engine, model, effort)
         }
@@ -140,10 +140,10 @@ fun SessionListScreen(
     deleting?.let { c ->
         AlertDialog(
             onDismissRequest = { deleting = null },
-            title = { Text("대화를 삭제할까요?") },
+            title = { Text("Delete chat?") },
             text = { Text(c.displayTitle) },
-            confirmButton = { TextButton({ deleting = null; onDelete(c.id) }) { Text("삭제", color = ErrorRed) } },
-            dismissButton = { TextButton({ deleting = null }) { Text("취소") } },
+            confirmButton = { TextButton({ deleting = null; onDelete(c.id) }) { Text("Delete", color = ErrorRed) } },
+            dismissButton = { TextButton({ deleting = null }) { Text("Cancel") } },
         )
     }
 }
@@ -170,17 +170,17 @@ private fun actions(
 @Composable
 private fun SessionRow(c: Conversation, actions: RowActions, onClick: () -> Unit) {
     val status = when (c.state) {
-        RunState.RUNNING -> "작업 중"
-        RunState.QUEUED -> "대기 중"
-        RunState.INTERRUPTED -> "중단됨"
+        RunState.RUNNING -> "Running"
+        RunState.QUEUED -> "Queued"
+        RunState.INTERRUPTED -> "Interrupted"
         RunState.IDLE -> DateUtils.getRelativeTimeSpanString(c.updated, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()
     }
-    val agents = c.runningAgents.takeIf { it > 0 }?.let { " · 하위 $it" }
+    val agents = c.runningAgents.takeIf { it > 0 }?.let { " · $it sub-agents" }
     var menu by remember { mutableStateOf(false) }
     Box {
         Row(
             Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Surface1)
-                .combinedClickable(onClick = onClick, onLongClick = { menu = true }, onLongClickLabel = "메뉴")
+                .combinedClickable(onClick = onClick, onLongClick = { menu = true }, onLongClickLabel = "Menu")
                 .padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

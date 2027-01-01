@@ -62,7 +62,7 @@ fun readPicked(context: Context, uri: Uri): OutgoingFile? {
     val resolver = context.contentResolver
     val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
         if (c.moveToFirst()) c.getString(0) else null
-    } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "파일"
+    } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "File"
     val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
     return OutgoingFile(name, bytes)
 }
@@ -114,8 +114,8 @@ fun PendingChips(files: List<OutgoingFile>, onRemove: (OutgoingFile) -> Unit) {
                 }
                 Box(
                     Modifier.align(Alignment.TopEnd).padding(2.dp).size(24.dp).clip(CircleShape).background(Color(0xCC000000))
-                        .clickable(onClickLabel = "첨부 빼기") { onRemove(file) }
-                        .semantics { contentDescription = "첨부 빼기 ${file.name}" },
+                        .clickable(onClickLabel = "Remove attachment") { onRemove(file) }
+                        .semantics { contentDescription = "Remove attachment ${file.name}" },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Close, null, tint = Ink, modifier = Modifier.size(14.dp))
@@ -147,8 +147,8 @@ fun MessageAttachment(attachment: Attachment, load: suspend (String) -> ByteArra
                 scope.launch {
                     failed = runCatching {
                         val bytes = load(fileId)
-                        if (openFile(context, attachment.name, fileId, bytes)) null else "이 파일을 열 앱이 없습니다."
-                    }.getOrElse { "파일을 열지 못했습니다." }
+                        if (openFile(context, attachment.name, fileId, bytes)) null else "No app can open this file."
+                    }.getOrElse { "Couldn't open the file." }
                 }
             }
         }
@@ -164,7 +164,7 @@ fun MessageAttachment(attachment: Attachment, load: suspend (String) -> ByteArra
     } else {
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Surface2)
-                .clickable(enabled = onClick != null, onClickLabel = "파일 열기", onClick = { onClick?.invoke() })
+                .clickable(enabled = onClick != null, onClickLabel = "Open file", onClick = { onClick?.invoke() })
                 .padding(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

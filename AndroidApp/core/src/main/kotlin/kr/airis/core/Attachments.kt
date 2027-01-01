@@ -10,8 +10,8 @@ const val MAX_ATTACHMENT_BYTES = 20L * 1024 * 1024
 
 /** Why these files cannot be attached, in a sentence for the user. Null when they can. */
 fun attachmentProblem(count: Int, sizes: List<Long>): String? = when {
-    count > MAX_ATTACHMENTS -> "파일은 한 번에 ${MAX_ATTACHMENTS}개까지 붙일 수 있습니다."
-    sizes.any { it > MAX_ATTACHMENT_BYTES } -> "파일 하나는 20MB까지만 보낼 수 있습니다."
+    count > MAX_ATTACHMENTS -> "You can attach up to ${MAX_ATTACHMENTS} files at once."
+    sizes.any { it > MAX_ATTACHMENT_BYTES } -> "Each file can be up to 20 MB."
     else -> null
 }
 
@@ -38,7 +38,7 @@ fun attachmentKind(name: String): AttachmentKind = when (extension(name).lowerca
 }
 
 /** Upper-case extension for the file icon, or "file" when there is none. */
-fun attachmentExtension(name: String): String = extension(name).uppercase().ifEmpty { "파일" }
+fun attachmentExtension(name: String): String = extension(name).uppercase().ifEmpty { "File" }
 
 private fun extension(name: String): String {
     val dot = name.lastIndexOf('.')
@@ -47,7 +47,7 @@ private fun extension(name: String): String {
 
 /** Bytes as a short human-readable size, e.g. "587 bytes", "1.5MB". */
 fun sizeText(bytes: Long): String = when {
-    bytes < 1024 -> "${bytes}바이트"
+    bytes < 1024 -> "${bytes} bytes"
     bytes < 1024 * 1024 -> String.format(java.util.Locale.US, "%.1fKB", bytes / 1024.0)
     else -> String.format(java.util.Locale.US, "%.1fMB", bytes / (1024.0 * 1024.0))
 }

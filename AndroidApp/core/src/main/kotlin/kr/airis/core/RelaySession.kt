@@ -164,7 +164,7 @@ class RelaySession(
     fun loadUsage(refresh: Boolean) {
         val api = client
         if (api == null) {
-            mutable.update { it.copy(usage = UsageState.Failed("서버 주소를 먼저 설정하세요.")) }
+            mutable.update { it.copy(usage = UsageState.Failed("Set a server address first.")) }
             return
         }
         if (blocked()) return
@@ -304,8 +304,8 @@ class RelaySession(
 
     /** Bytes of a file in a message. Throws, so the caller can show a plain card instead. */
     suspend fun attachmentBytes(id: String): ByteArray {
-        val api = client ?: throw ApiException(0, "서버 주소를 먼저 설정하세요.")
-        if (blocked()) throw ApiException(0, "서버와 API 버전이 맞지 않아 사용할 수 없습니다.")
+        val api = client ?: throw ApiException(0, "Set a server address first.")
+        if (blocked()) throw ApiException(0, "The server and API version don't match, so this can't be used.")
         return api.attachment(id)
     }
 
@@ -365,8 +365,8 @@ class RelaySession(
                 if (e !is IOException && e !is SerializationException && e !is IllegalArgumentException) throw e
                 val message = when (e) {
                     is ApiException -> e.message
-                    is IOException -> "서버에 연결할 수 없습니다. Tailscale과 주소를 확인하세요."
-                    else -> "서버 응답을 읽을 수 없습니다."
+                    is IOException -> "Can't reach the server. Check Tailscale and the address."
+                    else -> "Couldn't read the server response."
                 }
                 mutable.update {
                     it.copy(notice = message, link = if ((e as? ApiException)?.status == 401) Link.AUTH_FAILED else it.link)

@@ -47,7 +47,7 @@ fun TopBar(title: String, onBack: (() -> Unit)? = null, subtitle: String? = null
         Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 56.dp).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (onBack != null) IconAction(Icons.Back, "뒤로", onBack) else Spacer(Modifier.width(16.dp))
+        if (onBack != null) IconAction(Icons.Back, "Back", onBack) else Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
             Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Dim)
@@ -62,9 +62,9 @@ fun IconAction(icon: ImageVector, label: String, onClick: () -> Unit) {
 }
 
 fun linkText(link: Link): String? = when (link) {
-    Link.CONNECTING -> "연결하는 중…"
-    Link.OFFLINE -> "연결 끊김 · 다시 시도 중"
-    Link.AUTH_FAILED -> "서버가 연결을 거부했습니다. 서버 주소를 확인하세요."
+    Link.CONNECTING -> "Connecting…"
+    Link.OFFLINE -> "Disconnected · retrying"
+    Link.AUTH_FAILED -> "The server refused the connection. Check the server address."
     else -> null
 }
 
@@ -130,21 +130,21 @@ fun EnginePicker(
                 EngineDot(it)
                 Spacer(Modifier.width(12.dp))
                 Text(it.label, Modifier.weight(1f))
-                if (it == engine) Text("선택됨", color = Dim, style = MaterialTheme.typography.bodySmall)
+                if (it == engine) Text("Selected", color = Dim, style = MaterialTheme.typography.bodySmall)
             }
         }
-        Picker("모델", chosen?.label ?: model ?: DEFAULT, options.map { it.id to it.label }) {
+        Picker("Model", chosen?.label ?: model ?: DEFAULT, options.map { it.id to it.label }) {
             model = it
             if (effort !in options.find { o -> o.id == it }?.efforts.orEmpty()) effort = null
         }
-        Picker("추론 강도", effort ?: DEFAULT, chosen?.efforts.orEmpty().map { it to it }) { effort = it }
+        Picker("Effort", effort ?: DEFAULT, chosen?.efforts.orEmpty().map { it to it }) { effort = it }
         Button({ onConfirm(engine, model, effort) }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
             Text(confirm)
         }
     }
 }
 
-private const val DEFAULT = "기본값"
+private const val DEFAULT = "Default"
 
 /** A row that opens a list; the first choice is always the default. */
 @Composable
@@ -153,7 +153,7 @@ private fun Picker(label: String, value: String, options: List<Pair<String, Stri
     Box {
         Row(
             Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Surface2)
-                .clickable(onClickLabel = "$label 고르기") { open = true }
+                .clickable(onClickLabel = "Choose $label") { open = true }
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

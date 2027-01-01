@@ -90,24 +90,24 @@ class ScreensTest {
             UsageCard(
                 Engine.CLAUDE, "Claude", null, null,
                 listOf(
-                    UsageRow("5시간", 94.0, "94% 사용", UsageLevel.WARN, "3시간 12분 뒤 초기화"),
-                    UsageRow("주간", 23.0, "23% 사용", UsageLevel.NORMAL, "12월 30일 14:00 초기화"),
+                    UsageRow("5-hour", 94.0, "94% used", UsageLevel.WARN, "Resets in 3h 12m"),
+                    UsageRow("Weekly", 23.0, "23% used", UsageLevel.NORMAL, "Resets 12/30 14:00"),
                 ),
             ),
-            UsageCard(Engine.CODEX, "Codex", null, "로그인이 필요합니다.", emptyList()),
-            UsageCard(Engine.GROK, "Grok", "Premium", null, listOf(UsageRow("주간", 97.0, "97% 사용", UsageLevel.DANGER, null))),
+            UsageCard(Engine.CODEX, "Codex", null, "Login required.", emptyList()),
+            UsageCard(Engine.GROK, "Grok", "Premium", null, listOf(UsageRow("Weekly", 97.0, "97% used", UsageLevel.DANGER, null))),
         )
         show { UsageScreen(UsageState.Ready(cards), {}, {}) }
-        rule.onNodeWithText("94% 사용").assertIsDisplayed()
-        rule.onNodeWithText("3시간 12분 뒤 초기화").assertIsDisplayed()
-        rule.onNodeWithText("로그인이 필요합니다.").assertIsDisplayed()
+        rule.onNodeWithText("94% used").assertIsDisplayed()
+        rule.onNodeWithText("Resets in 3h 12m").assertIsDisplayed()
+        rule.onNodeWithText("Login required.").assertIsDisplayed()
         rule.onNodeWithText("Premium").assertIsDisplayed()
         shot("usage")
     }
 
     @Test fun usageOldServer() {
         show { UsageScreen(UsageState.Old, {}, {}) }
-        rule.onNodeWithText("이 서버는 사용량 기능이 없습니다. 서버를 업데이트해 주세요.").assertIsDisplayed()
+        rule.onNodeWithText("This server doesn't support usage. Please update the server.").assertIsDisplayed()
     }
 
     @Test fun sessionList() {
@@ -125,8 +125,8 @@ class ScreensTest {
                 {}, { _, _, _ -> }, {}, {}, {},
             )
         }
-        rule.onNodeWithText("진행 중").assertIsDisplayed()
-        rule.onNodeWithText("최근").assertIsDisplayed()
+        rule.onNodeWithText("In progress").assertIsDisplayed()
+        rule.onNodeWithText("Recent").assertIsDisplayed()
         shot("list")
     }
 
@@ -155,13 +155,13 @@ class ScreensTest {
         rule.mainClock.autoAdvance = false
         show { ChatScreen(chat, Link.ONLINE, draft, { draft = it }, {}, { text, _, _ -> sent += text }, { stopped++ }, { _, _, _ -> }) }
         rule.mainClock.advanceTimeBy(500)
-        rule.onNodeWithText("claude-opus · high · 컨텍스트 23.5k").assertIsDisplayed()
+        rule.onNodeWithText("claude-opus · high · Context 23.5k").assertIsDisplayed()
         shot("chat")
-        rule.onNodeWithContentDescription("멈춤").performClick()
+        rule.onNodeWithContentDescription("Stop").performClick()
         rule.mainClock.advanceTimeBy(500)
-        rule.onNodeWithContentDescription("메시지 입력").performTextInput("로그도 ")
+        rule.onNodeWithContentDescription("Message input").performTextInput("로그도 ")
         rule.mainClock.advanceTimeBy(500)
-        rule.onNodeWithContentDescription("보내기").performClick()
+        rule.onNodeWithContentDescription("Send").performClick()
         rule.mainClock.advanceTimeBy(500)
         assertEquals(1, stopped)
         assertEquals(listOf("로그도"), sent)
@@ -173,7 +173,7 @@ class ScreensTest {
             Engine.CODEX to listOf(ModelOption("c1", "Codex One", listOf("medium"))),
         )
         val picked = mutableListOf<Triple<Engine, String?, String?>>()
-        show { EnginePicker("새 대화", "시작", Engine.CLAUDE, models, null, null) { e, m, f -> picked += Triple(e, m, f) } }
+        show { EnginePicker("New chat", "Start", Engine.CLAUDE, models, null, null) { e, m, f -> picked += Triple(e, m, f) } }
         // Nothing to type into, so no keyboard can open.
         rule.onAllNodes(hasSetTextAction()).assertCountEquals(0)
         fun choose(row: String, item: String) {
@@ -181,21 +181,21 @@ class ScreensTest {
             rule.onNodeWithText(item).performClick()
         }
         // With the default model there is no effort to choose.
-        rule.onNodeWithText("추론 강도").performClick()
+        rule.onNodeWithText("Effort").performClick()
         rule.onNodeWithText("high").assertDoesNotExist()
-        rule.onAllNodesWithText("기본값")[2].performClick()
+        rule.onAllNodesWithText("Default")[2].performClick()
 
-        choose("모델", "Opus")
-        choose("추론 강도", "high")
+        choose("Model", "Opus")
+        choose("Effort", "high")
         shot("picker")
-        rule.onNodeWithText("시작").performClick()
+        rule.onNodeWithText("Start").performClick()
         // A model without that effort drops it.
-        choose("모델", "Haiku")
-        rule.onNodeWithText("시작").performClick()
-        choose("모델", "Opus")
-        choose("추론 강도", "low")
+        choose("Model", "Haiku")
+        rule.onNodeWithText("Start").performClick()
+        choose("Model", "Opus")
+        choose("Effort", "low")
         rule.onNodeWithText("Codex").performClick()
-        rule.onNodeWithText("시작").performClick()
+        rule.onNodeWithText("Start").performClick()
         assertEquals(
             listOf(
                 Triple(Engine.CLAUDE, "opus", "high"),
@@ -208,18 +208,18 @@ class ScreensTest {
 
     @Test fun newConversationSheetHasNoTextFields() {
         show { SessionListScreen(AppState(listLoaded = true, link = Link.ONLINE), {}, { _, _, _ -> }, {}, {}, {}) }
-        rule.onNodeWithText("새 대화").performClick()
-        rule.onNodeWithText("시작").assertExists()
-        rule.onNodeWithText("모델").assertExists()
+        rule.onNodeWithText("New chat").performClick()
+        rule.onNodeWithText("Start").assertExists()
+        rule.onNodeWithText("Model").assertExists()
         rule.onAllNodes(hasSetTextAction()).assertCountEquals(0)
     }
 
     @Test fun settingsRejectsPublicHttp() {
         val saved = mutableListOf<String>()
         show { SettingsScreen("http://10.0.0.5:8788", Link.NOT_CONFIGURED, true, false, {}, {}, { saved += it }) }
-        rule.onNodeWithText("저장하고 연결").performClick()
-        rule.onNodeWithText("암호화되지 않은 http", substring = true).assertIsDisplayed()
-        rule.onNodeWithText("배터리 최적화 설정 열기").assertExists()
+        rule.onNodeWithText("Save and connect").performClick()
+        rule.onNodeWithText("Plain http works only", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Open battery optimization settings").assertExists()
         assertEquals(0, saved.size)
         shot("settings")
     }
@@ -232,7 +232,7 @@ class ScreensTest {
                 UpdateBand("0.1.2") { tapped++ }
             }
         }
-        rule.onNodeWithText("새 버전 0.1.2 설치").performClick()
+        rule.onNodeWithText("Install version 0.1.2").performClick()
         assertEquals(1, tapped)
         shot("update_band")
     }
@@ -242,11 +242,11 @@ class ScreensTest {
         show {
             SettingsScreen(
                 "http://100.64.0.1:8788", Link.ONLINE, false, true, {}, {}, {},
-                appVersion = "0.1.2 (6)", updateNotice = "최신 버전입니다. (현재 0.1.2)", onCheckUpdate = { checked++ },
+                appVersion = "0.1.2 (6)", updateNotice = "You're up to date. (current 0.1.2)", onCheckUpdate = { checked++ },
             )
         }
-        rule.onNodeWithText("현재 버전 0.1.2 (6)").assertIsDisplayed()
-        rule.onNodeWithText("업데이트 확인").performClick()
+        rule.onNodeWithText("Current version 0.1.2 (6)").assertIsDisplayed()
+        rule.onNodeWithText("Check for updates").performClick()
         assertEquals(1, checked)
         shot("settings_update")
     }
@@ -301,7 +301,7 @@ class ScreensTest {
         }
         rule.mainClock.advanceTimeBy(500)
         rule.onNodeWithText("42").assertIsDisplayed()
-        rule.onNodeWithText("하위 에이전트 2개 작업 중").assertIsDisplayed()
+        rule.onNodeWithText("2 sub-agents running").assertIsDisplayed()
         rule.onNodeWithText("회의록.pdf").assertIsDisplayed()
         shot("chat-02")
     }
@@ -309,9 +309,9 @@ class ScreensTest {
     @Test fun contextReportShowsOnlyWhatTheServerSent() {
         show { ContextReportSheet(withContext, withContext.context!!, running = false, onCompact = {}, onDismiss = {}) }
         rule.mainClock.advanceTimeBy(500)
-        rule.onNodeWithText("남은 토큰 116,000").assertIsDisplayed()
-        rule.onNodeWithText("컨텍스트 압축").assertIsDisplayed()
-        rule.onNodeWithText("항목별 토큰").assertDoesNotExist()
+        rule.onNodeWithText("Tokens left 116,000").assertIsDisplayed()
+        rule.onNodeWithText("Compact context").assertIsDisplayed()
+        rule.onNodeWithText("Tokens by item").assertDoesNotExist()
         shot("context-report")
     }
 
@@ -326,53 +326,53 @@ class ScreensTest {
     )
 
     @Test fun agentsTreeShowsNestedAgentsWithAFailedChild() {
-        show { AgentsScreen(nestedAgents, "Claude (주 대화)", "디자인 리뷰") {} }
+        show { AgentsScreen(nestedAgents, "Claude (main chat)", "디자인 리뷰") {} }
         rule.mainClock.autoAdvance = false
         rule.mainClock.advanceTimeBy(500)
-        rule.onNodeWithText("하위 에이전트").assertIsDisplayed()
-        rule.onNodeWithText("모두 6개").assertIsDisplayed()
-        rule.onNodeWithText("작업 중 3").assertIsDisplayed()
-        rule.onNodeWithText("완료 2").assertIsDisplayed()
-        rule.onNodeWithText("실패 1").assertIsDisplayed()
-        rule.onNodeWithText("Claude (주 대화)").assertIsDisplayed()
+        rule.onNodeWithText("Sub-agents").assertIsDisplayed()
+        rule.onNodeWithText("All 6").assertIsDisplayed()
+        rule.onNodeWithText("Running 3").assertIsDisplayed()
+        rule.onNodeWithText("Done 2").assertIsDisplayed()
+        rule.onNodeWithText("Failed 1").assertIsDisplayed()
+        rule.onNodeWithText("Claude (main chat)").assertIsDisplayed()
         rule.onNodeWithText("컴파일 오류 2건", substring = true).assertIsDisplayed()
         rule.onNodeWithText("API 읽기", substring = true).assertIsDisplayed()
         shot("agents-tree")
     }
 
     @Test fun agentDetailShowsOnlyWhatTheAgentHas() {
-        show { AgentsScreen(nestedAgents, "Claude (주 대화)", "디자인 리뷰") {} }
+        show { AgentsScreen(nestedAgents, "Claude (main chat)", "디자인 리뷰") {} }
         rule.mainClock.autoAdvance = false
         rule.mainClock.advanceTimeBy(500)
         rule.onNodeWithText("시험 실행", substring = true).performClick()
         rule.mainClock.advanceTimeBy(500)
-        rule.onNodeWithText("맡긴 쪽").assertIsDisplayed()
-        rule.onNodeWithText("모델").assertIsDisplayed()
+        rule.onNodeWithText("Delegated by").assertIsDisplayed()
+        rule.onNodeWithText("Model").assertIsDisplayed()
         rule.onNodeWithText("haiku").assertIsDisplayed()
-        rule.onNodeWithText("걸린 시간").assertIsDisplayed()
-        rule.onNodeWithText("아래에 맡긴 것").assertDoesNotExist()
+        rule.onNodeWithText("Elapsed").assertIsDisplayed()
+        rule.onNodeWithText("Delegated below").assertDoesNotExist()
         shot("agents-detail")
     }
 
     @Test fun agentDetailListsWhatItHandedOn() {
-        show { AgentsScreen(nestedAgents, "Claude (주 대화)", "디자인 리뷰") {} }
+        show { AgentsScreen(nestedAgents, "Claude (main chat)", "디자인 리뷰") {} }
         rule.mainClock.autoAdvance = false
         rule.mainClock.advanceTimeBy(500)
         rule.onNodeWithText("앱 화면 만들기", substring = true).performClick()
         rule.mainClock.advanceTimeBy(500)
-        rule.onNodeWithText("아래에 맡긴 것").assertIsDisplayed()
-        rule.onNodeWithText("2개 (API 읽기, 빌드 확인)").assertIsDisplayed()
-        rule.onNodeWithText("모델").assertDoesNotExist()
-        rule.onNodeWithText("지금 하는 일").assertIsDisplayed()
+        rule.onNodeWithText("Delegated below").assertIsDisplayed()
+        rule.onNodeWithText("2 (API 읽기, 빌드 확인)").assertIsDisplayed()
+        rule.onNodeWithText("Model").assertDoesNotExist()
+        rule.onNodeWithText("Current step").assertIsDisplayed()
         rule.onNodeWithText("빌드 중").assertIsDisplayed()
     }
 
     @Test fun emptyAgentListSaysSo() {
-        show { AgentsScreen(emptyList(), "Claude (주 대화)", "") {} }
+        show { AgentsScreen(emptyList(), "Claude (main chat)", "") {} }
         rule.mainClock.autoAdvance = false
         rule.mainClock.advanceTimeBy(500)
-        rule.onNodeWithText("하위 에이전트가 없습니다.").assertIsDisplayed()
-        rule.onNodeWithText("실패", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("No sub-agents.").assertIsDisplayed()
+        rule.onNodeWithText("Failed", substring = true).assertDoesNotExist()
     }
 
     @Test fun listMenuAndArchiveSection() {
@@ -383,20 +383,20 @@ class ScreensTest {
                 {}, { _, _, _ -> }, {}, {}, {},
             )
         }
-        rule.onNodeWithText("아카이브 · 1").performClick()
+        rule.onNodeWithText("Archive · 1").performClick()
         rule.onNodeWithText("지난 주 정리").assertIsDisplayed()
         shot("list-archive")
         rule.onNodeWithText("디자인 리뷰").performTouchInput { longClick() }
-        rule.onNodeWithText("이름 바꾸기").assertIsDisplayed()
-        rule.onNodeWithText("아카이브").assertIsDisplayed()
-        rule.onNodeWithText("삭제").assertIsDisplayed()
+        rule.onNodeWithText("Rename").assertIsDisplayed()
+        rule.onNodeWithText("Archive").assertIsDisplayed()
+        rule.onNodeWithText("Delete").assertIsDisplayed()
         shot("list-menu")
     }
 
     @Test fun chatMenuOffersCompactOnlyWhereSupported() {
         show { ConversationMenu(true, {}, archived = false, onRename = {}, onArchive = {}, onDelete = {}, onCompact = {}) }
-        rule.onNodeWithText("컨텍스트 압축").assertIsDisplayed()
-        rule.onNodeWithText("아카이브").assertIsDisplayed()
+        rule.onNodeWithText("Compact context").assertIsDisplayed()
+        rule.onNodeWithText("Archive").assertIsDisplayed()
         shot("chat-menu")
     }
 }

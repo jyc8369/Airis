@@ -29,11 +29,11 @@ class ContextTest {
         assertNull(agentsLine(emptyList()))
         val running = Agent("a", "자료 조사", AgentState.RUNNING, started = 0)
         val done = Agent("b", "용어 정리", AgentState.DONE, started = 0, ended = 100_000)
-        assertEquals("하위 에이전트 1개 작업 중", agentsLine(listOf(running, done)))
-        assertEquals("하위 에이전트 1개", agentsLine(listOf(done)))
+        assertEquals("1 sub-agents running", agentsLine(listOf(running, done)))
+        assertEquals("1 sub-agents", agentsLine(listOf(done)))
         assertEquals(288L, agentElapsedSeconds(running, 288_000))
-        assertEquals("4분 48초", durationText(288))
-        assertEquals("30초", durationText(30))
+        assertEquals("4m 48s", durationText(288))
+        assertEquals("30s", durationText(30))
     }
 
     @Test fun archivedStayApart() {

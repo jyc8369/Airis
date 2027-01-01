@@ -41,11 +41,11 @@ private fun UsageLevel.tint(base: Color) = when (this) {
 @Composable
 fun UsageScreen(state: UsageState, onBack: () -> Unit, onRefresh: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
-        TopBar("사용량", onBack = onBack) { IconAction(Icons.Refresh, "새로고침", onRefresh) }
+        TopBar("Usage", onBack = onBack) { IconAction(Icons.Refresh, "Refresh", onRefresh) }
         when (state) {
-            UsageState.Loading -> Message("불러오는 중…", Dim)
-            UsageState.Old -> Message("이 서버는 사용량 기능이 없습니다. 서버를 업데이트해 주세요.", ErrorRed)
-            UsageState.Offline -> Message("서버에 연결할 수 없습니다. Tailscale과 주소를 확인한 뒤 새로고침을 누르세요.", ErrorRed)
+            UsageState.Loading -> Message("Loading…", Dim)
+            UsageState.Old -> Message("This server doesn't support usage. Please update the server.", ErrorRed)
+            UsageState.Offline -> Message("Can't reach the server. Check Tailscale and the address, then tap Refresh.", ErrorRed)
             is UsageState.Failed -> Message(state.message, ErrorRed)
             is UsageState.Ready -> LazyColumn(
                 Modifier.fillMaxSize(),

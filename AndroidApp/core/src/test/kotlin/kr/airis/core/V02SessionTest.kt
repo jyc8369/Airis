@@ -88,7 +88,7 @@ class V02SessionTest {
         val files = List(11) { OutgoingFile("f$it.txt", byteArrayOf(1)) }
         main { session.send(1, "", files) { done += it } }
         await { it.notice != null }
-        assertEquals("파일은 한 번에 10개까지 붙일 수 있습니다.", session.state.value.notice)
+        assertEquals("You can attach up to 10 files at once.", session.state.value.notice)
         assertEquals(listOf(false), done.toList())
         assertEquals(before, relay.requests.size)
         assertFalse(relay.requests.any { it.startsWith("POST /v1/attachments") })

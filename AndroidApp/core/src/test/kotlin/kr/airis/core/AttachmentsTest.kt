@@ -7,9 +7,9 @@ import org.junit.Test
 class AttachmentsTest {
     @Test fun countAndSizeLimits() {
         assertNull(attachmentProblem(10, listOf(1, 2)))
-        assertEquals("파일은 한 번에 10개까지 붙일 수 있습니다.", attachmentProblem(11, emptyList()))
+        assertEquals("You can attach up to 10 files at once.", attachmentProblem(11, emptyList()))
         assertNull(attachmentProblem(1, listOf(MAX_ATTACHMENT_BYTES)))
-        assertEquals("파일 하나는 20MB까지만 보낼 수 있습니다.", attachmentProblem(1, listOf(MAX_ATTACHMENT_BYTES + 1)))
+        assertEquals("Each file can be up to 20 MB.", attachmentProblem(1, listOf(MAX_ATTACHMENT_BYTES + 1)))
     }
 
     @Test fun kindsAndExtensions() {
@@ -17,12 +17,12 @@ class AttachmentsTest {
         assertEquals(AttachmentKind.PDF, attachmentKind("회의록.pdf"))
         assertEquals(AttachmentKind.OTHER, attachmentKind("data.csv"))
         assertEquals("PDF", attachmentExtension("회의록.pdf"))
-        assertEquals("파일", attachmentExtension("README"))
-        assertEquals("파일", attachmentExtension(".hidden"))
+        assertEquals("File", attachmentExtension("README"))
+        assertEquals("File", attachmentExtension(".hidden"))
     }
 
-    @Test fun sizesAreShortKorean() {
-        assertEquals("587바이트", sizeText(587))
+    @Test fun sizesAreShortEnglish() {
+        assertEquals("587 bytes", sizeText(587))
         assertEquals("1.5KB", sizeText(1536))
         assertEquals("2.0MB", sizeText(2 * 1024 * 1024))
     }

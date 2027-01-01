@@ -73,8 +73,8 @@ class DocsController(
     }
 
     private fun describe(e: Throwable): String = when {
-        e is DocsHttpException && e.status == 404 -> "서버가 문서 기능을 지원하지 않습니다"
-        else -> "연결 안 됨, 저장된 문서를 보는 중"
+        e is DocsHttpException && e.status == 404 -> "This server does not support docs"
+        else -> "Offline, showing saved docs"
     }
 
     /** One doc's content. Null if there is no saved copy. Call from an IO thread. */

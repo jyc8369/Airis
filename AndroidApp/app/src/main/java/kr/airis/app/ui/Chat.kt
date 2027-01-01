@@ -105,14 +105,14 @@ fun ChatScreen(
     val percent = contextPercent(context)
 
     Column(Modifier.fillMaxSize()) {
-        TopBar(info?.displayTitle ?: "대화", onBack, linkText(link)) {
+        TopBar(info?.displayTitle ?: "Chat", onBack, linkText(link)) {
             if (context != null && percent != null) {
                 ContextRing(percent, contextLevel(percent)) { reporting = true }
             }
             if (engine != null) {
                 Row(
                     Modifier.padding(end = 8.dp).clip(MaterialTheme.shapes.extraLarge).background(Surface1)
-                        .clickable(onClickLabel = "엔진 바꾸기") {
+                        .clickable(onClickLabel = "Change engine") {
                             // The keyboard must not stay up over the sheet.
                             focus.clearFocus()
                             onPick()
@@ -128,7 +128,7 @@ fun ChatScreen(
             }
             if (info != null) {
                 Box {
-                    IconAction(Icons.More, "더보기") { focus.clearFocus(); menu = true }
+                    IconAction(Icons.More, "More") { focus.clearFocus(); menu = true }
                     ConversationMenu(
                         expanded = menu,
                         onDismiss = { menu = false },
@@ -151,7 +151,7 @@ fun ChatScreen(
     if (switching && engine != null) {
         // Starts from the current choice, so confirming unchanged does not reset it.
         EngineSheet(
-            "엔진 바꾸기", "바꾸기", engine, models, chat.info?.model, chat.info?.effort,
+            "Change engine", "Change", engine, models, chat.info?.model, chat.info?.effort,
             onDismiss = { switching = false },
         ) { e, model, effort ->
             switching = false
@@ -165,7 +165,7 @@ fun ChatScreen(
         Dialog(onDismissRequest = { agentsOpen = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             AgentsScreen(
                 info?.agents.orEmpty(),
-                rootName = "${info?.engine?.label ?: "Claude"} (주 대화)",
+                rootName = "${info?.engine?.label ?: "Claude"} (main chat)",
                 rootSubtitle = info?.displayTitle.orEmpty(),
             ) { agentsOpen = false }
         }
@@ -176,10 +176,10 @@ fun ChatScreen(
     if (deleting && info != null) {
         AlertDialog(
             onDismissRequest = { deleting = false },
-            title = { Text("대화를 삭제할까요?") },
+            title = { Text("Delete chat?") },
             text = { Text(info.displayTitle) },
-            confirmButton = { TextButton({ deleting = false; onDelete() }) { Text("삭제", color = ErrorRed) } },
-            dismissButton = { TextButton({ deleting = false }) { Text("취소") } },
+            confirmButton = { TextButton({ deleting = false; onDelete() }) { Text("Delete", color = ErrorRed) } },
+            dismissButton = { TextButton({ deleting = false }) { Text("Cancel") } },
         )
     }
 }
@@ -229,7 +229,7 @@ private fun EntryRow(entry: Entry, load: suspend (String) -> ByteArray) {
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (entry.text.isNotBlank()) SelectionContainer { Markdown(entry.text) }
-        val note = entry.error ?: if (entry.stopped) "멈췄습니다." else if (!entry.ok) "실패했습니다." else null
+        val note = entry.error ?: if (entry.stopped) "Stopped." else if (!entry.ok) "Failed." else null
         if (note != null) StatusRow(note, if (entry.stopped) Dim else ErrorRed)
     }
 }
@@ -261,14 +261,14 @@ private fun Working(since: Long?) {
         }
     }
     val seconds = ((now - (since ?: now)) / 1000).coerceAtLeast(0)
-    Text("작업 중 · ${seconds}초", color = Dim, style = MaterialTheme.typography.bodySmall)
+    Text("Working · ${seconds}s", color = Dim, style = MaterialTheme.typography.bodySmall)
 }
 
 fun footer(chat: ChatState): String = listOfNotNull(
-    chat.model ?: "기본 모델",
+    chat.model ?: "Default model",
     chat.effort,
     chat.context?.let {
-        if (it < 1000) "컨텍스트 $it" else "컨텍스트 " + String.format(Locale.US, "%.1fk", it / 1000.0)
+        if (it < 1000) "Context $it" else "Context " + String.format(Locale.US, "%.1fk", it / 1000.0)
     },
 ).joinToString(" · ")
 
@@ -310,12 +310,12 @@ private fun Composer(
             BasicTextField(
                 draft,
                 onDraft,
-                Modifier.fillMaxWidth().heightIn(min = 44.dp, max = 160.dp).semantics { contentDescription = "메시지 입력" },
+                Modifier.fillMaxWidth().heightIn(min = 44.dp, max = 160.dp).semantics { contentDescription = "Message input" },
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = Ink),
                 cursorBrush = SolidColor(Ink),
                 decorationBox = { field ->
                     Box(Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.CenterStart) {
-                        if (draft.isEmpty()) Text(if (chat.running) "진행 중인 작업에 덧붙이기" else "메시지", color = Dim)
+                        if (draft.isEmpty()) Text(if (chat.running) "Add to the running task" else "Message Airis", color = Dim)
                         field()
                     }
                 },
@@ -325,7 +325,7 @@ private fun Composer(
                     onClick = { problem = null; picker.launch("*/*") },
                     enabled = files.size < MAX_ATTACHMENTS,
                     modifier = Modifier.size(44.dp).clip(CircleShape).background(Surface2),
-                ) { Icon(Icons.Plus, "파일 첨부", tint = Ink) }
+                ) { Icon(Icons.Plus, "Attach file", tint = Ink) }
                 Spacer(Modifier.weight(1f))
                 val text = draft.trim()
                 val hasContent = text.isNotEmpty() || files.isNotEmpty()
@@ -339,7 +339,7 @@ private fun Composer(
                     enabled = enabled,
                     modifier = Modifier.size(44.dp).clip(CircleShape).background(if (enabled) Ink else Surface2),
                 ) {
-                    Icon(if (stop) Icons.Stop else Icons.Send, if (stop) "멈춤" else "보내기", tint = if (enabled) Color.Black else Dim)
+                    Icon(if (stop) Icons.Stop else Icons.Send, if (stop) "Stop" else "Send", tint = if (enabled) Color.Black else Dim)
                 }
             }
         }
