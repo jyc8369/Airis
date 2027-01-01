@@ -22,6 +22,15 @@ class Settings(context: Context) {
 
     fun setAlwaysConnected(on: Boolean) = prefs.edit().putBoolean("always", on).apply()
 
+    /** When the update server was last asked (epoch millis), to keep checks to about once an hour. */
+    var lastUpdateCheck: Long?
+        get() = prefs.getLong("last_update_check", -1L).takeIf { it >= 0 }
+        set(value) {
+            prefs.edit().apply {
+                if (value == null) remove("last_update_check") else putLong("last_update_check", value)
+            }.apply()
+        }
+
     /** The token and server address the server last accepted; null when none is registered. */
     var pushRegistration: PushRegistration?
         get() {

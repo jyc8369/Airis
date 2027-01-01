@@ -45,6 +45,10 @@ fun SettingsScreen(
     onAlways: (Boolean) -> Unit,
     onSave: (String) -> Unit,
     pushState: PushState = PushState.NO_SERVER,
+    appVersion: String = "",
+    updateNotice: String? = null,
+    checking: Boolean = false,
+    onCheckUpdate: () -> Unit = {},
 ) {
     var server by rememberSaveable { mutableStateOf(address) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -74,6 +78,11 @@ fun SettingsScreen(
                 color = Dim, style = MaterialTheme.typography.bodySmall,
             )
             Text("푸시 알림: ${pushState.label}", color = Dim, style = MaterialTheme.typography.bodyMedium)
+            Text("현재 버전 $appVersion", color = Dim, style = MaterialTheme.typography.bodyMedium)
+            updateNotice?.let { Text(it, color = Dim, style = MaterialTheme.typography.bodySmall) }
+            TextButton(onClick = onCheckUpdate, enabled = !checking) {
+                Text(if (checking) "확인하는 중..." else "업데이트 확인")
+            }
             Button(
                 onClick = {
                     when (val parsed = ServerAddress.parse(server)) {

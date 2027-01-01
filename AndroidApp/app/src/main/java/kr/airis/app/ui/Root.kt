@@ -35,6 +35,7 @@ fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications:
     val state by app.session.state.collectAsState()
     val always by app.alwaysConnected.collectAsState()
     val push by app.pushState.collectAsState()
+    val update by app.updates.state.collectAsState()
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var usageOpen by rememberSaveable { mutableStateOf(false) }
     var docsOpen by rememberSaveable { mutableStateOf(false) }
@@ -97,6 +98,10 @@ fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications:
                         always = always,
                         canGoBack = settingsOpen,
                         pushState = push,
+                        appVersion = "${app.updates.installedName} (${app.updates.installedCode})",
+                        updateNotice = update.notice,
+                        checking = update.checking,
+                        onCheckUpdate = app.updates::checkNow,
                         onBack = { settingsOpen = false },
                         onAlways = {
                             if (it) askNotifications()
@@ -161,6 +166,10 @@ fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications:
                     onArchive = { id, archived -> app.session.setArchived(id, archived) },
                     onDocs = { docsOpen = true },
                 )
+            }
+            // Over every screen, including settings, once a newer build is downloaded.
+            app.updates.pending(update)?.let { ready ->
+                UpdateBand(ready.version) { app.updates.install(ready) }
             }
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp)) {
                 Snackbar(it, containerColor = Surface2, contentColor = Ink)

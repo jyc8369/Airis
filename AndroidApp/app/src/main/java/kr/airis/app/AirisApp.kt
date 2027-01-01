@@ -42,6 +42,9 @@ class AirisApp : Application() {
         private set
     lateinit var session: RelaySession
         private set
+    /** Checks for and installs newer Android builds from the Airis server. */
+    lateinit var updates: UpdateController
+        private set
     /** 문서 화면의 동기화와 저장본. */
     lateinit var docs: DocsController
         private set
@@ -60,6 +63,7 @@ class AirisApp : Application() {
         alwaysConnected.value = settings.alwaysConnected
         docs = DocsController(DocsStore(File(filesDir, "docs")), { settings.address }, scope)
         Notifications.createChannels(this)
+        updates = UpdateController(this, scope, settings)
         session = RelaySession(scope, onTurnFinished = { conversation, done ->
             if (!foreground.value) Notifications.finished(this, conversation, done)
         })
@@ -72,6 +76,7 @@ class AirisApp : Application() {
                 publishPushState()
                 // Re-checks the API contract and the stream at once, without waiting out a backoff.
                 session.reconnect()
+                updates.checkIfDue()
             }
 
             override fun onStop(owner: LifecycleOwner) { foreground.value = false }

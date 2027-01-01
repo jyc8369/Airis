@@ -8,6 +8,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -29,6 +32,7 @@ import kr.airis.app.ui.ConversationMenu
 import kr.airis.app.ui.EnginePicker
 import kr.airis.app.ui.SessionListScreen
 import kr.airis.app.ui.SettingsScreen
+import kr.airis.app.ui.UpdateBand
 import kr.airis.app.ui.UsageScreen
 import kr.airis.core.Agent
 import kr.airis.core.AgentState
@@ -218,6 +222,33 @@ class ScreensTest {
         rule.onNodeWithText("배터리 최적화 설정 열기").assertExists()
         assertEquals(0, saved.size)
         shot("settings")
+    }
+
+    @Test fun updateBandOverTheList() {
+        var tapped = 0
+        show {
+            Box(Modifier.fillMaxSize()) {
+                SessionListScreen(AppState(listLoaded = true, link = Link.ONLINE), {}, { _, _, _ -> }, {}, {}, {})
+                UpdateBand("0.1.2") { tapped++ }
+            }
+        }
+        rule.onNodeWithText("새 버전 0.1.2 설치").performClick()
+        assertEquals(1, tapped)
+        shot("update_band")
+    }
+
+    @Test fun settingsShowsVersionAndUpdateCheck() {
+        var checked = 0
+        show {
+            SettingsScreen(
+                "http://100.64.0.1:8788", Link.ONLINE, false, true, {}, {}, {},
+                appVersion = "0.1.2 (6)", updateNotice = "최신 버전입니다. (현재 0.1.2)", onCheckUpdate = { checked++ },
+            )
+        }
+        rule.onNodeWithText("현재 버전 0.1.2 (6)").assertIsDisplayed()
+        rule.onNodeWithText("업데이트 확인").performClick()
+        assertEquals(1, checked)
+        shot("settings_update")
     }
 
     @Test fun connectionOnlyWhenNeededAndQuietWhenIdle() {

@@ -1,5 +1,6 @@
 package kr.airis.core
 
+import java.io.File
 import java.io.IOException
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
@@ -10,6 +11,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonObject
@@ -125,6 +127,22 @@ class RelayClient(private val config: ServerConfig) {
         if (e.status == 404) Health(ok = false, version = null, api = null) else throw e
     } catch (_: IllegalArgumentException) {
         Health(ok = false, version = null, api = null)
+    }
+
+    /** GET /v1/updates. Null when the server has no update route (404), which is quietly skipped. */
+    suspend fun updates(): UpdateManifest? = try {
+        json.decodeFromString(UpdateManifest.serializer(), call(request("/v1/updates").build()))
+    } catch (e: ApiException) {
+        if (e.status == 404) null else throw e
+    }
+
+    /** GET /v1/updates/{platform} written to [dest] as it arrives, so a large APK is never held in memory. */
+    suspend fun downloadUpdate(platform: UpdatePlatform, dest: File) = withContext(Dispatchers.IO) {
+        val request = request("/v1/updates/${platform.wire}").build()
+        sharedHttp.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw error(response)
+            response.body.byteStream().use { input -> dest.outputStream().use { input.copyTo(it) } }
+        }
     }
 
     /** 구독 사용량. 404는 예전 서버라는 뜻이라 호출하는 쪽이 가려낸다. */

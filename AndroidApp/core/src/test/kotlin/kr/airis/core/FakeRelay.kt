@@ -36,6 +36,11 @@ class FakeRelay(private val pingUnitMs: Long = 1000) : AutoCloseable {
         snapshots[id] = """{"info":$info,"entries":[],"partial":"","status":null,"cursor":1}"""
     }
 
+    /** The GET /v1/updates body; null answers 404, like a server without the route. */
+    @Volatile var updates: String? = null
+    /** Files served at GET /v1/updates/{platform}; a missing one answers 404. */
+    val updateFiles = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+
     /** The /v1/usage body; null answers 404, like a server without the route. */
     @Volatile var usage: String? = SAMPLE_USAGE
     @Volatile var sendStatus = 200
@@ -76,6 +81,15 @@ class FakeRelay(private val pingUnitMs: Long = 1000) : AutoCloseable {
             path == "/v1/push/devices" && x.requestMethod != "GET" -> {
                 if (pushStatus == 200) pushDevices += "${x.requestMethod} $body"
                 reply(x, pushStatus, if (pushStatus == 200) "{}" else """{"error":"push","message":"푸시 설정이 없습니다."}""")
+            }
+            path == "/v1/updates" -> reply(x, if (updates == null) 404 else 200, updates ?: "{}")
+            path.startsWith("/v1/updates/") -> {
+                val file = updateFiles[path.removePrefix("/v1/updates/")]
+                if (file == null) reply(x, 404, "{}") else {
+                    x.responseHeaders.add("Content-Type", "application/octet-stream")
+                    x.sendResponseHeaders(200, file.size.toLong())
+                    x.responseBody.write(file)
+                }
             }
             path == "/v1/usage" -> reply(x, if (usage == null) 404 else 200, usage ?: "{}")
             path == "/v1/models" -> reply(x, if (models == null) 404 else 200, models ?: "{}")
