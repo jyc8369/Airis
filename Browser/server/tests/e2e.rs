@@ -202,11 +202,11 @@ fn write_frame(out: &mut impl Write, value: &Value) {
     out.flush().expect("flush");
 }
 
-fn start_host(dir: &Path, server_url: &str, extension_dir: &Path, responder: Option<Responder>) -> Ext {
+fn start_host(dir: &Path, server_url: &str, responder: Option<Responder>) -> Ext {
     let config = dir.join(format!("host-{}.json", std::process::id()));
     fs::write(
         &config,
-        json!({ "server": server_url, "extension_dir": extension_dir }).to_string(),
+        json!({ "server": server_url }).to_string(),
     )
     .expect("host config");
     let log = fs::File::create(dir.join("host.log")).expect("host log");
@@ -369,7 +369,6 @@ fn forwarded_request_and_response() {
     let ext = start_host(
         &dir,
         &format!("ws://127.0.0.1:{port}/host"),
-        &dir,
         Some(responder(|method, params| match method {
             "tabs" => Ok(json!({ "tabs": [{ "id": 7, "window_id": 1, "active": true, "title": "T", "url": params["url"] }] })),
             _ => Err(("BAD_REQUEST".into(), "unexpected".into())),
@@ -405,7 +404,6 @@ fn screenshot_returns_image_content() {
     let _ext = start_host(
         &dir,
         &format!("ws://127.0.0.1:{port}/host"),
-        &dir,
         Some(responder(|method, _| match method {
             "screenshot" => Ok(json!({ "data": "iVBORw0KGgo=", "mime": "image/png" })),
             _ => Err(("INTERNAL".into(), "unexpected".into())),
@@ -449,8 +447,7 @@ fn fake_update(dir: &Path, package: Value) -> (Value, Vec<Value>) {
     let port = listener.local_addr().expect("addr").port();
     listener.set_nonblocking(true).expect("nonblocking");
     let listener = runtime.block_on(async { tokio::net::TcpListener::from_std(listener).expect("tokio listener") });
-    let inst = dir.join("inst");
-    let ext = start_host(dir, &format!("ws://127.0.0.1:{port}/host"), &inst, None);
+    let ext = start_host(dir, &format!("ws://127.0.0.1:{port}/host"), None);
     let response = runtime.block_on(async {
         let (stream, _) = listener.accept().await.expect("accept host");
         let mut ws = tokio_tungstenite::accept_async(stream).await.expect("ws handshake");
@@ -471,7 +468,7 @@ fn fake_update(dir: &Path, package: Value) -> (Value, Vec<Value>) {
 }
 
 #[test]
-fn update_good_package_replaces_files_and_reloads() {
+fn update_replies_with_version_and_only_reloads() {
     let dir = test_dir("update_good");
     let src = dir.join("src");
     fs::create_dir_all(src.join("sub")).expect("src");
@@ -481,14 +478,12 @@ fn update_good_package_replaces_files_and_reloads() {
 
     let inst = dir.join("inst");
     fs::create_dir_all(&inst).expect("inst");
-    fs::write(inst.join("manifest.json"), r#"{"manifest_version":3,"version":"0.1.0"}"#).expect("old manifest");
     fs::write(inst.join("background.js"), "console.log('old');").expect("old bg");
-    fs::write(inst.join("stale.js"), "stale").expect("stale");
     let before = extension_files(&inst);
 
     let port = free_port();
     let _server = start_server(&dir, port, &src);
-    let ext = start_host(&dir, &format!("ws://127.0.0.1:{port}/host"), &inst, None);
+    let ext = start_host(&dir, &format!("ws://127.0.0.1:{port}/host"), None);
     assert!(wait_until(Duration::from_secs(20), || server_connected(port)));
     let session = initialize(port);
 
@@ -499,68 +494,28 @@ fn update_good_package_replaces_files_and_reloads() {
     let reload = ext.wait_event(Duration::from_secs(5), |v| v.get("type") == Some(&json!("reload")));
     assert!(reload.is_some(), "extension got a reload frame");
 
-    let after = extension_files(&inst);
-    let names: Vec<&str> = after.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(names, ["background.js", "manifest.json", "sub/x.js"]);
-    assert_eq!(fs::read_to_string(inst.join("background.js")).expect("bg"), "console.log('new');");
-    assert_eq!(extension_files(&dir.join("inst.prev")), before, "previous folder kept as .prev");
-}
-
-#[test]
-fn update_bad_hash_changes_nothing() {
-    let dir = test_dir("update_bad_hash");
-    let inst = dir.join("inst");
-    fs::create_dir_all(&inst).expect("inst");
-    fs::write(inst.join("manifest.json"), r#"{"version":"0.1.0"}"#).expect("manifest");
-    fs::write(inst.join("background.js"), "old").expect("bg");
-    let before = extension_files(&inst);
-
-    let good = b"new";
-    let mut bad = file("background.js", good);
-    bad["sha256"] = json!("0".repeat(64));
-    let package = json!({
-        "version": "0.2.0",
-        "files": [file("manifest.json", br#"{"version":"0.2.0"}"#), bad],
-    });
-    let (response, _) = fake_update(&dir, package);
-    assert_eq!(response["error"]["code"], json!("UPDATE_FAILED"), "{response}");
-    assert_eq!(extension_files(&inst), before);
-    assert!(!dir.join("inst.prev").exists(), "nothing backed up before verification");
-}
-
-#[test]
-fn update_dotdot_path_changes_nothing() {
-    let dir = test_dir("update_dotdot");
-    let inst = dir.join("inst");
-    fs::create_dir_all(&inst).expect("inst");
-    fs::write(inst.join("manifest.json"), r#"{"version":"0.1.0"}"#).expect("manifest");
-    let before = extension_files(&inst);
-
-    let package = json!({
-        "version": "0.2.0",
-        "files": [
-            file("manifest.json", br#"{"version":"0.2.0"}"#),
-            file("../escaped.js", b"pwned"),
-        ],
-    });
-    let (response, _) = fake_update(&dir, package);
-    assert_eq!(response["error"]["code"], json!("UPDATE_FAILED"), "{response}");
-    assert_eq!(extension_files(&inst), before);
-    assert!(!dir.join("escaped.js").exists());
+    assert_eq!(extension_files(&inst), before, "host writes nothing into the extension folder");
     assert!(!dir.join("inst.prev").exists());
+}
+
+#[test]
+fn update_without_version_fails_and_does_not_reload() {
+    let dir = test_dir("update_no_version");
+    let package = json!({ "files": [file("background.js", b"x")] });
+    let (response, seen) = fake_update(&dir, package);
+    assert_eq!(response["error"]["code"], json!("UPDATE_FAILED"), "{response}");
+    assert!(seen.iter().all(|v| v.get("type") != Some(&json!("reload"))), "{seen:?}");
+    assert!(!dir.join("inst").exists());
 }
 
 #[test]
 fn host_reconnects_after_server_restart() {
     let dir = test_dir("reconnect");
     let port = free_port();
-    let extension_dir = dir.join("inst");
-    fs::create_dir_all(&extension_dir).expect("inst");
     let mut server = start_server(&dir, port, &dir);
     let ext = start_host(
         &dir,
         &format!("ws://127.0.0.1:{port}/host"),
-        &extension_dir,
         Some(responder(|_, _| Ok(json!({ "tabs": [] })))),
     );
     assert!(wait_until(Duration::from_secs(20), || server_connected(port)));

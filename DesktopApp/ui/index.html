@@ -10,6 +10,7 @@
 <aside id="sidebar">
   <button id="new-chat" type="button">＋ 새 대화 <kbd id="new-kbd">Ctrl N</kbd></button>
   <nav id="sessions" aria-label="대화 목록"></nav>
+  <button id="docs-open" class="docs-open" type="button">문서</button>
   <div id="side-foot">
     <span id="conn">연결 안 됨</span>
     <span>
@@ -41,6 +42,26 @@
       <button id="usage-refresh" type="button">새로고침</button>
     </div>
     <div id="usage-body"></div>
+  </section>
+  <section id="docs" aria-label="문서" hidden>
+    <div id="docs-bar">
+      <button id="docs-back" type="button" hidden>‹ 뒤로</button>
+      <span id="docs-status" role="status"></span>
+      <span class="spacer"></span>
+      <button id="docs-graph-btn" type="button">그래프</button>
+      <button id="docs-refresh" type="button">새로고침</button>
+    </div>
+    <div id="docs-body">
+      <div id="docs-side">
+        <div id="docs-crumb"></div>
+        <div id="docs-list"></div>
+      </div>
+      <div id="docs-main">
+        <article id="docs-note" hidden></article>
+        <div id="docs-graph-wrap" hidden><canvas id="docs-canvas"></canvas></div>
+        <div id="docs-placeholder" class="docs-empty">문서를 고르세요.</div>
+      </div>
+    </div>
   </section>
   <div id="bottom">
     <div id="error" role="alert" hidden></div>
@@ -109,15 +130,6 @@
         <button type="button" id="update-check">업데이트 확인</button>
       </div>
     </section>
-    <section id="chrome-link" class="chrome-link" hidden>
-      <h3>Chrome 연결</h3>
-      <label class="field">확장 프로그램 폴더 <input id="chrome-path" type="text" readonly spellcheck="false"></label>
-      <div class="actions">
-        <button type="button" id="chrome-open">폴더 열기</button>
-        <button type="button" id="chrome-copy">경로 복사</button>
-      </div>
-      <p class="hint">Chrome에서 chrome://extensions → 개발자 모드 켜기 → "압축해제된 확장 프로그램을 로드합니다" → 이 폴더 선택. 개발자 모드는 켜 둡니다.</p>
-    </section>
     <div class="actions">
       <button type="button" id="settings-cancel">닫기</button>
       <button type="submit" class="primary">저장</button>
@@ -185,6 +197,8 @@
 </dialog>
 
 <script src="state.js"></script>
+<script src="graph.js"></script>
+<script src="docs.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

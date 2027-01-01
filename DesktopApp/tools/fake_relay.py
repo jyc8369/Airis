@@ -3,8 +3,9 @@
 
 메시지에 "느리게"가 있으면 멈출 때까지(최대 60초) 답을 이어 쓴다.
 """
-import argparse, hashlib, json, queue, secrets, threading, time
+import argparse, hashlib, json, os, pathlib, queue, secrets, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote
 
 lock = threading.RLock()
 convs, streams = {}, []
@@ -28,7 +29,7 @@ echo "<hi>"
 
 # 데스크톱 업데이트 시험용 파일. /v1/updates 의 sha256 과 크기가 이것과 맞아야 앱이 쓴다.
 UPDATE_FILES = {"windows": b"AIRIS-FAKE-EXE\n" * 64, "macos": b"AIRIS-FAKE-DMG\n" * 64}
-UPDATE_VERSION = "0.1.3"
+UPDATE_VERSION = "0.1.4"
 
 
 def update_manifest():
@@ -151,7 +152,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(415, {"error": "unsupported_media", "message": "형식"})
             if len(raw) > 20 * 1024 * 1024:
                 return self.reply(413, {"error": "too_large", "message": "20MB를 넘는 파일입니다."})
-            from urllib.parse import unquote
             name = unquote(self.path.split("name=", 1)[1]) if "name=" in self.path else "data"
             fid = secrets.token_hex(16)
             with lock:
@@ -190,6 +190,23 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if path == ["v1", "docs"] and self.command == "GET":
+            entries, _ = vault_index()
+            revision = hashlib.sha256("".join(f"{e['path']}\n{e['hash']}\n" for e in entries).encode()).hexdigest()
+            return self.reply(200, {"revision": revision, "files": entries})
+        if path == ["v1", "docs", "file"] and self.command == "GET":
+            rel = unquote(self.path.split("path=", 1)[1]) if "path=" in self.path else ""
+            target = vault_index()[1].get(rel)
+            if target is None:
+                return self.reply(404, {"error": "not_found", "message": "없습니다."})
+            data = target.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", DOC_TYPES.get(target.suffix.lower(), "application/octet-stream"))
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(data)
             return
@@ -310,13 +327,38 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = do_DELETE = do_PATCH = handle_any
 
 
+# 문서: 볼트 목록은 요청마다 읽는다(Relay/API.md의 "문서" 절과 같은 규칙).
+VAULT = os.environ.get("AIRIS_FAKE_VAULT") or str(pathlib.Path(__file__).resolve().parent / "docs_fixture")
+DOC_TYPES = {".md": "text/markdown; charset=utf-8", ".json": "application/json", ".png": "image/png",
+             ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
+
+
+def vault_index():
+    root = pathlib.Path(VAULT)
+    files = {}
+    if root.is_dir():
+        for p in root.rglob("*"):
+            parts = p.relative_to(root).parts
+            if any(part.startswith(".") for part in parts) or p.is_symlink() or not p.is_file():
+                continue
+            rel = "/".join(parts)
+            if rel == "airis-graph.json" or p.suffix.lower() in DOC_TYPES and p.suffix.lower() != ".json":
+                files[rel] = p
+    entries = [
+        {"path": rel, "hash": hashlib.sha256(files[rel].read_bytes()).hexdigest(),
+         "size": files[rel].stat().st_size, "modified": int(files[rel].stat().st_mtime)}
+        for rel in sorted(files)
+    ]
+    return entries, files
+
+
 parser = argparse.ArgumentParser()
 parser.add_argument("--port", type=int, default=8788)
 parser.add_argument("--flaky", action="store_true")
 parser.add_argument("--refuse", action="store_true")
 parser.add_argument("--no-models", action="store_true")
 parser.add_argument("--no-usage", action="store_true")
-# 업데이트 목록을 404로 답한다(예전 서버 흉내). 기본은 windows/macos 새 버전 0.1.3을 알린다.
+# 업데이트 목록을 404로 답한다(예전 서버 흉내). 기본은 windows/macos 새 버전 0.1.4를 알린다.
 parser.add_argument("--no-updates", action="store_true")
 # API 계약 버전. --api 0.2로 불일치를 흉내 내고, --no-api로 예전 서버(필드 없음)를 흉내 낸다.
 parser.add_argument("--api", default="0.1")

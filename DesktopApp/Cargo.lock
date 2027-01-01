@@ -25,7 +25,7 @@ dependencies = [
 
 [[package]]
 name = "airis"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "airis-core",
  "serde",
@@ -40,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "airis-core"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "futures-util",
  "pulldown-cmark",

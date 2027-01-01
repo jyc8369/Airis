@@ -25,11 +25,10 @@ struct Frame {
     c: Vec<Node>,
 }
 
-fn safe_link(url: &str) -> bool {
+fn safe_link(url: &str, wiki: bool) -> bool {
     let lower = url.to_ascii_lowercase();
-    ["http://", "https://", "mailto:"]
-        .iter()
-        .any(|p| lower.starts_with(p))
+    ["http://", "https://", "mailto:"].iter().any(|p| lower.starts_with(p))
+        || (wiki && lower.starts_with(crate::docs::WIKI_PREFIX))
 }
 
 fn push_text(out: &mut Vec<Node>, text: &str) {
@@ -40,6 +39,15 @@ fn push_text(out: &mut Vec<Node>, text: &str) {
 }
 
 pub fn parse(source: &str) -> Vec<Node> {
+    parse_with(source, false)
+}
+
+/// 문서용: 위키링크 주소(`wiki:`)도 링크로 남긴다. 화면은 그 주소를 문서 이동으로 푼다.
+pub fn parse_docs(source: &str) -> Vec<Node> {
+    parse_with(source, true)
+}
+
+fn parse_with(source: &str, wiki: bool) -> Vec<Node> {
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut stack = vec![Frame {
         t: None,
@@ -80,7 +88,7 @@ pub fn parse(source: &str) -> Vec<Node> {
                     Tag::Strong => (Some("strong"), None),
                     Tag::Strikethrough => (Some("del"), None),
                     Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
-                        if safe_link(&dest_url) {
+                        if safe_link(&dest_url, wiki) {
                             (Some("a"), Some(dest_url.to_string()))
                         } else {
                             (None, None)

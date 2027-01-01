@@ -17,6 +17,7 @@ use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
 mod browser;
+mod docs;
 mod update;
 
 #[cfg(windows)]
@@ -438,20 +439,6 @@ async fn open_saved(app: AppHandle, path: String, reveal: bool) -> Result<(), St
     }
 }
 
-/// Chrome 연결 폴더. Windows가 아니면 없다(설정 화면의 해당 항목을 숨긴다).
-#[tauri::command]
-async fn chrome_link(app: AppHandle) -> Option<String> {
-    browser::extension_dir(&app).map(|p| p.to_string_lossy().into_owned())
-}
-
-#[tauri::command]
-async fn open_extension_folder(app: AppHandle) -> Result<(), String> {
-    let dir = browser::extension_dir(&app).ok_or("이 운영체제에서는 쓸 수 없습니다.")?;
-    app.opener()
-        .open_path(dir.to_string_lossy(), None::<&str>)
-        .map_err(|_| "폴더를 열지 못했습니다.".to_string())
-}
-
 /// 업데이트 상태 (설정 화면과 띠가 읽는다).
 #[tauri::command]
 async fn update_status(app: AppHandle) -> update::Status {
@@ -570,11 +557,16 @@ fn main() {
             attachment_bytes,
             save_attachment,
             open_saved,
-            chrome_link,
-            open_extension_folder,
             update_status,
             check_update,
             apply_update,
+            docs::docs_status,
+            docs::docs_sync,
+            docs::docs_list,
+            docs::docs_note,
+            docs::docs_resolve,
+            docs::docs_image,
+            docs::docs_graph,
         ])
         .run(tauri::generate_context!())
         .expect("Airis를 시작할 수 없습니다");

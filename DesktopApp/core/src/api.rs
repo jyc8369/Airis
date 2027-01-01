@@ -56,6 +56,22 @@ pub fn normalize_server(input: &str) -> Result<String, Error> {
     Ok(url.as_str().trim_end_matches('/').to_string())
 }
 
+/// 쿼리 값용 퍼센트 인코딩. 글자 그대로 둘 것은 ASCII 영숫자와 `-._~`뿐이다.
+fn percent_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// 문서 한 파일의 상한(바이트).
+const MAX_DOC_BYTES: u64 = 64 * 1024 * 1024;
+
 #[derive(Clone)]
 pub struct Api {
     base: String,
@@ -257,6 +273,43 @@ impl Api {
             .json()
             .await
             .map_err(|_| Error::Refused("서버의 답을 읽을 수 없습니다.".into()))
+    }
+
+    /// 문서 목록 (GET /v1/docs). 404는 문서 기능이 없는 서버다.
+    pub async fn docs_manifest(&self) -> Result<crate::docs::Manifest, Error> {
+        let response = self
+            .http
+            .get(format!("{}/v1/docs", self.base))
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(|_| Error::Offline)?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Err(Error::Missing);
+        }
+        let text = check(response).await?.text().await.map_err(|_| Error::Offline)?;
+        serde_json::from_str(&text).map_err(|_| Error::Refused("문서 목록을 읽을 수 없습니다.".into()))
+    }
+
+    /// 문서 파일 하나 (GET /v1/docs/file). 경로는 쿼리로 퍼센트 인코딩한다.
+    pub async fn docs_file(&self, path: &str) -> Result<Vec<u8>, Error> {
+        // 서버는 `+`를 글자 그대로 읽으므로 공백은 %20으로 쓴다(폼 인코딩 금지).
+        let response = self
+            .http
+            .get(format!("{}/v1/docs/file?path={}", self.base, percent_encode(path)))
+            .timeout(Duration::from_secs(120))
+            .send()
+            .await
+            .map_err(|_| Error::Offline)?;
+        let response = check(response).await?;
+        if response.content_length().is_some_and(|n| n > MAX_DOC_BYTES) {
+            return Err(Error::Refused("문서 파일이 너무 큽니다.".into()));
+        }
+        let bytes = response.bytes().await.map_err(|_| Error::Offline)?;
+        if bytes.len() as u64 > MAX_DOC_BYTES {
+            return Err(Error::Refused("문서 파일이 너무 큽니다.".into()));
+        }
+        Ok(bytes.to_vec())
     }
 
     /// 올린 파일을 내려받는다. 한도보다 크면 거절한다.

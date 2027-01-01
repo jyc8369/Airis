@@ -2,7 +2,6 @@
 //! stdout carries only protocol frames; logs go to stderr.
 
 mod link;
-mod update;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -17,15 +16,14 @@ pub const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_INBOUND: usize = 64 * 1024 * 1024;
 const NATIVE_HOST_NAME: &str = "app.airis.browser";
 
+/// `airis-browser-host.json`. Older configs may still carry `extension_dir`; it is ignored.
 #[derive(Deserialize)]
 struct FileConfig {
     server: String,
-    extension_dir: String,
 }
 
 pub struct Config {
     pub server: String,
-    pub extension_dir: PathBuf,
 }
 
 fn load_config() -> Result<Config, String> {
@@ -40,10 +38,7 @@ fn load_config() -> Result<Config, String> {
     if !file.server.starts_with("ws://") {
         return Err("server must be a ws:// URL".to_string());
     }
-    if file.extension_dir.trim().is_empty() {
-        return Err("extension_dir is empty".to_string());
-    }
-    Ok(Config { server: file.server, extension_dir: PathBuf::from(file.extension_dir) })
+    Ok(Config { server: file.server })
 }
 
 /// Encode one Native Messaging frame: 4-byte little-endian length, then UTF-8 JSON.

@@ -8,7 +8,7 @@ Design rule from the owner: the agent has full control of every tab. No approval
 Env:
 - `AIRIS_BROWSER_BIND` (default `127.0.0.1:8790`); only loopback or Tailscale (100.64.0.0/10, fd7a:115c:a1e0::/48) addresses, otherwise refuse to start.
 - `AIRIS_BROWSER_HOST_IPS` comma-separated peer IPs allowed on `/host` (loopback always allowed).
-- `AIRIS_BROWSER_EXTENSION_DIR` folder holding the current extension (source of `update`).
+- `AIRIS_BROWSER_EXTENSION_DIR` folder holding the current extension (source of the `update` package; the host does not write it).
 
 Any request carrying an `Origin` header is refused (403).
 - `GET /health` -> `{"ok":true,"protocol":"0.1","connected":bool,"extension_version":string|null}`
@@ -32,7 +32,7 @@ Native host name: `app.airis.browser`.
 - Host exits when stdin closes. It reconnects to the server with backoff (1 s up to 30 s).
 
 Host config: JSON file `airis-browser-host.json` next to the executable, path overridable with env `AIRIS_BROWSER_HOST_CONFIG`:
-`{"server":"ws://<server-tailscale-ip>:8790/host","extension_dir":"C:\\...\\extension"}`
+`{"server":"ws://<server-tailscale-ip>:8790/host"}`. Older configs that still have `extension_dir` load fine; the field is ignored.
 Chrome passes the caller origin as argv[1]; the host ignores extra arguments.
 
 ## Tools (stage 1)
@@ -44,10 +44,10 @@ Chrome passes the caller origin as argv[1]; the host ignores extra arguments.
 - `screenshot` `{tab_id?}` -> extension returns `{data:"<base64 png>",mime:"image/png"}`; server turns it into MCP image content
 - `darkmode` `{tab_id?, action:"on"|"off"|"status", scope?:"site"|"all"}` (default scope "all") -> `{enabled, site, site_excluded}`. `all` is the global switch; `site` adds/removes the tab's hostname from the excluded list.
 - `screenshot` also takes `light?: boolean`: turn dark mode off in that tab only, wait for repaint, capture, turn it back on.
-- `update` `{}` -> `{version}` (handled by the host, never forwarded to the extension)
+- `update` `{}` -> `{version}` (handled by the host, never forwarded to the extension). The host writes no files: the extension loads from its shared folder, so the host only sends `reload` and answers with the package's version.
 
-For `update` the server puts the package into params: `{"package":{"version":"<manifest version>","files":[{"path":"background.js","sha256":"<hex>","data":"<base64>"}]}}`.
-Host: reject absolute paths, `..`, backslashes, drive letters; verify every sha256 before touching anything; copy `extension_dir` to `<extension_dir>.prev`; write files in place (do not rename the folder, Chrome holds it); delete files not in the package; reply; then send `{"type":"reload"}` to the extension. On failure restore from `.prev` and reply `UPDATE_FAILED`.
+For `update` the server puts the package into params: `{"package":{"version":"<manifest version>","files":[...]}}`.
+Host: if `package.version` is a non-empty string, reply `{"version":<package.version>}` and then send `{"type":"reload"}` to the extension. Otherwise reply `UPDATE_FAILED`. The files in the package are not written anywhere.
 
 ## Error codes
 `NOT_CONNECTED`, `TIMEOUT`, `PROTOCOL_MISMATCH`, `NO_TAB`, `BLOCKED_PAGE` (chrome://, web store: Chrome refuses the debugger), `DIALOG_OPEN`, `TAB_TAKEN`, `STALE_REF`, `STOPPED`, `UPDATE_FAILED`, `BAD_REQUEST`, `INTERNAL`.

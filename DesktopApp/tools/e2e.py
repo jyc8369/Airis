@@ -90,9 +90,9 @@ try:
     js("document.getElementById('server').value=arguments[0];"
        "document.getElementById('settings-form').requestSubmit()", server)
     wait("document.getElementById('conn').textContent.includes('연결됨')", "저장 후 연결")
-    # 업데이트 띠: 새 버전 0.1.3을 받아 검증해 두고 "다시 시작" 단추를 보인다. 리눅스에서는 실제로 바꾸지 않아 안내가 뜬다.
-    wait("document.getElementById('update-current').textContent === '0.1.2'", "설정용 현재 버전 0.1.2")
-    wait("!document.getElementById('update-band').hidden && document.getElementById('update-apply').textContent === '새 버전 0.1.3로 다시 시작'", "업데이트 띠: 새 버전 다시 시작 단추")
+    # 업데이트 띠: 새 버전 0.1.4을 받아 검증해 두고 "다시 시작" 단추를 보인다. 리눅스에서는 실제로 바꾸지 않아 안내가 뜬다.
+    wait("document.getElementById('update-current').textContent === '0.1.3'", "설정용 현재 버전 0.1.3")
+    wait("!document.getElementById('update-band').hidden && document.getElementById('update-apply').textContent === '새 버전 0.1.4로 다시 시작'", "업데이트 띠: 새 버전 다시 시작 단추")
     js("document.getElementById('update-apply').click()")
     wait("document.getElementById('update-band-text').textContent.includes('이 운영체제에서는 자동으로 바꾸지 않습니다')", "다시 시작 실패는 띠에 안내")
     shot("update")
@@ -220,8 +220,39 @@ try:
     js("document.getElementById('confirm-ok').click()")
     wait("document.querySelectorAll('#sessions .session').length === 1", "삭제")
 
+    # 문서: 받기, 폴더, 읽기, 위키링크, 그림, 그래프 (fake_relay의 볼트 복사본)
+    def click_row(text):
+        js(f"[...document.querySelectorAll('#docs-list .docs-row')].find(b=>b.textContent.includes({json.dumps(text)})).click()")
+    js("document.getElementById('docs-open').click()")
+    wait("document.getElementById('docs-status').textContent.includes('방금 받음') && document.querySelector('#docs-list .docs-cards')", "문서: 받고 첫 화면")
+    wait("document.querySelector('#docs-list .docs-cards').textContent.includes('진행 중') && [...document.querySelectorAll('#docs-list .docs-row-name')].some(x=>x.textContent==='10 System')", "문서: 바로가기와 폴더")
+    shot("docs-home")
+    click_row("00 Home")
+    click_row("Airis")
+    wait("document.querySelector('#docs-note .docs-title').textContent === 'Airis'", "문서: 노트 열기")
+    wait("document.querySelector('#docs-note .docs-table table') && document.querySelector('#docs-note pre')", "문서: 표와 코드 블록")
+    wait("!document.getElementById('docs-note').textContent.includes('node_size') && !document.getElementById('docs-note').textContent.includes('parent:')", "문서: 머리말 숨김")
+    wait("document.querySelector('#docs-note .docs-image img') && document.querySelector('#docs-note .docs-image img').src.startsWith('blob:')", "문서: 그림")
+    js("[...document.querySelectorAll('#docs-note a.wiki')].find(a=>a.textContent==='없는 문서').click()")
+    wait("document.getElementById('docs-status').textContent.includes('찾을 수 없습니다')", "문서: 없는 위키링크는 알림")
+    js("[...document.querySelectorAll('#docs-note a.wiki')].find(a=>a.textContent==='보류 문서').click()")
+    wait("document.querySelector('#docs-note .docs-title').textContent === '보류' && document.querySelectorAll('#docs-note img').length === 0", "문서: 위키링크로 이동")
+    wait("document.querySelector('#docs-note').textContent.includes('<img src=x onerror=alert(1)>')", "문서: HTML은 글자로")
+    js("document.getElementById('docs-back').click()")
+    wait("document.querySelector('#docs-note .docs-title').textContent === 'Airis'", "문서: 뒤로 가기")
+    shot("docs-note")
+    js("document.getElementById('docs-graph-btn').click()")
+    wait("!document.getElementById('docs-graph-wrap').hidden && document.getElementById('docs-canvas').width > 0", "문서: 그래프 그리기")
+    shot("docs-graph")
+    js("document.getElementById('docs-open').click()")
+    wait("document.getElementById('docs').hidden && !document.getElementById('scroll').hidden", "문서를 닫으면 대화 화면")
+
     relay.kill(); relay.wait()
     wait("document.getElementById('conn').textContent.includes('다시 연결')", "서버가 죽으면 표시")
+    js("document.getElementById('docs-open').click()")
+    wait("document.getElementById('docs-status').textContent.includes('연결 안 됨, 저장된 문서를 보는 중')"
+         " && [...document.querySelectorAll('#docs-list .docs-row-name')].some(x=>x.textContent==='Airis')", "문서: 연결이 끊기면 저장본을 보임")
+    js("document.getElementById('docs-open').click()")
     relay = subprocess.Popen([sys.executable, str(ROOT / "tools/fake_relay.py"), "--port", server.rsplit(":", 1)[1]],
                              stdout=subprocess.PIPE, text=True)
     relay.stdout.readline()

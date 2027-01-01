@@ -11,7 +11,6 @@ pub const HOST_NAME: &str = "app.airis.browser";
 pub const HOST_EXE: &str = "airis-browser-host.exe";
 pub const HOST_CONFIG: &str = "airis-browser-host.json";
 pub const NATIVE_MANIFEST: &str = "app.airis.browser.json";
-pub const EXTENSION_DIR: &str = "extension";
 /// 브라우저 도구 서버(airis-browser)의 호스트 연결 포트. 릴레이 서버와 같은 호스트에 있다.
 pub const BROWSER_PORT: u16 = 8790;
 
@@ -34,13 +33,9 @@ pub fn host_ws_url(server: &str) -> Result<String, String> {
     Ok(format!("ws://{host}:{BROWSER_PORT}/host"))
 }
 
-/// 호스트가 읽는 `airis-browser-host.json`.
-pub fn host_config_json(ws_url: &str, extension_dir: &Path) -> String {
-    json!({
-        "server": ws_url,
-        "extension_dir": extension_dir.to_string_lossy(),
-    })
-    .to_string()
+/// 호스트가 읽는 `airis-browser-host.json`. 확장 폴더는 적지 않는다(확장은 공유 폴더에서 직접 읽는다).
+pub fn host_config_json(ws_url: &str) -> String {
+    json!({ "server": ws_url }).to_string()
 }
 
 /// Chrome 네이티브 메시징 매니페스트. 이 확장만 호스트를 부를 수 있다.
@@ -53,39 +48,6 @@ pub fn native_manifest_json(host_exe: &Path, extension_id: &str) -> String {
         "allowed_origins": [format!("chrome-extension://{extension_id}/")],
     })
     .to_string()
-}
-
-/// `0.1.10` 같은 점 구분 숫자 버전. 숫자가 아니면 `None`.
-pub fn parse_version(version: &str) -> Option<Vec<u64>> {
-    version
-        .trim()
-        .split('.')
-        .map(|part| part.parse::<u64>().ok())
-        .collect()
-}
-
-/// 확장 `manifest.json`의 `version`.
-pub fn manifest_version(manifest: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(manifest).ok()?;
-    value["version"].as_str().map(str::to_string)
-}
-
-/// 번들 버전이 설치된 버전보다 새로운가. 설치본이 없거나 읽을 수 없으면 새로운 것으로 본다.
-/// 번들 버전을 읽을 수 없으면 덮어쓰지 않는다.
-pub fn is_newer(bundled: &str, installed: Option<&str>) -> bool {
-    let Some(bundled) = parse_version(bundled) else {
-        return false;
-    };
-    let Some(installed) = installed.and_then(parse_version) else {
-        return true;
-    };
-    let len = bundled.len().max(installed.len());
-    let pad = |v: &[u64]| -> Vec<u64> {
-        let mut out = v.to_vec();
-        out.resize(len, 0);
-        out
-    };
-    pad(&bundled) > pad(&installed)
 }
 
 /// 파일 내용이 다를 때만 쓴다. 현재 내용이 없으면 쓴다.
@@ -114,12 +76,10 @@ mod tests {
     }
 
     #[test]
-    fn host_config_round_trips_windows_paths() {
-        let dir = Path::new(r"C:\Users\me\AppData\Local\Airis\browser\extension");
-        let text = host_config_json("ws://100.64.0.1:8790/host", dir);
+    fn host_config_has_only_the_server() {
+        let text = host_config_json("ws://100.64.0.1:8790/host");
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(value["server"], "ws://100.64.0.1:8790/host");
-        assert_eq!(value["extension_dir"], r"C:\Users\me\AppData\Local\Airis\browser\extension");
+        assert_eq!(value, json!({ "server": "ws://100.64.0.1:8790/host" }));
     }
 
     #[test]
@@ -136,26 +96,6 @@ mod tests {
     fn browser_dir_sits_under_airis() {
         let dir = browser_dir(Path::new("/local"));
         assert_eq!(dir, Path::new("/local/Airis/browser"));
-    }
-
-    #[test]
-    fn version_compares_numerically() {
-        assert!(is_newer("0.1.10", Some("0.1.9")));
-        assert!(!is_newer("0.1.9", Some("0.1.10")));
-        assert!(!is_newer("0.1.0", Some("0.1.0")));
-        assert!(is_newer("0.2", Some("0.1.9")));
-        assert!(!is_newer("0.1", Some("0.1.0")));
-        assert!(is_newer("0.1.0", None));
-        assert!(is_newer("0.1.0", Some("garbage")));
-        assert!(!is_newer("garbage", Some("0.1.0")));
-        assert!(!is_newer("garbage", None));
-    }
-
-    #[test]
-    fn manifest_version_reads_version_field() {
-        assert_eq!(manifest_version(r#"{"version":"0.1.0"}"#).as_deref(), Some("0.1.0"));
-        assert_eq!(manifest_version("{}"), None);
-        assert_eq!(manifest_version("not json"), None);
     }
 
     #[test]

@@ -19,11 +19,9 @@ dependencies = [
 name = "airis-browser-host"
 version = "0.1.0"
 dependencies = [
- "base64",
  "futures-util",
  "serde",
  "serde_json",
- "sha2",
  "tokio",
  "tokio-tungstenite",
 ]

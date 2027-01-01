@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::{Config, HOST_VERSION, encode, update};
+use crate::{Config, HOST_VERSION, encode};
 
 const MAX_FRAME: usize = 1_000_000;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -41,7 +41,7 @@ pub async fn run(
                 backoff = BACKOFF_START;
                 eprintln!("airis-browser-host: connected to {}", config.server);
                 send_ext(&ext_out, json!({ "type": "server", "connected": true }));
-                let ended = session(ws, &hello, &config, &mut ext_in, &ext_out).await;
+                let ended = session(ws, &hello, &mut ext_in, &ext_out).await;
                 send_ext(&ext_out, json!({ "type": "server", "connected": false }));
                 if let Ended::Extension = ended {
                     return;
@@ -82,7 +82,6 @@ fn send_ext(ext_out: &mpsc::UnboundedSender<Vec<u8>>, value: Value) {
 async fn session(
     ws: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
     hello: &Value,
-    config: &Config,
     ext_in: &mut mpsc::UnboundedReceiver<Value>,
     ext_out: &mpsc::UnboundedSender<Vec<u8>>,
 ) -> Ended {
@@ -94,7 +93,7 @@ async fn session(
         tokio::select! {
             next = stream.next() => match next {
                 Some(Ok(Message::Text(text))) => {
-                    let (reply, reload) = handle_server_frame(text.as_str(), config, ext_out).await;
+                    let (reply, reload) = handle_server_frame(text.as_str(), ext_out).await;
                     if let Some(reply) = reply
                         && sink.send(Message::Text(reply.into())).await.is_err()
                     {
@@ -129,7 +128,7 @@ async fn session(
 }
 
 /// Handle one frame from the server. Returns the reply text, and whether to send a reload to the extension afterwards.
-async fn handle_server_frame(text: &str, config: &Config, ext_out: &mpsc::UnboundedSender<Vec<u8>>) -> (Option<String>, bool) {
+async fn handle_server_frame(text: &str, ext_out: &mpsc::UnboundedSender<Vec<u8>>) -> (Option<String>, bool) {
     let Ok(value) = serde_json::from_str::<Value>(text) else {
         eprintln!("airis-browser-host: ignoring invalid JSON from server");
         return (None, false);
@@ -143,15 +142,17 @@ async fn handle_server_frame(text: &str, config: &Config, ext_out: &mpsc::Unboun
     let method = value.get("method").and_then(Value::as_str).unwrap_or_default().to_string();
 
     if method == "update" {
-        let package = value.get("params").and_then(|p| p.get("package")).cloned().unwrap_or(Value::Null);
-        let dir = config.extension_dir.clone();
-        let outcome = tokio::task::spawn_blocking(move || update::install(&dir, &package))
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()));
-        return match outcome {
-            Ok(version) => (Some(json!({ "type": "response", "id": id, "result": { "version": version } }).to_string()), true),
-            Err(message) => (
-                Some(json!({ "type": "response", "id": id, "error": { "code": "UPDATE_FAILED", "message": message } }).to_string()),
+        // The extension loads its files from the shared folder itself. The host only asks it to reload.
+        let version = value
+            .get("params")
+            .and_then(|p| p.get("package"))
+            .and_then(|p| p.get("version"))
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty());
+        return match version {
+            Some(version) => (Some(json!({ "type": "response", "id": id, "result": { "version": version } }).to_string()), true),
+            None => (
+                Some(error_reply(&id, "UPDATE_FAILED", "the package has no version")),
                 false,
             ),
         };

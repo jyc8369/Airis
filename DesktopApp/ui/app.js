@@ -25,6 +25,7 @@
   let tab = "claude"; // 모델 선택 창에서 보고 있는 엔진 (누르기만 해서는 적용되지 않는다)
   let sending = false;
   let usageOpen = false; // 사용량 화면이 떠 있는지
+  let docsOpen = false; // 문서 화면이 떠 있는지 (docs.js가 알린다)
   let usageTicket = 0; // 늦게 온 사용량 응답은 버린다
   let usageProviders = null; // 대화 화면 위의 사용량 줄
   let blocked = null; // API 계약 버전이 맞지 않을 때 서버가 보낸 값
@@ -354,7 +355,7 @@
     const ring = $("ring");
     ring.replaceChildren();
     ring.className = "ring " + Airis.contextLevel(pct);
-    ring.hidden = pct == null || usageOpen;
+    ring.hidden = pct == null || usageOpen || docsOpen;
     if (pct == null) return;
     const size = 36;
     const r = (size - 3) / 2;
@@ -423,7 +424,7 @@
     const c = current();
     const engine = c ? c.engine : draft.engine;
     const running = !!c && store.isRunning(c.id);
-    if (!usageOpen) $("title").textContent = c ? c.title || "새 대화" : "새 대화";
+    if (!usageOpen && !docsOpen) $("title").textContent = c ? c.title || "새 대화" : "새 대화";
     $("engine-name").textContent = ENGINES[engine];
     $("engine-chip").firstElementChild.className = "dot " + engine;
     $("send").textContent = running ? "■" : "↑";
@@ -438,7 +439,7 @@
     if (context && context.used != null) parts.push("컨텍스트 " + (context.used >= 1000 ? (context.used / 1000).toFixed(1) + "k" : context.used));
     $("meta").textContent = parts.join(" · ");
     renderRing();
-    $("chat-more").hidden = !c || usageOpen;
+    $("chat-more").hidden = !c || usageOpen || docsOpen;
     renderAgentsLine();
     renderUsageLine();
   }
@@ -446,7 +447,7 @@
   // ---- 하위 에이전트 줄과 패널 ----
   function renderAgentsLine() {
     const c = current();
-    const agents = c && !usageOpen ? c.agents || [] : [];
+    const agents = c && !usageOpen && !docsOpen ? c.agents || [] : [];
     const line = $("agents-line");
     line.hidden = !agents.length;
     if (!agents.length) return;
@@ -499,7 +500,7 @@
 
   function renderUsageLine() {
     const line = $("usage-line");
-    const show = !usageOpen && !!usageProviders;
+    const show = !usageOpen && !docsOpen && !!usageProviders;
     line.hidden = !show;
     if (!show) return;
     line.replaceChildren();
@@ -1219,6 +1220,7 @@
   }
 
   function openUsage() {
+    if (window.AirisDocs && AirisDocs.isOpen()) AirisDocs.close();
     showError("");
     usageOpen = true;
     closePicker();
@@ -1242,6 +1244,23 @@
   }
 
   $("open-usage").addEventListener("click", () => (usageOpen ? leaveUsage() : openUsage()));
+
+  // 문서 화면이 뜨면 대화 화면을 가리고, 닫히면 되돌린다(docs.js가 알린다).
+  document.addEventListener("docs-open", () => {
+    docsOpen = true;
+    $("scroll").hidden = true;
+    $("bottom").hidden = true;
+    $("usage").hidden = true;
+    renderControls();
+    renderUsageLine();
+  });
+  document.addEventListener("docs-close", () => {
+    docsOpen = false;
+    $("scroll").hidden = false;
+    $("bottom").hidden = false;
+    renderControls();
+    renderUsageLine();
+  });
   $("usage-refresh").addEventListener("click", () => loadUsage(true));
   // 앱이 다시 앞으로 올 때만 새로 읽는다. 주기적으로 묻지 않는다.
   // 앞으로 돌아올 때마다 API 버전과 연결을 다시 확인한다.
@@ -1303,31 +1322,11 @@
     $("server").value = s.server;
     $("settings-error").textContent = message || "";
     $("settings-error").hidden = !message;
-    const folder = await invoke("chrome_link").catch(() => null);
-    $("chrome-link").hidden = !folder;
-    $("chrome-path").value = folder || "";
     renderUpdate(await invoke("update_status").catch(() => null));
     if (!$("settings").open) $("settings").showModal();
   }
   $("open-settings").addEventListener("click", () => openSettings());
   $("settings-cancel").addEventListener("click", () => $("settings").close());
-  $("chrome-open").addEventListener("click", async () => {
-    try {
-      await invoke("open_extension_folder");
-    } catch (err) {
-      $("settings-error").textContent = err;
-      $("settings-error").hidden = false;
-    }
-  });
-  $("chrome-copy").addEventListener("click", async () => {
-    const field = $("chrome-path");
-    try {
-      await navigator.clipboard.writeText(field.value);
-    } catch {
-      field.select();
-      document.execCommand("copy");
-    }
-  });
   $("settings-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
