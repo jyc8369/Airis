@@ -27,6 +27,12 @@ public struct GraphConfig: Equatable, Sendable {
     }
 
     /// 깨진 항목은 그 항목만 버린다. 파일 전체가 JSON으로 깨졌으면 nil.
+    /// 바로가기 점 색: 폴더 규칙 가운데 `folders` 이름과 맞는 첫 규칙. 설정이 없거나 맞는 게 없으면 `fallback`.
+    public static func shortcutColor(_ config: GraphConfig?, folders: [String], fallback: String) -> String {
+        guard let config else { return fallback }
+        return config.folders.first(where: { folders.contains($0.match) })?.color ?? fallback
+    }
+
     public static func parse(_ data: Data?) -> GraphConfig? {
         guard let data, let raw = try? JSONDecoder().decode(Raw.self, from: data) else { return nil }
         let folders = (raw.folders ?? []).compactMap { f -> FolderRule? in
@@ -91,6 +97,8 @@ public struct DocGraph: Equatable, Sendable {
     }
 
     public static let ringStep: CGFloat = 70
+    /// 세로로 늘린 타원 배치. 화면이 세로로 긴 점에 맞춘다.
+    public static let ellipseY: CGFloat = 1.6
 
     /// notes: 볼트 경로와 본문 전체(머리말 포함)
     public static func build(notes: [(path: String, source: String)], config: GraphConfig?) -> DocGraph {
@@ -178,7 +186,7 @@ public struct DocGraph: Equatable, Sendable {
         func place(_ u: Int, _ a0: CGFloat, _ a1: CGFloat) {
             let mid = (a0 + a1) / 2
             let r = CGFloat(depth[u]) * Self.ringStep
-            nodes[u].position = CGPoint(x: cos(mid) * r, y: sin(mid) * r)
+            nodes[u].position = CGPoint(x: cos(mid) * r, y: sin(mid) * r * Self.ellipseY)
             nodes[u].linked = true
             var start = a0
             let total = CGFloat(max(leaves[u], 1))
@@ -196,7 +204,7 @@ public struct DocGraph: Equatable, Sendable {
         let outer = CGFloat(maxDepth + 1) * Self.ringStep + 40
         for (k, i) in loose.enumerated() {
             let angle = 2 * CGFloat.pi * CGFloat(k) / CGFloat(max(loose.count, 1))
-            nodes[i].position = CGPoint(x: cos(angle) * outer, y: sin(angle) * outer)
+            nodes[i].position = CGPoint(x: cos(angle) * outer, y: sin(angle) * outer * Self.ellipseY)
         }
     }
 }

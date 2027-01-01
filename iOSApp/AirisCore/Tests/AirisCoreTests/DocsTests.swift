@@ -293,7 +293,7 @@ final class DocsTests: XCTestCase {
         let airis = g1.nodes.first { $0.name == "Airis" }!
         XCTAssertEqual(airis.position, .zero)
         let c = g1.nodes.first { $0.name == "C" }!
-        XCTAssertEqual(hypot(c.position.x, c.position.y), DocGraph.ringStep * 2, accuracy: 0.01)
+        XCTAssertEqual(hypot(c.position.x, c.position.y / DocGraph.ellipseY), DocGraph.ringStep * 2, accuracy: 0.01)
         let loose = g1.nodes.first { $0.name == "고립" }!
         XCTAssertFalse(loose.linked)
         XCTAssertGreaterThan(hypot(loose.position.x, loose.position.y), DocGraph.ringStep * 2)
@@ -303,5 +303,88 @@ final class DocsTests: XCTestCase {
         let g = DocGraph.build(notes: [], config: nil)
         XCTAssertTrue(g.nodes.isEmpty)
         XCTAssertTrue(g.edges.isEmpty)
+    }
+
+    // MARK: 이름표
+
+    func testLabelWidthAndTruncation() {
+        XCTAssertLessThan(DocLabels.width("MCP"), DocLabels.width("Airis 앱"))
+        XCTAssertEqual(DocLabels.width(String(repeating: "가", count: 40)), DocLabels.maxWidth)
+        XCTAssertEqual(DocLabels.display("짧은"), "짧은")
+        let long = DocLabels.display(String(repeating: "나", count: 40))
+        XCTAssertTrue(long.hasSuffix("…"))
+        XCTAssertLessThanOrEqual(DocLabels.width(long), DocLabels.maxWidth)
+    }
+
+    func testPickKeepsFirstAndDropsOverlaps() {
+        let a = CGRect(x: 0, y: 0, width: 50, height: 10)
+        let b = CGRect(x: 40, y: 0, width: 50, height: 10)
+        let c = CGRect(x: 0, y: 20, width: 50, height: 10)
+        XCTAssertEqual(DocLabels.pick([a, b, c]), [0, 2])
+    }
+
+    func testOrderPutsSelectedThenBiggerThenName() {
+        let nodes = [
+            DocGraphNode(name: "나", path: "나.md", color: "#000000", size: 15, radius: 4, position: .zero, linked: true),
+            DocGraphNode(name: "다", path: "다.md", color: "#000000", size: 60, radius: 8, position: .zero, linked: true),
+            DocGraphNode(name: "가", path: "가.md", color: "#000000", size: 15, radius: 4, position: .zero, linked: true),
+        ]
+        XCTAssertEqual(DocLabels.order(nodes, selected: nil), [1, 2, 0])
+        XCTAssertEqual(DocLabels.order(nodes, selected: 0), [0, 1, 2])
+    }
+
+    func testZoomRevealsHiddenLabels() {
+        let nodes = [
+            DocGraphNode(name: "큰점", path: "a.md", color: "#000000", size: 60, radius: 8, position: .zero, linked: true),
+            DocGraphNode(name: "작은점", path: "b.md", color: "#000000", size: 15, radius: 4, position: .zero, linked: true),
+        ]
+        let near = DocLabels.visible(nodes, screen: [CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 0)], selected: nil)
+        XCTAssertTrue(near.contains(0), "큰 점 이름은 남는다")
+        XCTAssertEqual(DocLabels.placements(nodes, screen: [CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 0)], selected: nil)[1], .right, "아래와 위가 막히면 오른쪽에 둔다")
+        let far = DocLabels.visible(nodes, screen: [CGPoint(x: 0, y: 0), CGPoint(x: 300, y: 0)], selected: nil)
+        XCTAssertEqual(far, [0, 1], "떨어지면 두 이름 모두 나온다")
+        let picked = DocLabels.visible(nodes, screen: [CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 0)], selected: 1)
+        XCTAssertTrue(picked.contains(1), "강조한 점 이름은 항상 보인다")
+    }
+
+    func testShortcutColorFollowsGraphConfigOrFallsBack() {
+        let config = GraphConfig.parse(Data(##"{"folders":[{"match":"진행 중","color":"#123456"}]}"##.utf8))
+        XCTAssertEqual(GraphConfig.shortcutColor(config, folders: ["진행 중"], fallback: "#E0AA1E"), "#123456")
+        XCTAssertEqual(GraphConfig.shortcutColor(config, folders: ["계획", "40 Roadmap"], fallback: "#8B6CF6"), "#8B6CF6")
+        XCTAssertEqual(GraphConfig.shortcutColor(nil, folders: ["진행 중"], fallback: "#E0AA1E"), "#E0AA1E")
+    }
+
+    func testLabelDoesNotCoverAnotherDot() {
+        let nodes = [
+            DocGraphNode(name: "가", path: "가.md", color: "#000000", size: 60, radius: 8, position: .zero, linked: true),
+            DocGraphNode(name: "나", path: "나.md", color: "#000000", size: 15, radius: 4, position: .zero, linked: true),
+        ]
+        // "가" 이름표 바로 아래에 "나" 점이 있으면 "가" 이름표는 숨긴다(강조 전).
+        let under = DocLabels.placements(nodes, screen: [CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 18)], selected: nil)
+        XCTAssertEqual(under[0], .above, "아래가 막히면 위를 쓴다")
+        XCTAssertNotNil(under[1])
+        let picked = DocLabels.placements(nodes, screen: [CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 18)], selected: 0)
+        XCTAssertEqual(picked[0], .below, "강조한 점의 이름표는 항상 아래에 보인다")
+    }
+
+    func testFourSidesFillAroundADot() {
+        // 가운데 큰 점 둘레를 작은 점들이 둘러싸면, 넷째 자리까지 쓴다.
+        let big = DocGraphNode(name: "중심", path: "c.md", color: "#000000", size: 60, radius: 8, position: .zero, linked: true)
+        let small = DocGraphNode(name: "점", path: "p.md", color: "#000000", size: 15, radius: 2, position: .zero, linked: true)
+        let nodes = [big, small, small, small]
+        let screen = [CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 14), CGPoint(x: 0, y: -14), CGPoint(x: 14, y: 0)]
+        let p = DocLabels.placements(nodes, screen: screen, selected: nil)
+        XCTAssertEqual(Set(p.keys).count, 4)
+        XCTAssertEqual(Set([p[1], p[2], p[3]]).count, 3, "세 작은 점의 이름은 서로 다른 자리에 놓인다")
+    }
+
+    func testExtentIncludesPlacedLabels() {
+        let node = DocGraphNode(name: "긴이름표시험", path: "x.md", color: "#000000", size: 15, radius: 4, position: .zero, linked: true)
+        let box = DocLabels.extent([node], screen: [CGPoint(x: 0, y: 0)])
+        XCTAssertNotNil(box)
+        // 아래 자리에 놓이므로 이름표 아랫변까지 포함해야 한다.
+        XCTAssertGreaterThanOrEqual(box!.maxY, 4 + DocLabels.gap + DocLabels.height - 0.001)
+        XCTAssertGreaterThanOrEqual(box!.width, DocLabels.width("긴이름표시험") - 0.001)
+        XCTAssertNil(DocLabels.extent([], screen: []))
     }
 }

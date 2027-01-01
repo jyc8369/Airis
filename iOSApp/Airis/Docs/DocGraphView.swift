@@ -1,4 +1,5 @@
 import AirisCore
+import Foundation
 import SwiftUI
 
 extension Color {
@@ -16,13 +17,79 @@ extension Color {
     }
 }
 
-/// 그래프: 점 = 노트, 선 = 위키링크. 두 손가락으로 확대, 끌어서 이동, 점을 누르면 이름표, 이름표를 누르면 문서.
+/// 화면에 맞춘 좌표 변환. 경계 상자의 가운데를 화면 가운데에 둔다.
+private struct Viewport {
+    static let maxFit: CGFloat = 1.6
+
+    let graph: DocGraph
+    let size: CGSize
+    let zoom: CGFloat
+    let pan: CGSize
+    let fit: CGFloat
+    let center: CGPoint
+
+    private init(graph: DocGraph, size: CGSize, zoom: CGFloat, pan: CGSize, fit: CGFloat, center: CGPoint) {
+        self.graph = graph
+        self.size = size
+        self.zoom = zoom
+        self.pan = pan
+        self.fit = fit
+        self.center = center
+    }
+
+    /// 점 경계에 맞춘 배율과 가운데. 그다음 이름표까지 화면 안에 들도록 배율을 줄인다(두 번 계산).
+    init(graph: DocGraph, size: CGSize, zoom: CGFloat, pan: CGSize) {
+        var fit: CGFloat = 1
+        var center = CGPoint.zero
+        if let first = graph.nodes.first {
+            var minX = first.position.x - first.radius, maxX = first.position.x + first.radius
+            var minY = first.position.y - first.radius, maxY = first.position.y + first.radius
+            for n in graph.nodes {
+                minX = min(minX, n.position.x - n.radius)
+                maxX = max(maxX, n.position.x + n.radius)
+                minY = min(minY, n.position.y - n.radius)
+                maxY = max(maxY, n.position.y + n.radius)
+            }
+            let w = max(maxX - minX, 1), h = max(maxY - minY, 1)
+            fit = min(max(min(size.width * 0.92 / w, size.height * 0.9 / h), 0.05), Self.maxFit)
+            center = CGPoint(x: (minX + maxX) / 2, y: (minY + maxY) / 2)
+            for _ in 0..<2 {
+                let probe = Viewport(graph: graph, size: size, zoom: 1, pan: .zero, fit: fit, center: center)
+                guard let box = DocLabels.extent(graph.nodes, screen: probe.screen) else { break }
+                let halfW = max(abs(box.minX - size.width / 2), abs(box.maxX - size.width / 2))
+                let halfH = max(abs(box.minY - size.height / 2), abs(box.maxY - size.height / 2))
+                let shrink = min(1, size.width * 0.46 / max(halfW, 1), size.height * 0.45 / max(halfH, 1))
+                fit *= shrink
+            }
+        }
+        self.init(graph: graph, size: size, zoom: zoom, pan: pan, fit: fit, center: center)
+    }
+
+    func point(_ p: CGPoint) -> CGPoint {
+        let k = fit * zoom
+        return CGPoint(x: size.width / 2 + pan.width + (p.x - center.x) * k,
+                       y: size.height / 2 + pan.height + (p.y - center.y) * k)
+    }
+
+    var screen: [CGPoint] { graph.nodes.map { point($0.position) } }
+}
+
+/// 그래프: 점 = 노트, 선 = 위키링크. 점 아래에 이름(겹치면 큰 점 우선, 확대하면 나머지가 나타남).
+/// 두 손가락으로 확대, 끌어서 이동, 점을 누르면 강조, 이름을 누르면 문서.
 struct DocGraphView: View {
     let model: DocsModel
     let open: (String) -> Void
 
-    @State private var zoom: CGFloat = 1
-    @State private var lastZoom: CGFloat = 1
+    /// 시험용: AIRIS_TEST_ZOOM=2처럼 처음 배율을 정한다(DEBUG 빌드만).
+    private static var startZoom: CGFloat {
+        #if DEBUG
+        if let v = ProcessInfo.processInfo.environment["AIRIS_TEST_ZOOM"], let z = Double(v) { return CGFloat(z) }
+        #endif
+        return 1
+    }
+
+    @State private var zoom: CGFloat = DocGraphView.startZoom
+    @State private var lastZoom: CGFloat = DocGraphView.startZoom
     @State private var pan: CGSize = .zero
     @State private var lastPan: CGSize = .zero
     @State private var selected: Int?
@@ -30,17 +97,17 @@ struct DocGraphView: View {
     var body: some View {
         GeometryReader { geo in
             let graph = model.graph ?? DocGraph(nodes: [], edges: [])
-            let fit = fitScale(graph, in: geo.size)
+            let view = Viewport(graph: graph, size: geo.size, zoom: zoom, pan: pan)
             ZStack {
                 if graph.nodes.isEmpty {
                     Text("그릴 노트가 없습니다.").foregroundStyle(Style.secondary)
                 } else {
-                    Canvas { ctx, size in
-                        draw(graph, fit: fit, size: size, in: &ctx)
+                    Canvas { ctx, _ in
+                        draw(view, in: &ctx)
                     }
                     .contentShape(Rectangle())
                     .gesture(SpatialTapGesture().onEnded { value in
-                        selected = hitNode(at: value.location, graph: graph, fit: fit, size: geo.size)
+                        handleTap(value.location, view)
                     })
                     .gesture(DragGesture(minimumDistance: 4)
                         .onChanged { value in
@@ -49,20 +116,8 @@ struct DocGraphView: View {
                         }
                         .onEnded { _ in lastPan = pan })
                     .simultaneousGesture(MagnificationGesture()
-                        .onChanged { value in zoom = min(max(lastZoom * value, 0.3), 6) }
+                        .onChanged { value in zoom = min(max(lastZoom * value, 0.3), 8) }
                         .onEnded { _ in lastZoom = zoom })
-
-                    if let i = selected, graph.nodes.indices.contains(i) {
-                        label(for: graph.nodes[i], graph: graph, fit: fit, size: geo.size)
-                    }
-                }
-                VStack {
-                    Spacer()
-                    Text("두 손가락으로 확대 · 점을 누르면 이름 · 이름을 누르면 문서")
-                        .font(.caption).foregroundStyle(Style.secondary)
-                        .padding(10)
-                        .background(Style.surface, in: Capsule())
-                        .padding(.bottom, 12)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
@@ -73,42 +128,17 @@ struct DocGraphView: View {
         .toolbarColorScheme(.dark, for: .navigationBar)
     }
 
-    /// 보이는 영역에 맞추는 기본 배율. 최대 1.2배.
-    private func fitScale(_ g: DocGraph, in size: CGSize) -> CGFloat {
-        guard let box = bounds(g) else { return 1 }
-        let w = max(box.width, 1), h = max(box.height, 1)
-        let s = min(size.width * 0.9 / w, size.height * 0.75 / h)
-        return min(max(s, 0.05), 1.2)
-    }
-
-    private func bounds(_ g: DocGraph) -> CGRect? {
-        guard let first = g.nodes.first else { return nil }
-        var minX = first.position.x - first.radius, maxX = first.position.x + first.radius
-        var minY = first.position.y - first.radius, maxY = first.position.y + first.radius
-        for n in g.nodes {
-            minX = min(minX, n.position.x - n.radius); maxX = max(maxX, n.position.x + n.radius)
-            minY = min(minY, n.position.y - n.radius); maxY = max(maxY, n.position.y + n.radius)
-        }
-        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
-    }
-
-    /// 세계 좌표 → 화면 좌표. 중심은 경계 상자의 가운데.
-    private func screen(_ p: CGPoint, graph: DocGraph, fit: CGFloat, size: CGSize) -> CGPoint {
-        let c = bounds(graph).map { CGPoint(x: $0.midX, y: $0.midY) } ?? .zero
-        let k = fit * zoom
-        return CGPoint(x: size.width / 2 + pan.width + (p.x - c.x) * k,
-                       y: size.height / 2 + pan.height + (p.y - c.y) * k)
-    }
-
-    private func draw(_ g: DocGraph, fit: CGFloat, size: CGSize, in ctx: inout GraphicsContext) {
+    private func draw(_ v: Viewport, in ctx: inout GraphicsContext) {
+        let g = v.graph
+        let screen = v.screen
         for e in g.edges {
             var line = Path()
-            line.move(to: screen(g.nodes[e.a].position, graph: g, fit: fit, size: size))
-            line.addLine(to: screen(g.nodes[e.b].position, graph: g, fit: fit, size: size))
+            line.move(to: screen[e.a])
+            line.addLine(to: screen[e.b])
             ctx.stroke(line, with: .color(.white.opacity(0.22)), lineWidth: 1)
         }
         for (i, n) in g.nodes.enumerated() {
-            let p = screen(n.position, graph: g, fit: fit, size: size)
+            let p = screen[i]
             let r = n.radius
             let rect = CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)
             ctx.fill(Path(ellipseIn: rect), with: .color(Color(hex: n.color)))
@@ -116,33 +146,34 @@ struct DocGraphView: View {
                 ctx.stroke(Path(ellipseIn: rect.insetBy(dx: -4, dy: -4)), with: .color(.white), lineWidth: 1.5)
             }
         }
+        for (i, side) in DocLabels.placements(g.nodes, screen: screen, selected: selected).sorted(by: { $0.key < $1.key }) {
+            let n = g.nodes[i]
+            let rect = DocLabels.rect(name: n.name, center: screen[i], radius: n.radius, side: side)
+            let isSelected = selected == i
+            let text = Text(DocLabels.display(n.name))
+                .font(.system(size: DocLabels.fontSize, weight: isSelected ? .semibold : .regular))
+                .foregroundColor(.white.opacity(isSelected ? 1 : 0.8))
+            ctx.draw(text, at: CGPoint(x: rect.midX, y: rect.midY), anchor: .center)
+        }
     }
 
-    /// 점 반지름에 여유(14pt)를 더한 범위 안에서 가장 가까운 노트.
-    private func hitNode(at point: CGPoint, graph g: DocGraph, fit: CGFloat, size: CGSize) -> Int? {
+    /// 이름표를 먼저 본다(문서 열기). 없으면 점을 찾아 강조한다. 빈 곳을 누르면 강조를 푼다.
+    private func handleTap(_ at: CGPoint, _ v: Viewport) {
+        let screen = v.screen
+        let nodes = v.graph.nodes
+        for (i, side) in DocLabels.placements(nodes, screen: screen, selected: selected) {
+            let rect = DocLabels.rect(name: nodes[i].name, center: screen[i], radius: nodes[i].radius, side: side)
+            if rect.insetBy(dx: -4, dy: -4).contains(at) {
+                open(nodes[i].path)
+                return
+            }
+        }
         var best: (index: Int, distance: CGFloat)?
-        for (i, n) in g.nodes.enumerated() {
-            let p = screen(n.position, graph: g, fit: fit, size: size)
-            let d = hypot(p.x - point.x, p.y - point.y)
+        for (i, n) in nodes.enumerated() {
+            let d = hypot(screen[i].x - at.x, screen[i].y - at.y)
             guard d <= n.radius + 14 else { continue }
             if best == nil || d < best!.distance { best = (i, d) }
         }
-        return best?.index
-    }
-
-    private func label(for n: DocGraphNode, graph g: DocGraph, fit: CGFloat, size: CGSize) -> some View {
-        let p = screen(n.position, graph: g, fit: fit, size: size)
-        return Button {
-            open(n.path)
-        } label: {
-            Text(n.name)
-                .font(.callout.weight(.semibold))
-                .foregroundStyle(.black)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(.white, in: Capsule())
-        }
-        .position(x: p.x, y: p.y - n.radius - 22)
-        .accessibilityIdentifier("graph-label")
+        selected = best?.index
     }
 }

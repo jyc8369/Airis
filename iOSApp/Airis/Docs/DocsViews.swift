@@ -112,10 +112,12 @@ struct DocsHome: View {
         let plans = DocsListing.plans(entries)
         let hold = model.entry("00 Home/보류.md")
         HStack(spacing: 10) {
-            shortcut("진행 중", count: progress.count, color: .orange) {
+            shortcut("진행 중", count: progress.count,
+                     color: Color(hex: model.shortcutColor(["진행 중"], fallback: "#E0AA1E"))) {
                 open(.list("진행 중", progress.map(\.path)))
             }
-            shortcut("계획", count: plans.count, color: .purple) {
+            shortcut("계획", count: plans.count,
+                     color: Color(hex: model.shortcutColor(["계획", "40 Roadmap"], fallback: "#8B6CF6"))) {
                 open(.list("계획", plans.map(\.path)))
             }
             shortcut("보류", count: hold == nil ? 0 : 1, color: .gray) {

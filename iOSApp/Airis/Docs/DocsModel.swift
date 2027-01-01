@@ -21,6 +21,8 @@ final class DocsModel {
     private(set) var entries: [DocEntry] = []
     private(set) var fetchedAt: Date?
     private(set) var graph: DocGraph?
+    /// airis-graph.json. 없거나 깨졌으면 nil.
+    private(set) var graphConfig: GraphConfig?
     /// 문서를 읽는 동안 앞에 둔 노트 경로 스택은 화면(NavigationStack)이 가진다. 여기는 그래프 다시 만들기 신호만 둔다.
     private(set) var graphRevision = 0
 
@@ -42,6 +44,7 @@ final class DocsModel {
         let saved = store.saved()
         entries = (saved?.manifest.files ?? []).filter(DocsModel.wanted)
         fetchedAt = saved?.fetchedAt
+        graphConfig = saved == nil ? nil : GraphConfig.parse(store.read("airis-graph.json"))
         rebuildGraph()
     }
 
@@ -52,6 +55,11 @@ final class DocsModel {
     }
 
     var notes: [DocEntry] { entries.filter { DocPath.isNote($0.path) } }
+
+    /// 바로가기 점 색. 그래프 설정의 폴더 색을 따르고, 설정이 없으면 `fallback`.
+    func shortcutColor(_ folders: [String], fallback: String) -> String {
+        GraphConfig.shortcutColor(graphConfig, folders: folders, fallback: fallback)
+    }
 
     /// 서버와 맞춘다. 같은 시점에 한 번만 돈다.
     func sync() async {
