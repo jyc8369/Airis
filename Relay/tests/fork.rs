@@ -26,6 +26,8 @@ struct World {
     ask_hold: Option<Arc<Notify>>,
     /// 시작할 때 받은 설정들.
     starts: Vec<Config>,
+    /// 곁질문으로 실제 보낸 글.
+    asked: Vec<String>,
 }
 
 type Shared = Arc<Mutex<World>>;
@@ -102,6 +104,7 @@ fn starter(world: Shared) -> Starter {
                                 };
                                 let answer = format!("ctx={}", context.join(","));
                                 if ephemeral {
+                                    w.asked.push(text.clone());
                                     (answer, None)
                                 } else {
                                     w.next += 1;
@@ -368,4 +371,48 @@ async fn blank_questions_and_unknown_ids() {
     assert_eq!(m.btw(a, "   ").await, Err(Error::Invalid));
     assert_eq!(m.btw(9999, "q").await, Err(Error::NotFound));
     assert_eq!(m.fork(9999, None).await.err(), Some(Error::NotFound));
+}
+
+fn pairs(n: usize) -> Vec<(String, String)> {
+    (1..=n).map(|i| (format!("q{i}"), format!("a{i}"))).collect()
+}
+
+#[tokio::test]
+async fn btw_history_goes_before_the_question_with_markers() {
+    let r = rig();
+    let m = &r.manager;
+    let a = claude(m).await;
+    say(m, a, "one").await;
+    let before = m.history(a, 0).await.unwrap().entries;
+    let answer = m.btw_with_history(a, "now", pairs(2)).await.unwrap();
+    assert_eq!(answer, "ctx=one");
+    let asked = r.world.lock().unwrap().asked.last().unwrap().clone();
+    let (q1, a1, q2, a2) = (asked.find("질문 1: q1").unwrap(), asked.find("답 1: a1").unwrap(), asked.find("질문 2: q2").unwrap(), asked.find("답 2: a2").unwrap());
+    let now = asked.find("[이번 곁질문]\nnow").unwrap();
+    assert!(q1 < a1 && a1 < q2 && q2 < a2 && a2 < now, "{asked}");
+    assert_eq!(m.history(a, 0).await.unwrap().entries, before);
+}
+
+#[tokio::test]
+async fn btw_without_history_sends_only_the_question() {
+    let r = rig();
+    let m = &r.manager;
+    let a = claude(m).await;
+    say(m, a, "one").await;
+    m.btw(a, "plain").await.unwrap();
+    assert_eq!(r.world.lock().unwrap().asked.last().unwrap(), "plain");
+}
+
+#[tokio::test]
+async fn btw_history_limits_and_blanks() {
+    let r = rig();
+    let m = &r.manager;
+    let a = claude(m).await;
+    assert_eq!(m.btw_with_history(a, "x", pairs(MAX_ASIDES + 1)).await, Err(Error::Invalid));
+    assert!(m.btw_with_history(a, "x", pairs(MAX_ASIDES)).await.is_ok());
+    let long = vec![("q".to_string(), "가".repeat(MAX_ASIDE_CHARS))];
+    assert_eq!(m.btw_with_history(a, "x", long).await, Err(Error::TooLarge));
+    let blank = vec![("  ".to_string(), "a".to_string())];
+    assert_eq!(m.btw_with_history(a, "x", blank).await, Err(Error::Invalid));
+    assert_eq!(m.btw_with_history(a, "  ", pairs(1)).await, Err(Error::Invalid));
 }

@@ -34,7 +34,7 @@ not_found 404, busy 409, invalid 400, unsupported 400, too_large 413, full 429, 
 | POST /v1/conversations/{id}/messages | `{"text"?:"...","attachments"?:["<id>",...]}` (text or attachments required) | `{"ok":true}` (sending while running adds to the running turn) |
 | POST /v1/conversations/{id}/compact | | `{"ok":true}`. 409 while working; 400 `unsupported` for codex and grok |
 | POST /v1/conversations/{id}/fork | `{"title"?:"..."}` (`{}` if none) | 201 Conversation (the new one). 400 `unsupported` when the engine cannot split here (see 분기와 곁질문). Never 409 for claude and codex |
-| POST /v1/conversations/{id}/btw | `{"text":"..."}` | `{"answer":"..."}`. Side question, see 분기와 곁질문. 409 `busy` when there is no finished turn to ask from while it is working; 429 `full` when two are already running; 400 `unsupported` for codex and grok; 504 `timeout` after 5 minutes (502 `engine` when the CLI fails) |
+| POST /v1/conversations/{id}/btw | `{"text":"...","history"?:[{"question":"...","answer":"..."}]}` | `{"answer":"..."}`. Side question, see 분기와 곁질문. `history` up to 20 pairs (400 `invalid` beyond, or a blank question), 64,000 characters in all (413 `too_large` beyond); 409 `busy` when there is no finished turn to ask from while it is working; 429 `full` when two are already running; 400 `unsupported` for codex and grok; 504 `timeout` after 5 minutes (502 `engine` when the CLI fails) |
 | POST /v1/attachments?name=<percent-encoded> | raw file bytes, `Content-Type: application/octet-stream` | `{"id":"<32 hex>","name":"...","size":<bytes>}` |
 | GET /v1/attachments/{id} | | the file, `application/octet-stream`, `Content-Disposition: attachment; filename*=UTF-8''<name>`, 404 if unknown |
 | POST /v1/conversations/{id}/interrupt | | `{"ok":true}` |
@@ -102,6 +102,7 @@ CLI에는 파일을 직접 넣지 않고, 메시지 끝에 경로 목록을 붙�
 `POST /v1/conversations/{id}/btw`는 곁질문 하나에 답한다. 대화의 문맥을 빌려 답만 돌려준다.
 기록, 상태, CLI 대화 번호를 바꾸지 않는다. 원본이 답하는 중이어도 되며, 그때는 마지막으로 끝난 턴까지의 문맥만 쓴다.
 Claude에서만 동작한다: 도구, MCP 서버, 스킬을 모두 끄고 세션 파일을 쓰지 않는다. Codex는 도구를 끌 수 없어, grok은 기록을 남기지 않게 할 수 없어 400 `unsupported`다.
+`history`에 앞선 곁질문과 답을 주면, 이번 질문 앞에 `[앞선 곁질문과 답 ...]` 표시와 `질문 N:`, `답 N:` 순서로 붙여 보낸다. 이번 질문은 `[이번 곁질문]` 뒤에 온다. 이 목록도 저장하지 않는다.
 동시에 2개까지다(넘으면 429 `full`). 한 번의 제한 시간은 5분이다(504 `timeout`). 답은 저장하지 않는다.
 
 ## 압축

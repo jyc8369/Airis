@@ -294,6 +294,17 @@ struct Fork {
 struct Aside {
     #[serde(default)]
     text: String,
+    /// 앞선 곁질문과 답. 없으면 빈 목록이다.
+    #[serde(default)]
+    history: Vec<Exchange>,
+}
+
+#[derive(Deserialize)]
+struct Exchange {
+    #[serde(default)]
+    question: String,
+    #[serde(default)]
+    answer: String,
 }
 
 /// 제목과 보관 여부. 없는 것은 그대로 둔다.
@@ -358,7 +369,8 @@ async fn fork(State(app): Shared, UrlPath(raw): UrlPath<String>, settings: Resul
 /// 곁질문 하나에 답한다. 기록은 바뀌지 않는다.
 async fn btw(State(app): Shared, UrlPath(raw): UrlPath<String>, settings: Result<Bytes, BytesRejection>) -> Answer {
     let a: Aside = body(settings)?;
-    let answer = app.manager.btw(id(&raw)?, a.text).await?;
+    let history = a.history.into_iter().map(|e| (e.question, e.answer)).collect();
+    let answer = app.manager.btw_with_history(id(&raw)?, a.text, history).await?;
     Ok(Json(json!({"answer": answer})))
 }
 
