@@ -31,6 +31,7 @@ use tokio::sync::{Semaphore, oneshot, watch};
 use crate::access::{self, Refusal};
 use crate::adapter::{Done, Event};
 use crate::attachments::MAX_BYTES as MAX_UPLOAD;
+use crate::docs;
 use crate::models::{Models, Sources};
 use crate::push::{self, Platform, Push};
 use crate::sessions::{Engine, Error, Manager, Notice, Update};
@@ -53,6 +54,8 @@ pub struct Config {
     /// 서버가 묶은 주소. Host 헤더 검사에 쓴다.
     pub bind: SocketAddr,
     pub apk: PathBuf,
+    /// 문서 볼트 폴더(`AIRIS_VAULT`). 없으면 문서 목록은 빈 목록이다.
+    pub vault: PathBuf,
     /// `true`가 되면 열린 이벤트 흐름을 끝낸다.
     pub stop: watch::Receiver<bool>,
     /// `/v1/models`가 묻는 곳.
@@ -65,6 +68,7 @@ struct App {
     manager: Manager,
     bind: SocketAddr,
     apk: PathBuf,
+    vault: PathBuf,
     stop: watch::Receiver<bool>,
     models: Models,
     usage: Usage,
@@ -132,6 +136,7 @@ pub fn router(config: Config) -> Router {
         manager: config.manager,
         bind: config.bind,
         apk: config.apk,
+        vault: config.vault,
         stop: config.stop,
         models: Models::new(config.models),
         usage: usage_state,
@@ -145,6 +150,8 @@ pub fn router(config: Config) -> Router {
     Router::new()
         .route("/v1/health", get(health))
         .route("/apk", get(apk))
+        .route("/v1/docs", get(docs_list))
+        .route("/v1/docs/file", get(docs_file))
         .route("/v1/conversations", get(list).post(create))
         .route("/v1/conversations/{id}", get(history).patch(rename).delete(remove))
         .route("/v1/conversations/{id}/messages", post(send))
@@ -591,6 +598,33 @@ async fn push_unregister(State(app): Shared, raw: Result<Bytes, BytesRejection>)
     let platform: Platform = device.platform;
     app.push.unregister(platform, &device.token).map_err(|_| Error::Storage)?;
     Ok(ok())
+}
+
+/// 볼트 문서 목록. 볼트가 없으면 빈 목록이다.
+async fn docs_list(State(app): Shared) -> Response {
+    let vault = app.vault.clone();
+    match tokio::task::spawn_blocking(move || docs::manifest(&vault)).await {
+        Ok(Ok(manifest)) => no_store(Json(json!(manifest)).into_response()),
+        _ => Failed::from(Error::Storage).into_response(),
+    }
+}
+
+/// 목록에 든 종류의 파일 하나. 받을 수 없는 경로와 없는 파일은 모두 404다.
+async fn docs_file(State(app): Shared, RawQuery(query): RawQuery) -> Response {
+    let missing = || problem(StatusCode::NOT_FOUND, "not_found", "없는 문서입니다.");
+    let Some(raw) = query_value(query.as_deref(), "path") else {
+        return missing();
+    };
+    let vault = app.vault.clone();
+    match tokio::task::spawn_blocking(move || docs::read(&vault, &raw)).await {
+        Ok(Ok(Some((bytes, kind)))) => {
+            let mut response = bytes.into_response();
+            response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+            no_store(response)
+        }
+        Ok(Ok(None)) => missing(),
+        _ => Failed::from(Error::Storage).into_response(),
+    }
 }
 
 async fn apk(State(app): Shared) -> Response {

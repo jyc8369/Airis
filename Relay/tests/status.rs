@@ -66,6 +66,7 @@ fn rig() -> Rig {
         manager,
         bind: BIND.parse().unwrap(),
         apk: dir.join("airis.apk"),
+        vault: dir.join("vault"),
         stop: stopped,
         models: Sources::new(&dir),
         push: Push::open(&dir.join("push"), None, None, Endpoints::default()).unwrap(),

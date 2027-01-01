@@ -43,6 +43,8 @@ not_found 404, busy 409, invalid 400, unsupported 400, too_large 413, full 429, 
 | GET /v1/push | | `{"fcm":bool,"apns":bool}`: 어느 보내는 곳이 설정되어 켜졌는지. 토큰이나 설정 값은 없다. 푸시 알림 (아래) |
 | POST /v1/push/devices | `{"platform":"fcm"\|"apns","token":"...","sandbox"?:bool}` (`sandbox`는 apns만 뜻이 있다) | `{"ok":true}`. 같은 기기는 다시 등록해도 한 대다 |
 | DELETE /v1/push/devices | `{"platform","token"}` | `{"ok":true}`. 없는 기기를 지워도 `ok` |
+| GET /v1/docs | | `{"revision":"<sha256 hex>","files":[{"path","hash","size","modified"}]}`, 문서 (아래) |
+| GET /v1/docs/file?path=<percent-encoded> | | 파일 바이트(종류는 확장자에 따름), 문서 (아래) |
 
 ## 첨부 파일
 
@@ -189,3 +191,18 @@ curl -X POST http://100.64.0.1:8788/v1/push/devices -H 'Content-Type: applicatio
   -d '{"platform":"fcm","token":"<앱이 받은 토큰>"}'
 ```
 
+## 문서 (읽기 전용)
+
+앱이 Obsidian 볼트(`AIRIS_VAULT`, 기본 `/root/Airis/Airis-Vault`)를 읽기 전용으로 받아 보는 용도다. 위 "No token" 규칙을 그대로 따른다. 볼트를 바꾸지 않는다.
+
+- `GET /v1/docs`: `path` 순으로 정렬한 목록. `path`는 볼트 기준 상대 경로이고 `/`로 나눈다. `hash`는 파일 내용의 sha256 hex, `size`는 바이트, `modified`는 unix 초다.
+  `revision`은 `files`의 각 항목을 `path`, `\n`, `hash`, `\n` 순으로 이은 것의 sha256 hex다. 폴더가 없으면 `files`는 빈 배열이고 `revision`은 빈 입력의 sha256이다.
+  들어가는 것: 확장자가 `.md`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`인 파일(대소문자 무시)과 볼트 루트의 `airis-graph.json`. 빠지는 것: `.`으로 시작하는 파일과 폴더, 심볼릭 링크, 그 밖의 파일.
+- `GET /v1/docs/file?path=<percent-encoded>`: 목록에 들어갈 수 있는 파일의 바이트만 준다. `Content-Type`은 확장자로 정하고(`.md`는 `text/markdown; charset=utf-8`, `.json`은 `application/json`), `Cache-Control: no-store`다.
+  `..`, 빈 조각, 절대 경로, 숨김 조각, 심볼릭 링크(경로 중간이나 끝), 볼트 밖, 목록에 들어갈 수 없는 종류, 없는 파일, `path` 없음은 모두 404 `not_found`다. `+`는 공백이 아니라 글자 그대로다. `%2F`는 `/`와 같다.
+- 파일을 읽는 동안 링크가 생기거나 폴더를 읽을 수 없으면 500 `storage`다.
+
+```
+curl 'http://100.64.0.1:8788/v1/docs'
+curl -G 'http://100.64.0.1:8788/v1/docs/file' --data-urlencode 'path=00 Home/Airis.md'
+```

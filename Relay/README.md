@@ -65,6 +65,7 @@ Environment=AIRIS_RELAY_PROMPT_FILE=/etc/airis-relay/prompt.txt
 | `AIRIS_RELAY_BIND` | `127.0.0.1:8788` (루프백이나 Tailscale 주소만, 그 밖은 시작 거절) |
 | `AIRIS_RELAY_STATE` | `/var/lib/airis-relay` (대화 기록) |
 | `AIRIS_RELAY_CWD` | 서버의 현재 폴더 (CLI의 작업 폴더) |
+| `AIRIS_VAULT` | `/root/Airis/Airis-Vault` (`GET /v1/docs`, 읽기 전용) |
 | `AIRIS_RELAY_APK` | `/var/lib/airis-relay/airis.apk` (`GET /apk`, 주소 검사만) |
 | `AIRIS_RELAY_PROMPT_FILE` | 없음 (아래 "추가 안내") |
 | `AIRIS_RELAY_FCM_FILE` | `/etc/airis-relay/push/fcm-service-account.json` (빈 값이면 끔) |
