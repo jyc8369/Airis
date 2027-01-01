@@ -55,6 +55,7 @@ fun SessionListScreen(
     onUsage: () -> Unit = {},
     onRename: (Long, String) -> Unit = { _, _ -> },
     onArchive: (Long, Boolean) -> Unit = { _, _ -> },
+    onDocs: () -> Unit = {},
 ) {
     var creating by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<Conversation?>(null) }
@@ -65,6 +66,7 @@ fun SessionListScreen(
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             TopBar("Airis") {
+                TextButton(onClick = onDocs) { Text("문서", color = Dim) }
                 IconAction(Icons.Gauge, "사용량", onUsage)
                 IconAction(Icons.Settings, "설정", onSettings)
             }

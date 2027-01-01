@@ -37,6 +37,7 @@ fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications:
     val push by app.pushState.collectAsState()
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var usageOpen by rememberSaveable { mutableStateOf(false) }
+    var docsOpen by rememberSaveable { mutableStateOf(false) }
     val foreground by app.foreground.collectAsState()
     // Survives process death so that the open conversation is restored.
     var openId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -67,6 +68,10 @@ fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications:
     // 사용량은 화면을 열 때와 앱이 앞으로 돌아올 때만 읽는다. 주기적으로 묻지 않는다.
     LaunchedEffect(usageOpen, foreground) {
         if (usageOpen && foreground) app.session.loadUsage(false)
+    }
+    // 문서는 화면을 열 때와 앱이 앞으로 돌아올 때 받는다(문서 화면일 때만).
+    LaunchedEffect(docsOpen, foreground) {
+        if (docsOpen && foreground) app.docs.refresh()
     }
     // The chat header shows the three bars; they are read when a conversation opens, like the usage screen.
     LaunchedEffect(state.chat?.id, foreground) {
@@ -113,6 +118,7 @@ fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications:
                         onRefresh = { app.session.loadUsage(true) },
                     )
                 }
+                docsOpen -> DocsScreen(docs = app.docs, onClose = { docsOpen = false })
                 chat != null -> {
                     BackHandler { app.session.close() }
                     ChatScreen(
@@ -153,6 +159,7 @@ fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications:
                     onUsage = { usageOpen = true },
                     onRename = { id, title -> app.session.rename(id, title) },
                     onArchive = { id, archived -> app.session.setArchived(id, archived) },
+                    onDocs = { docsOpen = true },
                 )
             }
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp)) {

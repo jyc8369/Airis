@@ -1,0 +1,369 @@
+package kr.airis.core
+
+import java.security.MessageDigest
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.sin
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/**
+ * 문서(볼트 읽기 전용 보기)의 순수 로직: 경로 규칙, 머리말, 본문 조각, 그래프.
+ * 네트워크와 화면에 기대지 않는다. 약속은 DOCS_SPEC.md와 Relay/API.md의 "문서" 절.
+ */
+
+const val GRAPH_FILE = "airis-graph.json"
+const val GRAPH_GRAY = "#8E8E93"
+const val DEFAULT_NODE_SIZE = 15
+const val ROOT_NOTE = "Airis"
+/** 위키링크 대상은 Span.link에 이 접두사를 붙여 담는다. */
+const val WIKI_PREFIX = "wiki:"
+
+private val docExtensions = setOf("md", "png", "jpg", "jpeg", "gif", "webp")
+private val colorPattern = Regex("""#[0-9A-Fa-f]{6}""")
+internal val docJson = Json { ignoreUnknownKeys = true }
+
+@Serializable
+data class DocEntry(val path: String, val hash: String, val size: Long = 0, val modified: Long = 0)
+
+@Serializable
+data class DocManifest(val revision: String = "", val files: List<DocEntry> = emptyList())
+
+fun parseManifest(text: String): DocManifest = docJson.decodeFromString(DocManifest.serializer(), text)
+
+fun sha256Hex(bytes: ByteArray): String =
+    MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+object DocPaths {
+    /** 목록에 들어갈 수 있는 상대 경로인가. 서버와 같은 규칙이며, 받은 목록을 거르는 데 쓴다. */
+    fun isSafe(path: String): Boolean {
+        if (path.isEmpty() || path.startsWith('/') || '\\' in path || '\u0000' in path) return false
+        if (path == GRAPH_FILE) return true
+        val parts = path.split('/')
+        if (parts.any { it.isEmpty() || it == "." || it == ".." || it.startsWith('.') }) return false
+        val name = parts.last()
+        val dot = name.lastIndexOf('.')
+        return dot > 0 && name.substring(dot + 1).lowercase() in docExtensions
+    }
+
+    fun name(path: String): String = path.substringAfterLast('/')
+    fun folders(path: String): List<String> = path.split('/').dropLast(1)
+    fun isNote(path: String): Boolean = path.endsWith(".md", ignoreCase = true)
+    fun stem(path: String): String = name(path).substringBeforeLast('.')
+}
+
+// ---- 머리말 ----
+
+class SplitDoc(val meta: Map<String, String>, val body: String)
+
+/** 맨 위의 `---` 머리말을 떼어 낸다. 머리말은 `키: 값` 줄만 읽는다. */
+fun splitFrontmatter(text: String): SplitDoc {
+    val lines = text.replace("\r\n", "\n").split('\n')
+    if (lines.firstOrNull() != "---") return SplitDoc(emptyMap(), text)
+    val end = (1 until lines.size).firstOrNull { lines[it] == "---" } ?: return SplitDoc(emptyMap(), text)
+    val meta = LinkedHashMap<String, String>()
+    for (line in lines.subList(1, end)) {
+        val colon = line.indexOf(':')
+        if (colon <= 0) continue
+        val key = line.substring(0, colon).trim()
+        val value = line.substring(colon + 1).trim().removeSurrounding("\"").removeSurrounding("'")
+        meta[key] = value
+    }
+    return SplitDoc(meta, lines.subList(end + 1, lines.size).joinToString("\n"))
+}
+
+/** 머리말 node_size. 없거나 숫자가 아니면 null, 숫자면 1~100으로 제한한다. */
+fun nodeSizeOf(meta: Map<String, String>): Int? = meta["node_size"]?.toIntOrNull()?.coerceIn(1, 100)
+
+/** 점 반지름(dp/pt) = 3 + size * 0.09. */
+fun nodeRadius(size: Int): Float = 3f + size.coerceIn(1, 100) * 0.09f
+
+// ---- 본문 조각 ----
+
+sealed interface DocBlock {
+    data class Text(val block: Block) : DocBlock
+    /** ![[그림.png|너비]]. width는 dp이며 없으면 null. */
+    data class Image(val name: String, val width: Int?) : DocBlock
+}
+
+private val embed = Regex("""!\[\[([^\[\]]+)]]""")
+private val fenceLine = Regex("""^\s*(```|~~~)""")
+private val wikiLink = Regex("""(?<!!)\[\[([^\[\]|#]+)(?:#[^\[\]|]*)?(?:\|([^\[\]]*))?]]""")
+
+/** 본문을 문단/제목/목록 등과 그림 조각으로 나눈다. 코드 블록 안의 그림 표기는 글자 그대로 둔다. */
+fun parseDocBody(body: String): List<DocBlock> {
+    val out = mutableListOf<DocBlock>()
+    val segment = mutableListOf<String>()
+    fun flush() {
+        if (segment.isNotEmpty()) {
+            parseMarkdown(segment.joinToString("\n")).forEach { out += DocBlock.Text(it) }
+            segment.clear()
+        }
+    }
+    var inFence = false
+    for (line in body.replace("\r\n", "\n").split('\n')) {
+        if (fenceLine.containsMatchIn(line)) {
+            inFence = !inFence
+            segment += line
+            continue
+        }
+        if (inFence || !line.contains("![[")) {
+            segment += line
+            continue
+        }
+        val rest = line.replace(embed, "").trim()
+        if (rest.isNotEmpty()) segment += rest
+        flush()
+        for (m in embed.findAll(line)) {
+            val parts = m.groupValues[1].split('|')
+            val name = parts[0].trim().substringBefore('#')
+            val width = parts.getOrNull(1)?.trim()?.toIntOrNull()?.coerceIn(20, 2000)
+            out += DocBlock.Image(name, width)
+        }
+    }
+    flush()
+    return out
+}
+
+/** 본문 인라인. [[대상]]과 [[대상|표시]]는 link = WIKI_PREFIX + 대상으로 담는다. */
+fun parseDocInline(text: String, base: Span = Span("")): List<Span> {
+    val out = mutableListOf<Span>()
+    var at = 0
+    for (m in wikiLink.findAll(text)) {
+        if (m.range.first > at) out += parseInline(text.substring(at, m.range.first), base)
+        val target = m.groupValues[1].trim()
+        val label = m.groupValues[2].ifBlank { target }
+        out += parseInline(label, base.copy(link = WIKI_PREFIX + target))
+        at = m.range.last + 1
+    }
+    if (at < text.length) out += parseInline(text.substring(at), base)
+    return out
+}
+
+/** 코드 블록을 뺀 본문. 위키링크를 세거나 찾을 때 코드 안의 글자는 무시한다. */
+fun proseOnly(body: String): String {
+    val out = StringBuilder()
+    var inFence = false
+    for (line in body.replace("\r\n", "\n").split('\n')) {
+        if (fenceLine.containsMatchIn(line)) {
+            inFence = !inFence
+            continue
+        }
+        if (!inFence) out.append(line).append('\n')
+    }
+    return out.toString()
+}
+
+/** 본문의 위키링크 대상들(그림 삽입 제외). */
+fun wikiTargets(body: String): List<String> =
+    wikiLink.findAll(proseOnly(body)).map { it.groupValues[1].trim() }.toList()
+
+/** 위키링크 대상 이름을 노트 경로로 찾는다. 같은 이름이면 경로 순서가 앞선 것. */
+fun findNote(target: String, entries: List<DocEntry>): DocEntry? {
+    val base = noteBaseName(target)
+    val notes = entries.filter { DocPaths.isNote(it.path) }.sortedBy { it.path }
+    return notes.firstOrNull { DocPaths.stem(it.path) == base }
+        ?: notes.firstOrNull { DocPaths.stem(it.path).equals(base, ignoreCase = true) }
+}
+
+/** 그림 이름(경로가 섞여도 됨)으로 그림 파일을 찾는다. */
+fun findImage(name: String, entries: List<DocEntry>): DocEntry? {
+    val base = name.trim().substringAfterLast('/')
+    val images = entries.filter { !DocPaths.isNote(it.path) && it.path != GRAPH_FILE }.sortedBy { it.path }
+    return images.firstOrNull { DocPaths.name(it.path) == base }
+        ?: images.firstOrNull { DocPaths.name(it.path).equals(base, ignoreCase = true) }
+}
+
+private fun noteBaseName(target: String): String =
+    target.trim().substringAfterLast('/').let { if (it.endsWith(".md", ignoreCase = true)) it.dropLast(3) else it }
+
+// ---- 폴더 탐색과 첫 화면 바로가기 ----
+
+data class FolderItem(val path: String, val name: String, val count: Int)
+
+data class FolderListing(val path: String, val folders: List<FolderItem>, val notes: List<DocEntry>)
+
+/** 한 폴더의 직속 하위 폴더(안의 노트 수는 하위 전체)와 직속 노트. folder가 ""면 볼트 루트. */
+fun listFolder(entries: List<DocEntry>, folder: String): FolderListing {
+    val prefix = if (folder.isEmpty()) "" else "$folder/"
+    val counts = LinkedHashMap<String, Int>()
+    val notes = mutableListOf<DocEntry>()
+    for (e in entries) {
+        if (!DocPaths.isNote(e.path) || !e.path.startsWith(prefix)) continue
+        val rest = e.path.substring(prefix.length)
+        val slash = rest.indexOf('/')
+        if (slash < 0) {
+            notes += e
+        } else {
+            val child = prefix + rest.substring(0, slash)
+            counts[child] = (counts[child] ?: 0) + 1
+        }
+    }
+    val folders = counts.map { FolderItem(it.key, it.key.substringAfterLast('/'), it.value) }.sortedBy { it.name }
+    return FolderListing(folder, folders, notes.sortedBy { it.path })
+}
+
+data class Shortcuts(val inProgress: List<DocEntry>, val plans: List<DocEntry>, val hold: DocEntry?)
+
+/** 첫 화면의 바로가기. "진행 중" 폴더, "계획" 또는 "40 Roadmap" 폴더, 00 Home/보류.md. */
+fun shortcuts(entries: List<DocEntry>): Shortcuts {
+    val notes = entries.filter { DocPaths.isNote(it.path) }.sortedBy { it.path }
+    return Shortcuts(
+        inProgress = notes.filter { "진행 중" in DocPaths.folders(it.path) },
+        plans = notes.filter { p -> DocPaths.folders(p.path).any { it == "계획" || it == "40 Roadmap" } },
+        hold = entries.firstOrNull { it.path == "00 Home/보류.md" },
+    )
+}
+
+// ---- 그래프 설정과 스타일 ----
+
+@Serializable
+data class FolderColor(val match: String = "", val color: String? = null)
+
+@Serializable
+data class NoteStyle(val color: String? = null, val size: Int? = null)
+
+@Serializable
+data class GraphConfig(
+    val default: String? = null,
+    val folders: List<FolderColor> = emptyList(),
+    val notes: Map<String, NoteStyle> = emptyMap(),
+)
+
+/** 설정 파일이 없거나 깨지면 모든 점이 회색인 설정을 돌려준다. */
+fun parseGraphConfig(text: String?): GraphConfig {
+    if (text == null) return GraphConfig()
+    return runCatching { docJson.decodeFromString(GraphConfig.serializer(), text) }.getOrElse { GraphConfig() }
+}
+
+private fun validColor(c: String?): String? = c?.takeIf { colorPattern.matches(it) }?.uppercase()
+
+/** 색: notes > folders(위에서부터, 경로의 폴더 이름과 일치) > default > 회색. 크기: notes.size > node_size > 15. */
+fun resolveStyle(name: String, path: String, nodeSize: Int?, config: GraphConfig): Pair<String, Int> {
+    val note = config.notes[name]
+    val folders = DocPaths.folders(path)
+    val color = validColor(note?.color)
+        ?: config.folders.firstNotNullOfOrNull { f -> if (f.match in folders) validColor(f.color) else null }
+        ?: validColor(config.default)
+        ?: GRAPH_GRAY
+    val size = note?.size?.coerceIn(1, 100) ?: nodeSize ?: DEFAULT_NODE_SIZE
+    return color to size
+}
+
+// ---- 그래프 ----
+
+class NoteSource(val path: String, val text: String)
+
+data class GraphNode(
+    val name: String,
+    val path: String,
+    val x: Float,
+    val y: Float,
+    val radius: Float,
+    val color: String,
+)
+
+data class GraphEdge(val from: Int, val to: Int)
+
+data class DocGraph(val nodes: List<GraphNode>, val edges: List<GraphEdge>)
+
+private const val RING = 95.0
+
+/**
+ * 노트들로 그래프를 만든다. 점은 .md 노트, 선은 위키링크(중복과 방향 없이, 자기 자신 제외).
+ * 위치는 결정적이다: 'Airis' 노트를 가운데 두고 BFS 방사형 트리, 연결 안 된 노트는 바깥 원.
+ */
+fun buildGraph(notes: List<NoteSource>, config: GraphConfig): DocGraph {
+    val sorted = notes.filter { DocPaths.isNote(it.path) }.sortedBy { it.path }
+    val exact = HashMap<String, Int>()
+    val lower = HashMap<String, Int>()
+    sorted.forEachIndexed { i, n ->
+        val stem = DocPaths.stem(n.path)
+        exact.putIfAbsent(stem, i)
+        lower.putIfAbsent(stem.lowercase(), i)
+    }
+    val splits = sorted.map { splitFrontmatter(it.text) }
+    val pairs = HashSet<Pair<Int, Int>>()
+    sorted.forEachIndexed { i, _ ->
+        for (target in wikiTargets(splits[i].body)) {
+            val base = noteBaseName(target)
+            val j = exact[base] ?: lower[base.lowercase()] ?: continue
+            if (j != i) pairs += if (i < j) i to j else j to i
+        }
+    }
+    val edges = pairs.sortedWith(compareBy({ it.first }, { it.second })).map { GraphEdge(it.first, it.second) }
+    val root = sorted.indexOfFirst { DocPaths.stem(it.path) == ROOT_NOTE }.takeIf { it >= 0 }
+    val positions = layoutRadial(sorted.size, edges, root)
+    val nodes = sorted.mapIndexed { i, n ->
+        val stem = DocPaths.stem(n.path)
+        val (color, size) = resolveStyle(stem, n.path, nodeSizeOf(splits[i].meta), config)
+        GraphNode(stem, n.path, positions[i].first.toFloat(), positions[i].second.toFloat(), nodeRadius(size), color)
+    }
+    return DocGraph(nodes, edges)
+}
+
+/** 방사형 트리 배치. 반환은 노드 번호 순서의 (x, y). 루트가 없으면 모두 바깥 원에 놓는다. */
+fun layoutRadial(count: Int, edges: List<GraphEdge>, root: Int?): List<Pair<Double, Double>> {
+    val adj = Array(count) { mutableListOf<Int>() }
+    for (e in edges) {
+        adj[e.from] += e.to
+        adj[e.to] += e.from
+    }
+    adj.forEach { it.sort() }
+    val depth = IntArray(count) { -1 }
+    val children = Array(count) { mutableListOf<Int>() }
+    val order = mutableListOf<Int>()
+    if (root != null) {
+        depth[root] = 0
+        order += root
+        var head = 0
+        while (head < order.size) {
+            val v = order[head++]
+            for (w in adj[v]) {
+                if (depth[w] < 0) {
+                    depth[w] = depth[v] + 1
+                    children[v] += w
+                    order += w
+                }
+            }
+        }
+    }
+    // 잎의 수로 각도를 나눈다. 뒤에서부터 세면 자식이 먼저 계산된다.
+    val leaves = IntArray(count) { 1 }
+    for (v in order.asReversed()) {
+        if (children[v].isNotEmpty()) leaves[v] = children[v].sumOf { leaves[it] }
+    }
+    val start = DoubleArray(count)
+    val span = DoubleArray(count)
+    val pos = Array<Pair<Double, Double>>(count) { 0.0 to 0.0 }
+    if (root != null) {
+        span[root] = 2 * PI
+        for (v in order) {
+            val total = children[v].sumOf { leaves[it] }.toDouble()
+            var a = start[v]
+            for (c in children[v]) {
+                val s = span[v] * leaves[c] / total
+                start[c] = a
+                span[c] = s
+                a += s
+            }
+        }
+        for (v in order) {
+            val r = depth[v] * RING
+            val theta = start[v] + span[v] / 2 - PI / 2
+            pos[v] = r * cos(theta) to r * sin(theta)
+        }
+    }
+    val rest = (0 until count).filter { depth[it] < 0 }
+    if (rest.isNotEmpty()) {
+        val maxDepth = order.maxOfOrNull { depth[it] } ?: 0
+        // 점이 많아도 겹치지 않도록 둘레에 맞춰 반지름을 키운다(점당 약 12단위).
+        val ring = max((maxDepth + 1) * RING, rest.size * 12.0 / (2 * PI))
+        rest.forEachIndexed { k, v ->
+            val theta = 2 * PI * k / rest.size - PI / 2
+            pos[v] = ring * cos(theta) to ring * sin(theta)
+        }
+    }
+    return pos.toList()
+}

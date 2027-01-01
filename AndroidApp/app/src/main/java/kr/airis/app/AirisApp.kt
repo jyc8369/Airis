@@ -1,5 +1,6 @@
 package kr.airis.app
 
+import java.io.File
 import android.app.Application
 import android.net.ConnectivityManager
 import android.net.Network
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kr.airis.core.DocsStore
 import kr.airis.core.Link
 import kr.airis.core.PushState
 import kr.airis.core.RelayClient
@@ -40,6 +42,9 @@ class AirisApp : Application() {
         private set
     lateinit var session: RelaySession
         private set
+    /** 문서 화면의 동기화와 저장본. */
+    lateinit var docs: DocsController
+        private set
     val foreground = MutableStateFlow(false)
     val serviceRunning = MutableStateFlow(false)
     val alwaysConnected = MutableStateFlow(false)
@@ -53,6 +58,7 @@ class AirisApp : Application() {
         super.onCreate()
         settings = Settings(this)
         alwaysConnected.value = settings.alwaysConnected
+        docs = DocsController(DocsStore(File(filesDir, "docs")), { settings.address }, scope)
         Notifications.createChannels(this)
         session = RelaySession(scope, onTurnFinished = { conversation, done ->
             if (!foreground.value) Notifications.finished(this, conversation, done)
