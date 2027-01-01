@@ -1,52 +1,50 @@
 # Airis
 
-내 서버에 설치한 AI CLI(Claude Code, Codex, Grok)를 휴대폰과 PC 앱에서 부르는 개인용 에이전트 앱입니다.
+A personal app for talking to the AI coding CLIs (Claude Code, Codex, Grok) running on your own server, from your phone or PC. The docs are in English.
 
-A personal app for talking to the AI coding CLIs (Claude Code, Codex, Grok) running on your own server, from your phone or PC. Docs are in Korean.
+## ⚠️ Read before use
 
-## ⚠️ 쓰기 전에 꼭 읽으세요
+- The server runs the AI **without confirmation prompts and with full permissions** (Claude `bypassPermissions`, Codex `danger-full-access`, Grok `--always-approve`). Anyone who can send a message to the server can operate it however they like.
+- Use it only on an isolated computer (a dedicated VM or container) that you can afford to lose.
+- Open the server only on its [Tailscale](https://tailscale.com) address. Do not expose it directly to the internet. There is no token; access is limited by address. **Any device on the Tailscale network can fully control the server, so restrict device access with Tailscale ACLs.**
+- Installing, logging in to, paying for, and following the terms of each AI CLI is your responsibility.
+- This is a personal project and comes with no warranty.
 
-- 서버는 AI를 **확인 질문 없이 전체 권한으로** 실행합니다(Claude `bypassPermissions`, Codex `danger-full-access`, Grok `--always-approve`). 서버에 말을 보낼 수 있는 사람은 그 서버를 마음대로 조작할 수 있습니다.
-- 잃어도 괜찮게 격리한 컴퓨터(전용 VM이나 컨테이너)에서만 쓰세요.
-- 서버는 [Tailscale](https://tailscale.com) 주소에만 여세요. 인터넷에 직접 열지 마세요. 토큰은 없고, 접근은 주소로 막습니다. **Tailscale 망에 있는 기기는 누구나 서버를 완전히 조종할 수 있으니** 기기 접근은 Tailscale ACL로 제한하세요.
-- 각 AI CLI의 설치, 로그인, 요금, 이용약관은 사용자의 책임입니다.
-- 개인용으로 만든 것이며 보증이 없습니다.
+## Layout
 
-## 구성
-
-| 폴더 | 내용 | 상태 |
+| Folder | Contents | Status |
 |---|---|---|
-| [`Relay/`](Relay/README.md) | 서버 (Rust, Linux) | 사용 중 |
-| `AndroidApp/` | Android 앱 (Kotlin, Compose) | 기기에 설치해 시험 중 |
-| [`DesktopApp/`](DesktopApp/README.md) | Windows, macOS 앱 (Rust, Tauri) | Windows는 빌드만 됨, macOS는 빌드한 적 없음 |
-| [`iOSApp/`](iOSApp/README.md) | iOS 앱 (SwiftUI) | 시뮬레이터에서 확인, 실제 기기 시험 전 |
+| [`Relay/`](Relay/README.md) | Server (Rust, Linux) | In use |
+| `AndroidApp/` | Android app (Kotlin, Compose) | Installed on a device; in daily testing |
+| [`DesktopApp/`](DesktopApp/README.md) | Windows and macOS app (Rust, Tauri) | Windows: in use. macOS: built and notarized in CI; not yet tested on a Mac |
+| [`iOSApp/`](iOSApp/README.md) | iOS app (SwiftUI) | Distributed through TestFlight |
 
-## 시작하기
+## Getting started
 
-1. 서버에 쓰고 싶은 AI CLI를 설치하고 로그인합니다.
-2. [`Relay/README.md`](Relay/README.md)대로 서버를 설치하고, `AIRIS_RELAY_BIND`에 서버의 Tailscale IP를 정합니다.
-3. 앱을 빌드해 설치하고, 서버 주소(`http://<Tailscale IP>:8788`)를 입력합니다.
+1. Install and log in to the AI CLIs you want to use on the server.
+2. Install the server as described in [`Relay/README.md`](Relay/README.md), and set `AIRIS_RELAY_BIND` to the server's Tailscale IP.
+3. Build and install the app, then enter the server address (`http://<Tailscale IP>:8788`).
 
-Android 빌드(JDK와 Android SDK 필요):
+Android build (requires a JDK and the Android SDK):
 
 ```sh
 cd AndroidApp
 ./gradlew :app:assembleDebug
 ```
 
-## 버전과 릴리즈
+## Versions and releases
 
-버전은 `A.B.C`입니다. 묶음은 서버, Android, iOS, macOS, Windows 다섯입니다.
+Versions are `A.B.C`. There are five groups: server, Android, iOS, macOS, and Windows.
 
-| 자리 | 언제 올리나 | 범위 |
+| Part | When to bump | Scope |
 |---|---|---|
-| `A.B` | 새 기능, 서버와의 약속이 바뀔 때 | 모두 함께. `B`는 100까지이고, 넘으면 `A`를 올립니다 |
-| `C` | 한 묶음만의 버그 수정 | 그 묶음만. 크기 제한이 없습니다 |
+| `A.B` | New features, or when the agreement with the server changes | All groups together. `B` goes up to 100; when it would exceed 100, bump `A` |
+| `C` | Bug fixes in one group only | That group only. No size limit |
 
-1. 해당 묶음의 버전을 올립니다. 서버 `Relay/Cargo.toml`, Android `versionName`과 `versionCode`, iOS `MARKETING_VERSION`, 데스크톱 `tauri.macos.conf.json` / `tauri.windows.conf.json`.
-2. 태그를 올립니다. 모두는 `v0.2.0`, 한 묶음만은 `ios-v0.2.1` 형식입니다.
-3. GitHub의 Releases에 생긴 초안을 확인하고 **Publish**를 누릅니다. iOS는 TestFlight에 올라갑니다.
+1. Bump the version of the affected group: server `Relay/Cargo.toml`; Android `versionName` and `versionCode`; iOS `MARKETING_VERSION`; desktop `tauri.macos.conf.json` / `tauri.windows.conf.json`.
+2. Push the tag. For all groups, use the form `v0.2.0`; for one group only, use the form `ios-v0.2.1`.
+3. Check the draft that appears under GitHub Releases, then press **Publish**. iOS is uploaded to TestFlight.
 
-## 라이선스
+## License
 
 [MIT](LICENSE)

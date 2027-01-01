@@ -1,73 +1,73 @@
-# Airis 데스크톱 앱
+# Airis desktop app
 
-릴레이(`Relay/API.md`)에 붙는 채팅 앱입니다. Tauri 2(Rust)이며 Windows와 macOS가 같은 코드를 씁니다.
+A chat app that connects to the relay (`Relay/API.md`). Built with Tauri 2 (Rust); Windows and macOS share the same code.
 
-## 구성
+## Layout
 
-| 경로 | 내용 |
+| Path | Contents |
 |---|---|
-| `core/` | 릴레이 HTTP 호출, SSE 다시 연결, 마크다운 해석. 화면 없이 시험합니다 |
-| `src-tauri/` | 창, 서버 주소 저장, 알림, 화면이 부르는 명령 |
-| `ui/` | HTML/CSS/JS. 빌드 도구 없이 그대로 앱에 담깁니다 |
-| `tools/` | 가짜 릴레이, 아이콘 생성, 리눅스 전체 시험 |
+| `core/` | Relay HTTP calls, SSE reconnection, Markdown parsing. Tested without a screen |
+| `src-tauri/` | Window, server address storage, notifications, commands the screen calls |
+| `ui/` | HTML/CSS/JS. Goes into the app as-is, with no build tool |
+| `tools/` | Fake relay, icon generation, full Linux test run |
 
-- 모든 HTTP 요청은 Rust가 합니다.
-- 인증 토큰은 쓰지 않습니다. 접근은 Tailscale 주소로 막습니다. 서버 주소만 있으면 연결됩니다.
-- 서버 주소는 앱 설정 폴더의 `config.json`에 둡니다. 기본값은 없습니다.
-- 0.1.x에서 자격 증명 저장소(Windows 자격 증명 관리자, macOS 키체인)에 넣은 토큰은 앱이 지우지 않습니다. 쓰지 않으니 운영체제의 저장소에서 직접 지워도 됩니다.
+- All HTTP requests are made by Rust.
+- No authentication token is used. Access is limited by the Tailscale address. Having only the server address is enough to connect.
+- The server address is stored in `config.json` in the app's settings folder. There is no default value.
+- Tokens stored in the OS credential store (Windows Credential Manager, macOS Keychain) by 0.1.x are not deleted by the app. They are no longer used, so you may delete them directly from the OS credential store.
 
-## 사용
+## Usage
 
-처음 실행하면 설정 창에서 릴레이 서버 주소(예: `http://100.64.0.1:8788`, 서버의 Tailscale IP)를 입력합니다. Tailscale이 켜져 있어야 합니다.
+On first launch, enter the relay server address in the settings window (for example `http://100.64.0.1:8788`, the server's Tailscale IP). Tailscale must be running.
 
-| 키 | 동작 |
+| Key | Action |
 |---|---|
-| Enter / Shift+Enter | 보내기(작업 중이면 그 작업에 덧붙임) / 줄 바꿈 |
-| Ctrl+N (macOS ⌘N) | 새 대화 |
-| Esc 또는 Ctrl+. (⌘.) | 중지 |
+| Enter / Shift+Enter | Send (if a task is running, add to that task) / new line |
+| Ctrl+N (macOS ⌘N) | New conversation |
+| Esc or Ctrl+. (⌘.) | Stop |
 
-창이 앞에 있지 않을 때 작업이 끝나면 운영체제 알림이 뜹니다.
+When a task finishes while the window is not in front, an OS notification appears.
 
-## 시험
+## Tests
 
 ```sh
 cargo test -p airis-core
 node --test tests/state.test.js
-# 리눅스 전체 시험 (webkit2gtk-driver, xvfb 필요)
+# Full Linux test run (needs webkit2gtk-driver and xvfb)
 cargo build -p airis && xvfb-run -a python3 tools/e2e.py /tmp/shots
 ```
 
-## Windows 빌드 (Debian에서 교차 빌드)
+## Windows build (cross-compiled on Debian)
 
 ```sh
 sudo apt install clang lld llvm
 rustup target add x86_64-pc-windows-msvc
 cargo install --locked cargo-xwin
-export PATH="/usr/lib/llvm-19/bin:$PATH" XWIN_ACCEPT_LICENSE=1   # Microsoft CRT/SDK 라이선스에 동의
+export PATH="/usr/lib/llvm-19/bin:$PATH" XWIN_ACCEPT_LICENSE=1   # Accept the Microsoft CRT/SDK license
 cargo xwin build --release -p airis --target x86_64-pc-windows-msvc
 cp target/x86_64-pc-windows-msvc/release/Airis.exe dist/
 ```
 
-`Airis.exe` 한 파일로 실행됩니다. Windows 11에 있는 WebView2를 씁니다. `RUSTFLAGS`에 `+crt-static`을 넣지 마세요(tauri-build가 이미 vcruntime을 정적으로 넣으며, 함께 쓰면 링크가 실패합니다).
+It runs as a single `Airis.exe` file. It uses WebView2, which is present on Windows 11. Do not put `+crt-static` in `RUSTFLAGS` (tauri-build already links vcruntime statically, and using both together makes linking fail).
 
-## macOS 빌드 (Mac에서)
+## macOS build (on a Mac)
 
-아직 빌드하거나 실행해 보지 않았습니다.
+Not yet built or run.
 
-1. Xcode 명령줄 도구를 설치합니다: `xcode-select --install`
-2. Rust를 설치합니다: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh` (끝나면 새 터미널)
-3. Tauri CLI를 설치합니다: `cargo install tauri-cli --version "^2" --locked`
-4. 이 저장소를 Mac으로 가져옵니다(`dist/`, `target/`은 필요 없습니다).
-5. 저장소 폴더에서 빌드합니다:
+1. Install the Xcode command line tools: `xcode-select --install`
+2. Install Rust: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh` (open a new terminal when it finishes)
+3. Install the Tauri CLI: `cargo install tauri-cli --version "^2" --locked`
+4. Bring this repository to the Mac (`dist/` and `target/` are not needed).
+5. Build from the repository folder:
    ```sh
    cd DesktopApp/src-tauri
    cargo tauri build --bundles app,dmg
    ```
-   Intel과 Apple Silicon 겸용은 `rustup target add x86_64-apple-darwin aarch64-apple-darwin` 뒤에 `--target universal-apple-darwin`을 붙입니다.
-6. 결과는 `target/release/bundle/macos/Airis.app`과 `target/release/bundle/dmg/`에 있습니다(겸용은 `target/universal-apple-darwin/release/bundle/`).
-7. `Airis.app`을 응용 프로그램 폴더로 옮겨 실행합니다. 서명하지 않은 앱이므로 다른 Mac에 복사하면 `xattr -dr com.apple.quarantine /Applications/Airis.app`이 필요할 수 있습니다.
-8. 첫 실행에서 알림을 허용합니다.
+   For a universal build for Intel and Apple Silicon, run `rustup target add x86_64-apple-darwin aarch64-apple-darwin`, then add `--target universal-apple-darwin`.
+6. The results are in `target/release/bundle/macos/Airis.app` and `target/release/bundle/dmg/` (for a universal build, in `target/universal-apple-darwin/release/bundle/`).
+7. Move `Airis.app` to the Applications folder and run it. The app is not signed, so if you copy it to another Mac, `xattr -dr com.apple.quarantine /Applications/Airis.app` may be required.
+8. Allow notifications on first launch.
 
-확인할 것: 한글 입력 중 Enter가 한 번만 보내는지, ⌘N과 ⌘. 단축키, 알림.
+To check: that pressing Enter during Korean IME input sends only once, the ⌘N and ⌘. shortcuts, and notifications.
 
-알림은 `.app` 번들로 실행해야 제대로 뜹니다(`cargo tauri dev`나 맨 실행 파일은 다를 수 있습니다).
+Notifications only display correctly when the app runs as an `.app` bundle (`cargo tauri dev` or a bare executable may behave differently).

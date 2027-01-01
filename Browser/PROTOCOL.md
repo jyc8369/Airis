@@ -65,4 +65,4 @@ A click or key that opens a JavaScript dialog must still return (with `dialog_op
 A click that opens a new tab does not change which tab the caller is using; `tabs list` shows it.
 
 ## Stop button
-The popup has a "중지" button: abort every running command (they fail with `STOPPED`), detach the debugger from all tabs. The next command works normally.
+The popup has a "중지" (Stop) button: abort every running command (they fail with `STOPPED`), detach the debugger from all tabs. The next command works normally.
