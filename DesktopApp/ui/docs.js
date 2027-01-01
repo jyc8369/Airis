@@ -369,6 +369,19 @@
     if (!graph.nodes.length) {
       graphState.empty = true;
     }
+    // 창 크기가 바뀌면(최대화 등) 새 크기에 맞춰 다시 그린다. 캔버스는 만들 때의 크기로 고정돼 있다.
+    graphState.source = graph;
+    if (!canvas.dataset.bound && typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(() => {
+        if (!graphState) return;
+        const r = wrap.getBoundingClientRect();
+        if (r.width < 1 || r.height < 1) return;
+        if (Math.abs(Math.max(200, r.width) - graphState.w) < 1 && Math.abs(Math.max(200, r.height) - graphState.h) < 1) return;
+        const source = graphState.source;
+        cancelAnimationFrame(graphState.raf);
+        startGraph(source);
+      }).observe(wrap);
+    }
     if (!canvas.dataset.bound) {
       canvas.dataset.bound = "1";
       canvas.addEventListener("pointerdown", onDown);

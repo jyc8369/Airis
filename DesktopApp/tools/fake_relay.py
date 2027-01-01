@@ -29,7 +29,7 @@ echo "<hi>"
 
 # 데스크톱 업데이트 시험용 파일. /v1/updates 의 sha256 과 크기가 이것과 맞아야 앱이 쓴다.
 UPDATE_FILES = {"windows": b"AIRIS-FAKE-EXE\n" * 64, "macos": b"AIRIS-FAKE-DMG\n" * 64}
-UPDATE_VERSION = "0.1.5"
+UPDATE_VERSION = "9.9.9"
 
 
 def update_manifest():
@@ -358,7 +358,7 @@ parser.add_argument("--flaky", action="store_true")
 parser.add_argument("--refuse", action="store_true")
 parser.add_argument("--no-models", action="store_true")
 parser.add_argument("--no-usage", action="store_true")
-# 업데이트 목록을 404로 답한다(예전 서버 흉내). 기본은 windows/macos 새 버전 0.1.5를 알린다.
+# 업데이트 목록을 404로 답한다(예전 서버 흉내). 기본은 windows/macos 새 버전 9.9.9를 알린다.
 parser.add_argument("--no-updates", action="store_true")
 # API 계약 버전. --api 0.2로 불일치를 흉내 내고, --no-api로 예전 서버(필드 없음)를 흉내 낸다.
 parser.add_argument("--api", default="0.1")

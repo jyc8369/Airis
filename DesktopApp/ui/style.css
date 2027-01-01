@@ -159,7 +159,7 @@ header h1 { min-width: 0; }
 .usage-line .ul-item.codex { --c: var(--codex); }
 .usage-line .ul-item.grok { --c: var(--grok); }
 .usage-line .ul-bar { width: 64px; height: 4px; border-radius: 99px; background: var(--hover); overflow: hidden; }
-.usage-line .ul-fill { height: 100%; background: var(--c); }
+.usage-line .ul-fill { display: block; height: 100%; background: var(--c); }
 .usage-line .ul-fill.warn { background: #fbbf24; }
 .usage-line .ul-fill.danger { background: var(--bad); }
 .usage-line .ul-val { font-variant-numeric: tabular-nums; min-width: 22px; color: var(--text); }

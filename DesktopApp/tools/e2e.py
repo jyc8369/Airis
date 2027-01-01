@@ -90,9 +90,9 @@ try:
     js("document.getElementById('server').value=arguments[0];"
        "document.getElementById('settings-form').requestSubmit()", server)
     wait("document.getElementById('conn').textContent.includes('연결됨')", "저장 후 연결")
-    # 업데이트 띠: 새 버전 0.1.5을 받아 검증해 두고 "다시 시작" 단추를 보인다. 리눅스에서는 실제로 바꾸지 않아 안내가 뜬다.
-    wait("document.getElementById('update-current').textContent === '0.1.3'", "설정용 현재 버전 0.1.3")
-    wait("!document.getElementById('update-band').hidden && document.getElementById('update-apply').textContent === '새 버전 0.1.5로 다시 시작'", "업데이트 띠: 새 버전 다시 시작 단추")
+    # 업데이트 띠: 새 버전 9.9.9을 받아 검증해 두고 "다시 시작" 단추를 보인다. 리눅스에서는 실제로 바꾸지 않아 안내가 뜬다.
+    wait("document.getElementById('update-current').textContent === '0.1.5'", "설정용 현재 버전 0.1.5")
+    wait("!document.getElementById('update-band').hidden && document.getElementById('update-apply').textContent === '새 버전 9.9.9로 다시 시작'", "업데이트 띠: 새 버전 다시 시작 단추")
     js("document.getElementById('update-apply').click()")
     wait("document.getElementById('update-band-text').textContent.includes('이 운영체제에서는 자동으로 바꾸지 않습니다')", "다시 시작 실패는 띠에 안내")
     shot("update")
@@ -158,6 +158,7 @@ try:
     wait("document.querySelectorAll('.user').length === 3", "이전 대화 다시 열기")
     # 0.2: 대화 화면 위 사용량 줄, 컨텍스트 링과 상세, 하위 에이전트
     wait("document.querySelectorAll('#usage-line .ul-item').length === 3", "대화 화면 위 사용량 줄")
+    wait("[...document.querySelectorAll('#usage-line .ul-fill')].every(f => f.getBoundingClientRect().width > 1 && f.getBoundingClientRect().height > 1)", "사용량 줄의 막대가 채워짐")
     wait("document.querySelector('#ring .num') && document.querySelector('#ring .num').textContent === '42'", "컨텍스트 링 42%")
     js("document.getElementById('ring').click()")
     wait("document.getElementById('context-body').textContent.includes('남은 토큰 116,000')"
@@ -244,6 +245,16 @@ try:
     js("document.getElementById('docs-graph-btn').click()")
     wait("!document.getElementById('docs-graph-wrap').hidden && document.getElementById('docs-canvas').width > 0", "문서: 그래프 그리기")
     shot("docs-graph")
+    # 그래프를 연 뒤 창 크기를 바꾸면 캔버스가 새 크기를 따라가야 한다.
+    fits = ("Math.abs(document.getElementById('docs-canvas').getBoundingClientRect().width"
+            " - document.getElementById('docs-graph-wrap').getBoundingClientRect().width) < 2"
+            " && Math.abs(document.getElementById('docs-canvas').getBoundingClientRect().height"
+            " - document.getElementById('docs-graph-wrap').getBoundingClientRect().height) < 2")
+    wd("POST", f"/session/{sid}/window/rect", {"width": 1500, "height": 950})
+    wait(fits, "문서: 창을 키우면 그래프도 커짐")
+    shot("docs-graph-wide")
+    wd("POST", f"/session/{sid}/window/rect", {"width": 1100, "height": 760})
+    wait(fits, "문서: 창을 줄이면 그래프도 작아짐")
     js("document.getElementById('docs-open').click()")
     wait("document.getElementById('docs').hidden && !document.getElementById('scroll').hidden", "문서를 닫으면 대화 화면")
 
