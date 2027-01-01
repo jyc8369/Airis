@@ -1067,7 +1067,7 @@
       text.append(el("span", "mname", m.label));
       if (m.description) text.append(el("span", "mdesc", m.description));
       b.append(text, el("span", "tick", on ? "✓" : ""));
-      b.addEventListener("click", () => applyPick({ engine: tab, model: m.value, effort }, false));
+      b.addEventListener("click", () => applyPick({ engine: tab, model: m.value, effort }));
       return b;
     }));
     $("effort-list").replaceChildren(...c.efforts.map((e) => {
@@ -1076,7 +1076,7 @@
       b.type = "button";
       b.disabled = !same;
       b.setAttribute("aria-pressed", String(on));
-      b.addEventListener("click", () => applyPick({ engine: cur.engine, model: cur.model, effort: e.value }, true));
+      b.addEventListener("click", () => applyPick({ engine: cur.engine, model: cur.model, effort: e.value }));
       return b;
     }));
   }
@@ -1103,9 +1103,8 @@
     if (refocus) $("engine-chip").focus();
   }
 
-  // 모델을 고르면 추론 단계를 이어서 고를 수 있게 창을 열어 둔다. 추론 단계를 고르면 닫는다.
-  async function applyPick(next, done) {
-    if (done) closePicker();
+  // 고른 뒤에도 창을 열어 둔다(모델과 추론을 이어서 고른다). 바깥을 누르거나 Esc 로 닫는다.
+  async function applyPick(next) {
     showError("");
     const cur = currentSel();
     if (next.engine === cur.engine && next.model === cur.model && next.effort === cur.effort) return;
