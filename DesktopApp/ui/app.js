@@ -298,12 +298,14 @@
       if (entry.attachments && entry.attachments.length) wrap.append(attachmentList(entry.attachments));
       return wrap;
     }
+    wrap.classList.add("assistant-entry");
     const body = el("div", "md assistant");
     // Quotes are found again in this reply's text (see paintQuotes); the conversation keeps them apart.
     body.dataset.seq = String(entry.seq);
     body.dataset.conv = String(store.open ? store.open.id : 0);
     wrap.append(body);
     renderMarkdown(body, entry.text);
+    if (entry.attachments && entry.attachments.length) wrap.append(attachmentList(entry.attachments));
     if (entry.stopped) wrap.append(el("div", "row", "■ Stopped"));
     if (!entry.ok && !entry.stopped) wrap.append(el("div", "row bad", "✕ " + (entry.error || "The task failed.")));
     if (entry.text) wrap.append(replyFooter(entry));

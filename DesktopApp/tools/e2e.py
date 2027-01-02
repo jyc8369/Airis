@@ -512,6 +512,37 @@ try:
     js("[...document.querySelectorAll('#sessions .session')].find(n => n.dataset.id === arguments[0]).querySelector('.open').click()", attachment_conv)
     wait("document.querySelector('#entries .msg-image img').naturalWidth === 8 && document.querySelector('#entries .attach-card .fname').textContent === '보고서.txt'", "sent attachments remain after reopening")
 
+    # Assistant attachments arrive as finished message events, even without reply text.
+    wait("!document.getElementById('send').classList.contains('stop')", "ready for assistant files")
+    reply_files = "#entries .assistant-entry .msg-files"
+    say("reply with files")
+    wait(f"document.querySelector('{reply_files} img').naturalWidth === 8"
+         f" && document.querySelector('{reply_files} .fname').textContent === 'reply.txt'"
+         " && document.querySelector('#entries .entry:last-child .reply-footer')"
+         " && !document.getElementById('send').classList.contains('stop')", "assistant text and files arrive live")
+    js(f"document.querySelector('{reply_files} .msg-image').click()")
+    wait("document.getElementById('quicklook').open && document.getElementById('quicklook-img').naturalWidth === 8",
+         "assistant image opens in large view")
+    js("document.getElementById('quicklook-close').click()")
+    js(f"document.querySelector('{reply_files} .attach-card').click()")
+    target = pathlib.Path(home) / "Downloads" / "Airis" / "reply.txt"
+    end = time.time() + 30
+    while time.time() < end and not target.exists():
+        time.sleep(.3)
+    assert target.read_bytes() == b"Assistant attachment", "assistant file download"
+    say("reply with files only")
+    wait(f"document.querySelectorAll('{reply_files}').length === 2"
+         " && document.querySelector('#entries .entry:last-child .msg-image img').naturalWidth === 8"
+         " && document.querySelector('#entries .entry:last-child .fname').textContent === 'reply.txt'"
+         " && !document.querySelector('#entries .entry:last-child .reply-footer')"
+         " && !document.getElementById('send').classList.contains('stop')", "assistant file-only reply arrives live")
+    js("document.getElementById('new-chat').click()")
+    js("[...document.querySelectorAll('#sessions .session')].find(n => n.dataset.id === arguments[0]).querySelector('.open').click()", attachment_conv)
+    wait(f"document.querySelectorAll('{reply_files}').length === 2"
+         f" && [...document.querySelectorAll('{reply_files} img')].every(img => img.naturalWidth === 8)"
+         f" && [...document.querySelectorAll('{reply_files} .fname')].every(n => n.textContent === 'reply.txt')",
+         "assistant attachments remain after reopening")
+
     # Ctrl+V: an image attaches; a clipboard that also holds text pastes as text
     paste = ("const dt=new DataTransfer(); dt.items.add(new File([new Uint8Array(arguments[0])],'image.png',{type:'image/png'}));"
              "if(arguments[1]) dt.items.add('글','text/plain');"

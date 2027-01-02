@@ -267,6 +267,8 @@ def turn(cid):
     notify(cid, "work", index=0, item=dict(item))
     notify(cid, "work", index=0, item={**item, "ok": True})
     pieces = ["more "] * 600 if slow else [REPLY[i:i + 7] for i in range(0, len(REPLY), 7)]
+    if last == "reply with files only":
+        pieces = []
     for piece in pieces:
         if c["stop"].wait(0.1 if slow else 0.01):
             break
@@ -277,7 +279,16 @@ def turn(cid):
         stopped = c["stop"].is_set()
         text = c["partial"]
         c["partial"], c["status"] = "", None
-        add(c, "assistant", text, stopped)
+        attachments = []
+        if last in ("reply with files", "reply with files only"):
+            # An 8x8 PNG and a text file, stored at the normal download route.
+            png = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000080000000808020000004b6d29dc"
+                                "0000001149444154789c63f8efe28215310c2d090060c261c1faab96c90000000049454e44ae426082")
+            for name, data in [("reply.png", png), ("reply.txt", b"Assistant attachment")]:
+                fid = secrets.token_hex(16)
+                files[fid] = {"name": name, "data": data}
+                attachments.append({"id": fid, "name": name, "size": len(data)})
+        add(c, "assistant", text, stopped, attachments)
         notify(cid, "done", done={"ok": True, "text": text, "stopped": stopped, "error": None,
                                   "model": "fake-model", "effort": "high", "thinking": None, "context": 12345})
         if info["engine"] == "claude":

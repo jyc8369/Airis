@@ -41,6 +41,23 @@ test("답 기록이 오면 흘러온 글을 지우고 중복 기록은 넣지 �
   assert.deepEqual([s.open.entries.length, s.open.partial, s.open.status], [2, "", null]);
 });
 
+test("assistant attachments survive live messages and history, including file-only replies", () => {
+  const s = createStore();
+  const attachments = [{ id: "a", name: "reply.png", size: 74 }, { id: "b", name: "reply.txt", size: 20 }];
+  const replies = [
+    { ...entry(2, "assistant"), attachments },
+    { ...entry(3, "assistant"), text: "", attachments },
+  ];
+  s.finishLoad(s.beginLoad(1), snap({ partial: "stream", status: "Thinking" }));
+  for (const reply of replies) s.apply({ n: 10 + reply.seq, id: 1, type: "message", entry: reply });
+  assert.deepEqual(s.open.entries, replies);
+  assert.equal(s.open.partial, "");
+  assert.equal(s.open.status, null);
+  s.close();
+  s.finishLoad(s.beginLoad(1), snap({ entries: replies, cursor: 13 }));
+  assert.deepEqual(s.open.entries, replies);
+});
+
 test("목록: 진행 중과 최근, 지운 대화는 되살아나지 않는다", () => {
   const s = createStore();
   s.setList([info(1, { state: "queued" }), info(2), info(3)]);
