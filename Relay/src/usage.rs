@@ -390,7 +390,7 @@ async fn wait_for<R: AsyncBufRead + Unpin>(lines: &mut Lines<R>, id: u64) -> Res
 /// A JSON-RPC error means signed out only if it says so (`codex account authentication required …`).
 fn rpc_failure(error: &Value) -> Failure {
     let message = error["message"].as_str().unwrap_or_default().to_ascii_lowercase();
-    let signed_out = ["authentication required", "not logged in", "unauthorized"].iter().any(|m| message.contains(m));
+    let signed_out = ["authentication required", "login required", "not logged in", "unauthorized"].iter().any(|m| message.contains(m));
     if signed_out { Failure::NotLoggedIn } else { Failure::Unavailable }
 }
 
