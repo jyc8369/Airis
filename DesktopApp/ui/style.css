@@ -88,7 +88,7 @@ h1 { font-size: 14px; margin: 0; white-space: nowrap; overflow: hidden; text-ove
 #input { width: 100%; background: none; border: 0; resize: none; outline: none; max-height: 200px; display: block; }
 #composer-row { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; }
 #send { width: 30px; height: 30px; padding: 0; border-radius: 50%; background: var(--text); color: var(--bg); font-weight: 700; }
-#send.stop { background: var(--claude); }
+#send.stop { background: var(--text); }
 /* Model picker window (the popover that opens when the chip is pressed) */
 #engine-menu { position: absolute; bottom: calc(100% + 8px); right: 0; z-index: 10; width: min(320px, calc(100vw - 32px)); max-height: min(460px, 72vh); background: var(--side); border: 1px solid var(--line); border-radius: 16px; padding: 10px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 12px 40px var(--shadow); }
 #engine-menu .item { display: flex; align-items: center; gap: 6px; border-radius: 10px; font-size: 13px; text-align: left; }

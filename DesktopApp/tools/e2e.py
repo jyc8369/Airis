@@ -93,7 +93,7 @@ try:
        "document.getElementById('settings-form').requestSubmit()", server)
     wait("document.getElementById('conn').textContent.includes('Connected')", "connected after save")
     # Update banner: downloads and verifies the new version 9.9.9 and shows the "restart" button. On Linux the files are not actually replaced, so a notice appears.
-    wait("document.getElementById('update-current').textContent === '0.1.16'", "Settings shows current version 0.1.16")
+    wait("document.getElementById('update-current').textContent === '0.1.17'", "Settings shows current version 0.1.17")
     wait("!document.getElementById('update-band').hidden && document.getElementById('update-apply').textContent === 'Restart to update to 9.9.9'", "update band: restart button for the new version")
     js("document.getElementById('update-apply').click()")
     wait("document.getElementById('update-band-text').textContent.includes('This operating system does not update automatically.')", "failed restart is explained in the band")
