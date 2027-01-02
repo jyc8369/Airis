@@ -10,6 +10,8 @@ public func parseEvent(_ data: String) -> ServerEvent? {
         var done: Done?
         var info: Conversation?
         var entry: Entry?
+        var index: Int?
+        var item: WorkItem?
     }
     guard let w = try? JSONDecoder().decode(Wire.self, from: Data(data.utf8)) else { return nil }
     let body: ServerEvent.Body?
@@ -17,6 +19,7 @@ public func parseEvent(_ data: String) -> ServerEvent? {
     case "turn_started": body = .turnStarted
     case "text": body = w.text.map { .text($0) }
     case "status": body = w.text.map { .status($0) }
+    case "work": body = w.item.flatMap { item in w.index.map { .work(index: $0, item: item) } }
     case "done": body = w.done.map { .done($0) }
     case "changed": body = w.info.map { .changed($0) }
     case "message": body = w.entry.map { .message($0) }

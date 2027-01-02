@@ -3,9 +3,20 @@ import Network
 import Observation
 import UIKit
 
-/// The two top-level tabs. Both keep their state while the other is shown.
+/// The top-level tabs. They keep their state while the other is shown.
 enum AppTab: Hashable, CaseIterable {
-    case chat, docs
+    case chat, docs, agents, dashboard
+
+    var title: String { rawValue.capitalized }
+
+    var icon: String {
+        switch self {
+        case .chat: "bubble.left.and.bubble.right"
+        case .docs: "doc.text"
+        case .agents: "person.2"
+        case .dashboard: "square.grid.2x2"
+        }
+    }
 }
 
 @MainActor @Observable
@@ -21,6 +32,8 @@ final class AppModel {
     var drafts: [Int: String] = [:]
     /// Files picked for the next message, per conversation. Not sent yet.
     var attachments: [Int: [OutgoingFile]] = [:]
+    /// Passages picked with "Add to chat", per conversation.
+    var quotes: [Int: [ChatQuote]] = [:]
     /// The file QuickLook shows, when the user opens an attachment.
     var previewURL: URL?
     var settingsOpen = false
@@ -69,17 +82,24 @@ final class AppModel {
     func connect() {
         path = []
         drafts = [:]
+        quotes = [:]
         session.configure(settings.config().map(RelayClient.init))
         Push.shared.serverChanged(settings.config())
         session.setWanted(!inBackground)
     }
 
+    func addQuote(_ id: Int, _ quote: ChatQuote) {
+        quotes[id, default: []].append(quote)
+        tab = .chat
+    }
+
     func send(_ id: Int) {
         let text = (drafts[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let files = attachments[id] ?? []
-        if text.isEmpty && files.isEmpty { return }
+        let picked = quotes[id] ?? []
+        if text.isEmpty && files.isEmpty && picked.isEmpty { return }
         // "/btw" and "/fork" are commands, not messages. Like the desktop, they are not sent when files are attached.
-        if files.isEmpty, let command = parseSlash(text) {
+        if files.isEmpty, picked.isEmpty, let command = parseSlash(text) {
             drafts[id] = ""
             switch command {
             case .btw(let question):
@@ -94,7 +114,7 @@ final class AppModel {
             return
         }
         // The command is not a message: it asks the server to compact. Only Claude can compact.
-        if text == "/compact" && files.isEmpty, let c = session.conversations.first(where: { $0.id == id }),
+        if text == "/compact" && files.isEmpty && picked.isEmpty, let c = session.conversations.first(where: { $0.id == id }),
            canCompact(c.engine, running: c.state.isActive) {
             drafts[id] = ""
             session.compact(id)
@@ -103,8 +123,10 @@ final class AppModel {
         Notifications.ask()
         drafts[id] = ""
         attachments[id] = []
-        session.send(id, text, files: files) { [weak self] accepted in
+        quotes[id] = []
+        session.send(id, composeMessage(picked, text), files: files) { [weak self] accepted in
             guard let self, !accepted else { return }
+            if (quotes[id] ?? []).isEmpty { quotes[id] = picked }
             if (drafts[id] ?? "").isEmpty { drafts[id] = text }
             if (attachments[id] ?? []).isEmpty { attachments[id] = files }
         }
@@ -198,6 +220,8 @@ final class AppModel {
     }
 
     private func turnFinished(_ conversation: Conversation, _ done: Done?) {
+        // With messages still held to run, the work is not over yet.
+        if done != nil && !conversation.queued.isEmpty && !conversation.queuePaused { return }
         // A registered push already says this, so the local notice would show twice.
         if UIApplication.shared.applicationState != .active && !Push.shared.isRegistered {
             Notifications.finished(conversation, done)

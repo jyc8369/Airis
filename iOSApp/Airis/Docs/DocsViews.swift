@@ -317,6 +317,7 @@ struct NoteList: View {
 
 /// Reads a document. Hides the frontmatter; [[links]] move between documents (back navigation uses the screen stack).
 struct DocReaderView: View {
+    @Environment(AppModel.self) private var app
     let model: DocsModel
     let path: String
     let open: (DocRoute) -> Void
@@ -342,6 +343,10 @@ struct DocReaderView: View {
         .navigationTitle(DocPath.noteName(path))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(.dark, for: .navigationBar)
+        // A passage goes to the chat that is open, if any.
+        .environment(\.addQuote, app.path.last.map { id in
+            { text in app.addQuote(id, ChatQuote(text: text, source: DocPath.noteName(path))) }
+        })
         .environment(\.openURL, OpenURLAction { url in
             if url.scheme == "airis-wiki" {
                 let raw = String(url.absoluteString.dropFirst("airis-wiki:".count))
@@ -383,23 +388,24 @@ struct DocBlocks: View {
                 .foregroundStyle(Style.emphasis)
                 .padding(.top, level <= 2 ? 8 : 2)
         case .paragraph(let text):
-            Text(inline(text)).lineSpacing(4).textSelection(.enabled)
+            SelectableText(text: richText(text))
         case .item(let marker, let depth, let text):
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
                 Text(marker).foregroundStyle(Style.secondary).monospacedDigit()
-                Text(inline(text)).lineSpacing(4)
+                SelectableText(text: richText(text))
             }
             .padding(.leading, CGFloat(depth) * 18)
         case .quote(let text):
-            Text(inline(text))
-                .foregroundStyle(Style.secondary)
+            SelectableText(text: richText(text, color: Style.secondary, lineSpacing: 0))
                 .padding(.leading, 12)
                 .overlay(alignment: .leading) { Rectangle().fill(Style.muted).frame(width: 3) }
+        case .code(let language, let code) where language.lowercased() == "mermaid":
+            MermaidView(source: code)
         case .code(let language, let code):
             VStack(alignment: .leading, spacing: 6) {
                 Text(language.isEmpty ? "Code" : language).font(.caption).foregroundStyle(Style.secondary).fontDesign(.monospaced)
                 ScrollView(.horizontal) {
-                    Text(code).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+                    SelectableText(text: codeText(code)).fixedSize()
                 }
             }
             .padding(12)
@@ -435,6 +441,7 @@ struct DocBlocks: View {
 struct DocImage: View {
     let model: DocsModel
     let ref: DocImageRef
+    @State private var zoomed: URL?
 
     var body: some View {
         if let url = model.imageURL(named: ref.name), let image = UIImage(contentsOfFile: url.path) {
@@ -443,6 +450,9 @@ struct DocImage: View {
                 .scaledToFit()
                 .frame(maxWidth: ref.width.map { CGFloat($0) } ?? .infinity)
                 .accessibilityLabel(ref.name)
+                .accessibilityAddTraits(.isButton)
+                .onTapGesture { zoomed = url }
+                .fileViewer($zoomed)
         } else {
             Text("Image not found: \(ref.name)").font(.caption).foregroundStyle(Style.muted)
         }

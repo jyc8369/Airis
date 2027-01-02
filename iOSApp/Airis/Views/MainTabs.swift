@@ -11,10 +11,10 @@ struct MainTabs: View {
                 Button {
                     model.tab = tab
                 } label: {
-                    Text(tab == .chat ? "Chat" : "Docs")
+                    Text(tab.title)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(selected ? Color(white: 0.93) : Color(white: 0.56))
-                        .padding(.horizontal, 14)
+                        .padding(.horizontal, 12)
                         .padding(.vertical, 7)
                         .background(selected ? Color(red: 43/255, green: 43/255, blue: 46/255) : .clear, in: Capsule())
                         .frame(minHeight: 44)

@@ -26,6 +26,16 @@ public func parseSlash(_ text: String) -> SlashCommand? {
     }
 }
 
+/// Names to suggest while a "/name" is being typed at the start of an otherwise empty message.
+public func slashSuggestions(_ draft: String, engine: Engine?, running: Bool) -> [String] {
+    guard draft.hasPrefix("/") else { return [] }
+    let typed = draft.dropFirst()
+    guard typed.allSatisfy({ $0.isASCII && $0.isLowercase }) else { return [] }
+    var names = ["btw", "fork"]
+    if let engine, canCompact(engine, running: running) { names.append("compact") }
+    return names.filter { $0.hasPrefix(typed) }
+}
+
 /// Compacting is offered only for Claude, and not while the conversation is working.
 public func canCompact(_ engine: Engine, running: Bool) -> Bool {
     engine == .claude && !running

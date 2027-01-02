@@ -29,6 +29,9 @@ jobs:
         run: >
           xcodebuild build -project iOSApp/Airis.xcodeproj -scheme Airis
           -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO -quiet
+          -derivedDataPath "$RUNNER_TEMP/build"
+      - name: Bundled diagram script is in the app
+        run: test -s "$RUNNER_TEMP/build/Build/Products/Debug-iphonesimulator/Airis.app/mermaid.min.js"
 
   testflight:
     needs: build

@@ -55,6 +55,7 @@ struct ChatView: View {
                 UsageLine(bars: session.bars) { usageOpen = true }
                 Transcript(chat: chat)
                 DelegateJobsLine()
+                if let info = chat.info, !info.queued.isEmpty { QueueList(conversation: info) }
                 Composer(chat: chat, openContext: { reportOpen = true })
             } else {
                 Spacer()
@@ -82,13 +83,11 @@ struct ChatView: View {
             SideChatSheet(id: id)
         }
         .modifier(ConversationDialogs(renaming: $renaming, deleting: $deleting))
-        .fullScreenCover(isPresented: Binding(
-            get: { model.previewURL != nil },
-            set: { if !$0 { model.previewURL = nil } }
-        )) {
-            if let url = model.previewURL {
-                FilePreview(url: url).ignoresSafeArea()
-            }
+        .fileViewer($model.previewURL)
+        .environment(\.addQuote, { text in model.addQuote(id, ChatQuote(text: text)) })
+        // "Add to chat" in the docs sheet brings the chat back.
+        .onChange(of: model.quotes[id]?.count ?? 0) { old, new in
+            if new > old { docsOpen = false }
         }
     }
 }
@@ -120,7 +119,7 @@ private struct Transcript: View {
                             .foregroundStyle(Style.secondary)
                             .frame(maxWidth: .infinity)
                     }
-                    ForEach(chat.entries.suffix(shown)) { EntryView(entry: $0) }
+                    ForEach(chat.entries.suffix(shown)) { EntryView(conversation: chat.id, entry: $0) }
                     if !chat.statuses.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(Array(chat.statuses.enumerated()), id: \.offset) { StatusChip(text: $0.element) }
@@ -128,6 +127,9 @@ private struct Transcript: View {
                     }
                     if !chat.partial.isEmpty {
                         MarkdownView(source: chat.partial).accessibilityIdentifier("partial")
+                    }
+                    if !chat.work.isEmpty {
+                        WorkLogView(conversation: chat.id, items: chat.work.sorted { $0.key < $1.key }.map(\.value))
                     }
                     if chat.running { Working(since: chat.runningSince, engine: chat.info?.engine ?? .claude) }
                     Color.clear.frame(height: 1).id("bottom")
@@ -178,6 +180,7 @@ private struct Transcript: View {
 }
 
 private struct EntryView: View {
+    let conversation: Int
     let entry: Entry
 
     var body: some View {
@@ -201,7 +204,10 @@ private struct EntryView: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
         } else {
             VStack(alignment: .leading, spacing: 8) {
-                if !entry.text.isEmpty { MarkdownView(source: entry.text) }
+                if !entry.work.isEmpty || entry.workDropped > 0 {
+                    WorkLogView(conversation: conversation, items: entry.work, dropped: entry.workDropped)
+                }
+                if !entry.text.isEmpty { MarkdownView(source: entry.text, quotable: true) }
                 ForEach(Array(entry.attachments.enumerated()), id: \.offset) { _, file in
                     SentAttachment(file: file)
                 }
@@ -344,6 +350,49 @@ private struct DelegateJobsLine: View {
                 .toolbar { Button("Done") { open = false } }
             }
             .presentationDetents([.medium, .large])
+        }
+    }
+}
+
+/// Messages held until the running turn ends.
+private struct QueueList: View {
+    let conversation: Conversation
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if conversation.queuePaused {
+                Text("Queue paused").font(.caption).foregroundStyle(Style.secondary)
+            }
+            if conversation.queued.count > 3 {
+                ScrollView { rows }.frame(height: 180)
+            } else {
+                rows
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 6)
+    }
+
+    private var rows: some View {
+        VStack(spacing: 0) {
+            ForEach(conversation.queued) { held in
+                HStack(spacing: 12) {
+                    Text(held.text.isEmpty ? held.attachments.map(\.name).joined(separator: ", ") : held.text)
+                        .font(.footnote)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button("Send now") { model.session.queueAction(conversation.id, message: held.id, send: true) }
+                    Button("Delete", role: .destructive) {
+                        model.session.queueAction(conversation.id, message: held.id, send: false)
+                    }
+                }
+                .font(.footnote.weight(.semibold))
+                .buttonStyle(.borderless)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("queued-message")
+                Hairline()
+            }
         }
     }
 }

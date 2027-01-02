@@ -3,7 +3,7 @@
 An iPhone app that connects to the Airis relay ([Relay/API.md](../Relay/API.md)). It provides the conversation list, new conversations (choosing engine, model, and reasoning effort), conversation deletion, streaming answers, adding to a running task, stopping, and changing engine.
 
 - iOS 27 or later, iPhone portrait. (To test on a Mac with only Xcode 26, add `IPHONEOS_DEPLOYMENT_TARGET=26.0` to the xcodebuild command.)
-- No external libraries.
+- No external libraries, except the bundled `Airis/Mermaid/mermaid.min.js` that draws diagrams offline.
 
 ## Build
 
