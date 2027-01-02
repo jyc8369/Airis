@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -134,41 +135,70 @@ private val Edge = Color(0x55FFFFFF)
  * Docs screen group. Screen positions are kept on a stack: "f:<folder>" folder, "d:<path>" doc, "s:progress|plans" shortcut list, "g" graph.
  */
 @OptIn(ExperimentalMaterial3Api::class)
+/**
+ * The docs browser. [stack] is the route stack (owned by the caller, so the Docs tab and the docs sheet
+ * share the same place). [onTab] is set on the Docs tab to show the Chat / Docs switch at the top.
+ */
 @Composable
-fun DocsScreen(docs: DocsController, onClose: () -> Unit) {
+fun DocsScreen(
+    docs: DocsController,
+    stack: SnapshotStateList<String>,
+    active: Boolean,
+    onClose: () -> Unit,
+    onTab: ((MainTab) -> Unit)?,
+) {
     val ui by docs.state.collectAsState()
     val context = LocalContext.current
-    val stack: SnapshotStateList<String> = rememberSaveable(
-        saver = listSaver(save = { it.toList() }, restore = { it.toMutableStateList() }),
-    ) { mutableStateListOf("f:") }
     fun push(route: String) { stack += route }
     fun pop() { if (stack.size > 1) stack.removeAt(stack.lastIndex) else onClose() }
     fun openNote(target: String) {
         val found = findNote(target, ui.entries)
         if (found != null) push("d:${found.path}") else Toast.makeText(context, "Document not found: $target", Toast.LENGTH_SHORT).show()
     }
-    BackHandler { pop() }
+    BackHandler(enabled = active) { pop() }
 
+    Column(Modifier.fillMaxSize()) {
+        if (onTab != null) {
+            Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                MainTabs(MainTab.DOCS, onTab)
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            DocsRoutes(docs, ui, stack, ::push, ::pop, ::openNote, onClose)
+        }
+    }
+}
+
+@Composable
+private fun DocsRoutes(
+    docs: DocsController,
+    ui: DocsUi,
+    stack: SnapshotStateList<String>,
+    push: (String) -> Unit,
+    pop: () -> Unit,
+    openNote: (String) -> Unit,
+    onClose: () -> Unit,
+) {
     val top = stack.last()
     when {
-        top == "g" -> GraphScreen(docs, ui, onBack = ::pop, onOpen = { push("d:$it") })
+        top == "g" -> GraphScreen(docs, ui, onBack = pop, onOpen = { push("d:$it") })
         top.startsWith("d:") -> ReaderScreen(
             docs = docs,
             entries = ui.entries,
             path = top.removePrefix("d:"),
-            onBack = ::pop,
-            onWiki = ::openNote,
+            onBack = pop,
+            onWiki = openNote,
         )
         top.startsWith("s:") -> NoteListScreen(
             title = if (top == "s:plans") "Plans" else "In progress",
             notes = shortcuts(ui.entries).let { if (top == "s:plans") it.plans else it.inProgress },
-            onBack = ::pop,
+            onBack = pop,
             onNote = { push("d:$it") },
         )
         else -> HomeScreen(
             ui = ui,
             folder = top.removePrefix("f:"),
-            onBack = if (top == "f:") null else ::pop,
+            onBack = if (top == "f:") null else pop,
             onFolder = { push("f:$it") },
             onNote = { push("d:$it") },
             onShortcut = { push(it) },

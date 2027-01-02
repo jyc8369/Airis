@@ -1,6 +1,6 @@
 package kr.airis.core
 
-/** 70% or more is a warning, 90% or more is danger. */
+/** 80% or more is a warning, 95% or more is danger (as on the desktop). */
 enum class ContextLevel { NORMAL, WARN, DANGER }
 
 fun contextPercent(context: ContextUsage?): Double? {
@@ -10,10 +10,13 @@ fun contextPercent(context: ContextUsage?): Double? {
 
 fun contextLevel(percent: Double?): ContextLevel = when {
     percent == null -> ContextLevel.NORMAL
-    percent >= 90.0 -> ContextLevel.DANGER
-    percent >= 70.0 -> ContextLevel.WARN
+    percent >= 95.0 -> ContextLevel.DANGER
+    percent >= 80.0 -> ContextLevel.WARN
     else -> ContextLevel.NORMAL
 }
+
+/** Share of the pill track to fill, 0 to 1. Unknown is empty. */
+fun contextFraction(percent: Double?): Float = ((percent ?: 0.0) / 100).coerceIn(0.0, 1.0).toFloat()
 
 /** Tokens left in the window, or null without a window size. */
 fun contextRemaining(context: ContextUsage?): Long? =

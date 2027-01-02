@@ -37,5 +37,6 @@ object Icons {
     val Close = icon("M6,6 L18,18 M18,6 L6,18")
     val Attach = icon("M8,12 L14,6 A3,3 0 0 1 18,10 L11,17 A2,2 0 0 1 8,14 L14,8")
     val Compact = icon("M4,9 H9 V4 M20,9 H15 V4 M4,15 H9 V20 M20,15 H15 V20")
+    val Fork = icon("M7,4 A1.5,1.5 0 1 0 7.01,4 Z M17,4 A1.5,1.5 0 1 0 17.01,4 Z M12,20 A1.5,1.5 0 1 0 12.01,20 Z M7,5.5 V9 A3,3 0 0 0 10,12 H14 A3,3 0 0 1 17,15 V5.5 M12,12 V18.5")
     val File = icon("M7,3 H14 L19,8 V21 H7 Z M14,3 V8 H19")
 }

@@ -1,9 +1,9 @@
 package kr.airis.app.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -40,7 +40,10 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kr.airis.core.Block
+import kr.airis.core.naturalColumnWidth
 import kr.airis.core.parseInline
+import kr.airis.core.tableColumnWidths
+import kotlin.math.roundToInt
 import kr.airis.core.parseMarkdown
 
 fun inline(text: String): AnnotatedString = buildAnnotatedString {
@@ -112,30 +115,32 @@ private fun CodeBlock(block: Block.Code) {
     }
 }
 
+/**
+ * A table with horizontal rules only: no outer grid, no header fill. It fills the text width, and a
+ * wide table scrolls sideways. Each row is as tall as its tallest wrapped cell.
+ */
 @Composable
 private fun Table(table: Block.Table) {
-    // Column widths follow the longest cell so that rows line up; wide tables scroll sideways.
-    val widths = remember(table) {
-        table.header.indices.map { i ->
-            val longest = (table.rows.map { it[i] } + table.header[i]).maxOf { cell ->
-                // Hangul and other wide characters take about twice the space of Latin ones.
-                cell.fold(0) { sum, c -> sum + if (c.code >= 0x1100) 14 else 8 }
-            }
-            (longest + 26).coerceIn(56, 260).dp
-        }
+    val natural = remember(table) {
+        table.header.indices.map { i -> naturalColumnWidth(table.rows.map { it[i] } + table.header[i]) }
     }
-    Box(Modifier.horizontalScroll(rememberScrollState())) {
-        Column(Modifier.clip(MaterialTheme.shapes.extraSmall).border(1.dp, Line, MaterialTheme.shapes.extraSmall)) {
-            (listOf(table.header) + table.rows).forEachIndexed { r, row ->
-                Row(Modifier.background(if (r == 0) Surface2 else Bg)) {
-                    row.forEachIndexed { i, cell ->
-                        Text(
-                            inline(cell),
-                            Modifier.width(widths[i]).padding(horizontal = 12.dp, vertical = 8.dp),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (r == 0) FontWeight.SemiBold else null,
-                        )
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val available = maxWidth.value.roundToInt()
+        val widths = remember(natural, available) { tableColumnWidths(natural, available) }
+        Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+            Column(Modifier.width(widths.sum().dp)) {
+                (listOf(table.header) + table.rows).forEachIndexed { r, row ->
+                    Row(Modifier.fillMaxWidth()) {
+                        row.forEachIndexed { i, cell ->
+                            Text(
+                                inline(cell),
+                                Modifier.width(widths[i].dp).padding(horizontal = 8.dp, vertical = 8.dp),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (r == 0) FontWeight.SemiBold else null,
+                            )
+                        }
                     }
+                    HorizontalDivider(color = Line)
                 }
             }
         }

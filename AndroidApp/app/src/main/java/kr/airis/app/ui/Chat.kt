@@ -1,5 +1,6 @@
 package kr.airis.app.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,10 +16,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.TransferableContent
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.text.BasicTextField
+import android.net.Uri
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -32,6 +39,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +79,9 @@ import kr.airis.core.Entry
 import kr.airis.core.Link
 import kr.airis.core.ModelCatalog
 import kr.airis.core.Role
+import kr.airis.core.replyTimeText
+import android.content.ClipData
+import android.content.ClipboardManager
 
 @Composable
 fun ChatScreen(
@@ -91,6 +102,11 @@ fun ChatScreen(
     onCompact: () -> Unit = {},
     onDelete: () -> Unit = {},
     load: suspend (String) -> ByteArray = { ByteArray(0) },
+    onFork: () -> Unit = {},
+    onDocs: () -> Unit = {},
+    files: List<OutgoingFile> = emptyList(),
+    onFiles: (List<OutgoingFile>) -> Unit = {},
+    lists: MutableMap<Long, LazyListState>? = null,
 ) {
     var switching by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
@@ -106,9 +122,8 @@ fun ChatScreen(
 
     Column(Modifier.fillMaxSize()) {
         TopBar(info?.displayTitle ?: "Chat", onBack, linkText(link)) {
-            if (context != null && percent != null) {
-                ContextRing(percent, contextLevel(percent)) { reporting = true }
-            }
+            // The docs browser opens in a sheet, so this chat stays where it is.
+            TextButton(onClick = onDocs) { Text("Docs", color = Dim) }
             if (engine != null) {
                 Row(
                     Modifier.padding(end = 8.dp).clip(MaterialTheme.shapes.extraLarge).background(Surface1)
@@ -137,15 +152,19 @@ fun ChatScreen(
                         onArchive = { onArchive(!info.archived) },
                         onDelete = { deleting = true },
                         onCompact = if (canCompact(info.engine) && !chat.running) onCompact else null,
+                        onFork = onFork,
                     )
                 }
             }
         }
         UsageBarsRow(usageBars(usage), onUsage)
         // A new list per conversation so that scroll positions do not carry over.
-        key(chat.id) { Transcript(chat, Modifier.weight(1f), load) }
+        key(chat.id) { Transcript(chat, Modifier.weight(1f), load, lists?.getOrPut(chat.id) { LazyListState() }) }
         AgentsLine(info?.agents.orEmpty()) { agentsOpen = true }
-        Composer(chat, draft, onDraft, onSend, onStop)
+        Composer(
+            chat, draft, onDraft, onSend, onStop,
+            files = files, onFiles = onFiles, percent = percent, onContext = { reporting = true },
+        )
     }
 
     if (switching && engine != null) {
@@ -158,7 +177,8 @@ fun ChatScreen(
             onSwitch(e, model, effort)
         }
     }
-    if (reporting && info != null && context != null) {
+    // Opens without a percentage too, when the server has reported no usage yet.
+    if (reporting && info != null) {
         ContextReportSheet(info, context, chat.running, onCompact = { reporting = false; onCompact() }, onDismiss = { reporting = false })
     }
     if (agentsOpen) {
@@ -185,8 +205,10 @@ fun ChatScreen(
 }
 
 @Composable
-private fun Transcript(chat: ChatState, modifier: Modifier, load: suspend (String) -> ByteArray) {
-    val list = rememberLazyListState()
+private fun Transcript(chat: ChatState, modifier: Modifier, load: suspend (String) -> ByteArray, kept: LazyListState?) {
+    // A kept list (per conversation) survives leaving the chat; otherwise the list is local.
+    val own = rememberLazyListState()
+    val list = kept ?: own
     // The list is laid out bottom-up: index 0 is the newest row and stays pinned while it grows.
     LaunchedEffect(chat.entries.size, chat.statuses.size, chat.partial.isEmpty()) {
         if (list.firstVisibleItemIndex <= 3) list.scrollToItem(0)
@@ -202,7 +224,8 @@ private fun Transcript(chat: ChatState, modifier: Modifier, load: suspend (Strin
             state = list,
             reverseLayout = true,
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.Top),
+            // 24dp between entries, as on the desktop.
+            verticalArrangement = Arrangement.spacedBy(24.dp, Alignment.Top),
         ) {
             if (chat.running) item(key = "working") { Working(chat.runningSince) }
             if (chat.partial.isNotEmpty()) item(key = "partial") { Markdown(chat.partial) }
@@ -231,6 +254,40 @@ private fun EntryRow(entry: Entry, load: suspend (String) -> ByteArray) {
         if (entry.text.isNotBlank()) SelectionContainer { Markdown(entry.text) }
         val note = entry.error ?: if (entry.stopped) "Stopped." else if (!entry.ok) "Failed." else null
         if (note != null) StatusRow(note, if (entry.stopped) Dim else ErrorRed)
+        if (entry.text.isNotEmpty()) ReplyFooter(entry)
+    }
+}
+
+/** A small dim row under a reply: Copy puts the raw markdown on the clipboard, then the reply time. */
+@Composable
+private fun ReplyFooter(entry: Entry) {
+    val context = LocalContext.current
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1500)
+            copied = false
+        }
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            if (copied) "Copied" else "Copy",
+            Modifier.clip(MaterialTheme.shapes.small).clickable(onClickLabel = "Copy reply") {
+                context.getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText("reply", entry.text))
+                copied = true
+            }.padding(horizontal = 8.dp, vertical = 4.dp),
+            color = Dim,
+            style = MaterialTheme.typography.labelMedium,
+        )
+        if (entry.time > 0) {
+            Text(
+                replyTimeText(entry.time),
+                Modifier.padding(start = 6.dp),
+                color = Dim,
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
     }
 }
 
@@ -264,13 +321,27 @@ private fun Working(since: Long?) {
     Text("Working · ${seconds}s", color = Dim, style = MaterialTheme.typography.bodySmall)
 }
 
+/** Model and effort under the composer. The context use is the pill beside it. */
 fun footer(chat: ChatState): String = listOfNotNull(
     chat.model ?: "Default model",
     chat.effort,
-    chat.context?.let {
-        if (it < 1000) "Context $it" else "Context " + String.format(Locale.US, "%.1fk", it / 1000.0)
-    },
 ).joinToString(" · ")
+
+/**
+ * Files pasted or sent by the keyboard (images, GIFs, documents). Plain text is left to the field,
+ * so text paste works as before. Only items with a content URI are taken.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+private fun Modifier.pasteFiles(onUris: (List<Uri>) -> Unit): Modifier = contentReceiver(
+    object : ReceiveContentListener {
+        override fun onReceive(transferableContent: TransferableContent): TransferableContent? {
+            val uris = mutableListOf<Uri>()
+            val rest = transferableContent.consume { item -> item.uri?.let { uris += it; true } ?: false }
+            onUris(uris)
+            return rest
+        }
+    },
+)
 
 @Composable
 private fun Composer(
@@ -279,38 +350,46 @@ private fun Composer(
     onDraft: (String) -> Unit,
     onSend: (String, List<OutgoingFile>, (Boolean) -> Unit) -> Unit,
     onStop: () -> Unit,
+    files: List<OutgoingFile>,
+    onFiles: (List<OutgoingFile>) -> Unit,
+    percent: Double?,
+    onContext: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    // Files picked for the next message; they stay until the server takes the message.
-    var files by remember(chat.id) { mutableStateOf<List<OutgoingFile>>(emptyList()) }
+    // The picked files belong to the conversation and stay there until the server takes the message.
+    val latestFiles = rememberUpdatedState(files)
     var problem by remember(chat.id) { mutableStateOf<String?>(null) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+    // Files from the file picker, the clipboard and the keyboard all come through here.
+    fun addPicked(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         scope.launch {
             val picked = withContext(Dispatchers.IO) { uris.mapNotNull { runCatching { readPicked(context, it) }.getOrNull() } }
-            val all = files + picked
+            val all = latestFiles.value + picked
             val why = attachmentProblem(all.size, all.map { it.size })
             if (why == null) {
-                files = all
+                onFiles(all)
                 problem = null
             } else {
                 problem = why
             }
         }
     }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { addPicked(it) }
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp)) {
         Column(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(Surface1).padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
         ) {
             if (files.isNotEmpty()) {
-                PendingChips(files) { gone -> files = files - gone; problem = null }
+                PendingChips(files) { gone -> onFiles(files - gone); problem = null }
             }
             BasicTextField(
                 draft,
                 onDraft,
-                Modifier.fillMaxWidth().heightIn(min = 44.dp, max = 160.dp).semantics { contentDescription = "Message input" },
+                Modifier.fillMaxWidth().heightIn(min = 44.dp, max = 160.dp)
+                    .pasteFiles(::addPicked)
+                    .semantics { contentDescription = "Message input" },
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = Ink),
                 cursorBrush = SolidColor(Ink),
                 decorationBox = { field ->
@@ -334,7 +413,7 @@ private fun Composer(
                 val enabled = stop || hasContent
                 IconButton(
                     onClick = {
-                        if (stop) onStop() else onSend(text, files) { ok -> if (ok) files = emptyList() }
+                        if (stop) onStop() else onSend(text, files) { ok -> if (ok) onFiles(emptyList()) }
                     },
                     enabled = enabled,
                     modifier = Modifier.size(44.dp).clip(CircleShape).background(if (enabled) Ink else Surface2),
@@ -344,6 +423,9 @@ private fun Composer(
             }
         }
         problem?.let { Text(it, Modifier.padding(start = 18.dp, top = 4.dp), color = ErrorRed, style = MaterialTheme.typography.labelSmall) }
-        Text(footer(chat), Modifier.padding(start = 18.dp, top = 4.dp), color = Dim, style = MaterialTheme.typography.labelSmall)
+        Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 4.dp, top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(footer(chat), Modifier.weight(1f), color = Dim, style = MaterialTheme.typography.labelSmall)
+            if (chat.info != null) ContextPill(percent, contextLevel(percent), onContext)
+        }
     }
 }

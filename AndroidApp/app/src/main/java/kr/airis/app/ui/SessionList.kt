@@ -1,6 +1,6 @@
 package kr.airis.app.ui
 
-import android.text.format.DateUtils
+import kr.airis.core.relativeTimeText
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -56,6 +56,7 @@ fun SessionListScreen(
     onRename: (Long, String) -> Unit = { _, _ -> },
     onArchive: (Long, Boolean) -> Unit = { _, _ -> },
     onDocs: () -> Unit = {},
+    onFork: (Long) -> Unit = {},
 ) {
     var creating by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<Conversation?>(null) }
@@ -66,7 +67,7 @@ fun SessionListScreen(
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             TopBar("Airis") {
-                TextButton(onClick = onDocs) { Text("Docs", color = Dim) }
+                MainTabs(MainTab.CHAT, onSelect = { if (it == MainTab.DOCS) onDocs() })
                 IconAction(Icons.Gauge, "Usage", onUsage)
                 IconAction(Icons.Settings, "Settings", onSettings)
             }
@@ -88,7 +89,7 @@ fun SessionListScreen(
                         item(key = title) {
                             Text(title, Modifier.padding(start = 4.dp, top = 8.dp), color = Dim, style = MaterialTheme.typography.titleSmall)
                         }
-                        items(list, key = { it.id }) { c -> SessionRow(c, actions(c, onRename = { renaming = it }, onArchive, onDelete = { deleting = it }), { onOpen(c.id) }) }
+                        items(list, key = { it.id }) { c -> SessionRow(c, actions(c, onRename = { renaming = it }, onArchive, onDelete = { deleting = it }, onFork = onFork), { onOpen(c.id) }) }
                     }
                 }
                 if (archived.isNotEmpty()) {
@@ -106,7 +107,7 @@ fun SessionListScreen(
                     }
                     if (archiveOpen) {
                         items(archived, key = { "archived-${it.id}" }) { c ->
-                            SessionRow(c, actions(c, onRename = { renaming = it }, onArchive, onDelete = { deleting = it }), { onOpen(c.id) })
+                            SessionRow(c, actions(c, onRename = { renaming = it }, onArchive, onDelete = { deleting = it }, onFork = onFork), { onOpen(c.id) })
                         }
                     }
                 }
@@ -153,6 +154,7 @@ private class RowActions(
     val rename: () -> Unit,
     val archive: () -> Unit,
     val delete: () -> Unit,
+    val fork: () -> Unit,
 )
 
 private fun actions(
@@ -160,10 +162,12 @@ private fun actions(
     onRename: (Conversation) -> Unit,
     onArchive: (Long, Boolean) -> Unit,
     onDelete: (Conversation) -> Unit,
+    onFork: (Long) -> Unit,
 ) = RowActions(
     rename = { onRename(c) },
     archive = { onArchive(c.id, !c.archived) },
     delete = { onDelete(c) },
+    fork = { onFork(c.id) },
 )
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -173,7 +177,7 @@ private fun SessionRow(c: Conversation, actions: RowActions, onClick: () -> Unit
         RunState.RUNNING -> "Running"
         RunState.QUEUED -> "Queued"
         RunState.INTERRUPTED -> "Interrupted"
-        RunState.IDLE -> DateUtils.getRelativeTimeSpanString(c.updated, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()
+        RunState.IDLE -> relativeTimeText(c.updated, System.currentTimeMillis())
     }
     val agents = c.runningAgents.takeIf { it > 0 }?.let { " · $it sub-agents" }
     var menu by remember { mutableStateOf(false) }
@@ -198,6 +202,7 @@ private fun SessionRow(c: Conversation, actions: RowActions, onClick: () -> Unit
             onRename = actions.rename,
             onArchive = actions.archive,
             onDelete = actions.delete,
+            onFork = actions.fork,
         )
     }
 }

@@ -50,6 +50,9 @@ private val sharedHttp = OkHttpClient.Builder()
     .readTimeout(30, TimeUnit.SECONDS)
     .build()
 
+/** Side questions run up to five minutes on the server, so the read timeout covers that. */
+private val sideHttp: OkHttpClient = sharedHttp.newBuilder().readTimeout(6, TimeUnit.MINUTES).build()
+
 class RelayClient(private val config: ServerConfig) {
     private val jsonType = "application/json".toMediaType()
 
@@ -64,8 +67,8 @@ class RelayClient(private val config: ServerConfig) {
         return ApiException(response.code, message)
     }
 
-    private suspend fun call(request: Request): String = suspendCancellableCoroutine { cont ->
-        val call = sharedHttp.newCall(request)
+    private suspend fun call(request: Request, http: OkHttpClient = sharedHttp): String = suspendCancellableCoroutine { cont ->
+        val call = http.newCall(request)
         cont.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) = cont.resumeWithException(e)
@@ -177,6 +180,44 @@ class RelayClient(private val config: ServerConfig) {
             ).build(),
         ),
     )
+
+    /**
+     * POST /v1/conversations/{id}/fork: the new conversation. Its title is [title] when given, else the
+     * server's default. The server answers 400 `unsupported` when the engine cannot split here.
+     */
+    suspend fun fork(id: Long, title: String? = null): Conversation = json.decodeFromString(
+        Conversation.serializer(),
+        call(
+            request("/v1/conversations/$id/fork").post(
+                body(buildJsonObject { if (!title.isNullOrBlank()) put("title", title.trim()) }),
+            ).build(),
+        ),
+    )
+
+    /**
+     * POST /v1/conversations/{id}/btw: one side question, answered without changing the conversation.
+     * A side answer can take minutes, so it gets a longer read timeout than other requests.
+     */
+    suspend fun btw(id: Long, text: String, history: List<Exchange>): String {
+        val reply = json.parseToJsonElement(
+            call(
+                request("/v1/conversations/$id/btw").post(
+                    body(
+                        buildJsonObject {
+                            put("text", text)
+                            putJsonArray("history") {
+                                history.forEach { h ->
+                                    add(buildJsonObject { put("question", h.question); put("answer", h.answer) })
+                                }
+                            }
+                        },
+                    ),
+                ).build(),
+                sideHttp,
+            ),
+        ).jsonObject
+        return reply["answer"]?.jsonPrimitive?.contentOrNull ?: throw IllegalArgumentException("No answer in the reply.")
+    }
 
     suspend fun compact(id: Long) {
         call(request("/v1/conversations/$id/compact").post(empty).build())

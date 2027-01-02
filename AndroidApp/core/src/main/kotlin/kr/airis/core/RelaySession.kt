@@ -14,6 +14,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.serialization.SerializationException
 
+/** The same words as the desktop, for a server that lacks fork or side questions (404). */
+const val FEATURE_MISSING = "The server does not support this feature."
+
 /** Doubles up to five minutes; a network change or returning to the app dials at once anyway. */
 fun nextBackoff(millis: Long) = (millis * 2).coerceAtMost(300_000)
 
@@ -352,6 +355,48 @@ class RelaySession(
 
     private fun blocked() = mutable.value.api is ApiStatus.Blocked
 
+    /**
+     * Forks the conversation and opens the new one. [first] is sent there as its first message, as
+     * /fork with text does on the desktop. [result] says whether the fork was made, so the caller can
+     * restore its draft when it was not.
+     */
+    fun fork(id: Long, first: String?, result: (Boolean) -> Unit) = request(onFailure = { result(false) }) {
+        val c = try {
+            it.fork(id)
+        } catch (e: ApiException) {
+            if (e.status == 404) throw ApiException(404, FEATURE_MISSING) else throw e
+        }
+        mutable.update { s -> s.copy(conversations = s.conversations.upsert(c)) }
+        open(c.id)
+        if (!first.isNullOrEmpty()) send(c.id, first)
+        result(true)
+    }
+
+    /**
+     * Asks one side question. [done] gets the answer, or the error message. Nothing is stored on the
+     * conversation, and it keeps working while the question is answered.
+     */
+    fun askSide(id: Long, text: String, history: List<Exchange>, done: (answer: String?, error: String?) -> Unit) {
+        val api = client ?: return done(null, "Set a server address first.")
+        if (blocked()) return done(null, "The server and API version don't match, so this can't be used.")
+        scope.launch(requests) {
+            val outcome: Pair<String?, String?> = try {
+                api.btw(id, text, history) to null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null to if (e is ApiException && e.status == 404) FEATURE_MISSING else messageOf(e)
+            }
+            done(outcome.first, outcome.second)
+        }
+    }
+
+    private fun messageOf(e: Exception): String = when (e) {
+        is ApiException -> e.message ?: "Server error (${e.status})"
+        is IOException -> "Can't reach the server. Check Tailscale and the address."
+        else -> "Couldn't read the server response."
+    }
+
     /** Nothing is requested from a server whose API contract does not match. */
     private fun request(onFailure: () -> Unit = {}, block: suspend (RelayClient) -> Unit): Unit {
         val api = client ?: return
@@ -363,11 +408,7 @@ class RelaySession(
                 throw e
             } catch (e: Exception) {
                 if (e !is IOException && e !is SerializationException && e !is IllegalArgumentException) throw e
-                val message = when (e) {
-                    is ApiException -> e.message
-                    is IOException -> "Can't reach the server. Check Tailscale and the address."
-                    else -> "Couldn't read the server response."
-                }
+                val message = messageOf(e)
                 mutable.update {
                     it.copy(notice = message, link = if ((e as? ApiException)?.status == 401) Link.AUTH_FAILED else it.link)
                 }

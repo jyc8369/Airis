@@ -32,6 +32,8 @@ import kr.airis.app.ui.ConversationMenu
 import kr.airis.app.ui.EnginePicker
 import kr.airis.app.ui.SessionListScreen
 import kr.airis.app.ui.SettingsScreen
+import kr.airis.app.ui.SideChatSheet
+import kr.airis.core.ConvSide
 import kr.airis.app.ui.UpdateBand
 import kr.airis.app.ui.UsageScreen
 import kr.airis.core.Agent
@@ -155,7 +157,8 @@ class ScreensTest {
         rule.mainClock.autoAdvance = false
         show { ChatScreen(chat, Link.ONLINE, draft, { draft = it }, {}, { text, _, _ -> sent += text }, { stopped++ }, { _, _, _ -> }) }
         rule.mainClock.advanceTimeBy(500)
-        rule.onNodeWithText("claude-opus · high · Context 23.5k").assertIsDisplayed()
+        rule.onNodeWithText("claude-opus · high").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Context usage unknown").assertIsDisplayed()
         shot("chat")
         rule.onNodeWithContentDescription("Stop").performClick()
         rule.mainClock.advanceTimeBy(500)
@@ -300,7 +303,7 @@ class ScreensTest {
             )
         }
         rule.mainClock.advanceTimeBy(500)
-        rule.onNodeWithText("42").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Context usage 42%").assertIsDisplayed()
         rule.onNodeWithText("2 sub-agents running").assertIsDisplayed()
         rule.onNodeWithText("회의록.pdf").assertIsDisplayed()
         shot("chat-02")
@@ -398,5 +401,26 @@ class ScreensTest {
         rule.onNodeWithText("Compact context").assertIsDisplayed()
         rule.onNodeWithText("Archive").assertIsDisplayed()
         shot("chat-menu")
+    }
+
+    @Test fun sideChatShowsAnswersErrorsAndTheFork() {
+        val side = ConvSide().newTab(1).ask(1, "캐시는 어디에 있나요?").settle(1, 0, "캐시는 `.cache`에 있습니다.", null)
+            .ask(1, "다시 묻기").settle(1, 1, null, "The server does not support this feature.")
+            .ask(1, "아직 대기 중")
+        show { SideChatSheet(side, {}, {}, {}, {}, {}) }
+        rule.mainClock.advanceTimeBy(500)
+        // Once in the tab name and once in the question bubble.
+        rule.onAllNodesWithText("캐시는 어디에 있나요?").assertCountEquals(2)
+        rule.onNodeWithText("The server does not support this feature.").assertIsDisplayed()
+        rule.onNodeWithText("Waiting for an answer…").assertIsDisplayed()
+        shot("side-chat")
+    }
+
+    @Test fun conversationMenuOffersFork() {
+        show {
+            ConversationMenu(expanded = true, onDismiss = {}, archived = false, onRename = {}, onArchive = {}, onDelete = {}, onFork = {})
+        }
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("Fork").assertIsDisplayed()
     }
 }

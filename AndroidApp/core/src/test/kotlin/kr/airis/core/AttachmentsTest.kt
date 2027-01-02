@@ -21,6 +21,13 @@ class AttachmentsTest {
         assertEquals("File", attachmentExtension(".hidden"))
     }
 
+    @Test fun pastedNameUsesTheMimeExtension() {
+        assertEquals("pasted-42.png", pastedFileName("png", 42))
+        assertEquals("pasted-42.jpg", pastedFileName(".JPG", 42))
+        assertEquals("pasted-42.bin", pastedFileName(null, 42))
+        assertEquals("pasted-42.bin", pastedFileName("  ", 42))
+    }
+
     @Test fun sizesAreShortEnglish() {
         assertEquals("587 bytes", sizeText(587))
         assertEquals("1.5KB", sizeText(1536))

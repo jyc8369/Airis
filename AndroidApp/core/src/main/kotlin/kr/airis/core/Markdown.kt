@@ -140,3 +140,24 @@ fun parseInline(text: String, base: Span = Span("")): List<Span> {
 }
 
 private fun isWeb(url: String) = url.startsWith("https://") || url.startsWith("http://")
+
+/** Width wanted by a table column for its longest cell, in dp. Wide characters (Hangul and others) count double. */
+fun naturalColumnWidth(cells: List<String>): Int {
+    val longest = cells.maxOfOrNull { cell ->
+        cell.fold(0) { sum, c -> sum + if (c.code >= 0x1100) 14 else 8 }
+    } ?: 0
+    return (longest + 26).coerceIn(56, 260)
+}
+
+/**
+ * Column widths for a table that fills [available] dp when it fits: columns grow in proportion to their
+ * natural widths. When the natural widths are already wider than [available], they are kept and the table scrolls.
+ */
+fun tableColumnWidths(natural: List<Int>, available: Int): List<Int> {
+    val total = natural.sum()
+    if (natural.isEmpty() || total <= 0 || total >= available) return natural
+    val out = natural.map { it * available / total }.toMutableList()
+    // Integer rounding leaves a few dp; the last column takes them so the row is exactly full.
+    out[out.lastIndex] += available - out.sum()
+    return out
+}

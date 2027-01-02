@@ -54,15 +54,18 @@ import kr.airis.core.AttachmentKind
 import kr.airis.core.OutgoingFile
 import kr.airis.core.attachmentExtension
 import kr.airis.core.attachmentKind
+import kr.airis.core.pastedFileName
 import kr.airis.core.sizeText
 import kotlinx.coroutines.launch
 
 /** Reads a picked file into memory. Null when the provider gives no bytes. */
 fun readPicked(context: Context, uri: Uri): OutgoingFile? {
     val resolver = context.contentResolver
+    // Clipboard and keyboard content often has no display name, so one is made from its MIME type.
     val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
         if (c.moveToFirst()) c.getString(0) else null
-    } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "File"
+    }?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+        ?: pastedFileName(resolver.getType(uri)?.let(MimeTypeMap.getSingleton()::getExtensionFromMimeType), System.currentTimeMillis())
     val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
     return OutgoingFile(name, bytes)
 }

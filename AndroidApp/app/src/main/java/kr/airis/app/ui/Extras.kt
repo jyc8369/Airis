@@ -1,6 +1,5 @@
 package kr.airis.app.ui
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
@@ -23,6 +22,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -56,8 +56,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.style.TextAlign
@@ -79,6 +80,7 @@ import kr.airis.core.canCompact
 import kr.airis.core.clampPercent
 import kr.airis.core.contextLevel
 import kr.airis.core.contextPercent
+import kr.airis.core.contextFraction
 import kr.airis.core.contextRemaining
 import kr.airis.core.durationText
 import kr.airis.core.sizeText
@@ -104,24 +106,35 @@ fun ContextLevel.tint(): Color = when (this) {
     ContextLevel.DANGER -> ErrorRed
 }
 
-/** Circle showing how full the context window is. Hidden by the caller when the server sends no window. */
+private val PillBlue = Color(0xFF60A5FA)
+
+/** The pill's fill: blue, amber from 80%, red from 95% (as on the desktop). */
+fun ContextLevel.pillColor(): Color = when (this) {
+    ContextLevel.NORMAL -> PillBlue
+    ContextLevel.WARN -> Warn
+    ContextLevel.DANGER -> ErrorRed
+}
+
+/**
+ * A small rounded bar showing how full the context window is. Empty when the usage is unknown.
+ * Tapping opens the context sheet, which is also reachable without a percentage.
+ */
 @Composable
-fun ContextRing(percent: Double, level: ContextLevel, onClick: () -> Unit) {
+fun ContextPill(percent: Double?, level: ContextLevel, onClick: () -> Unit) {
+    val description = percent?.let { "Context usage ${Math.round(it)}%" } ?: "Context usage unknown"
     Box(
-        Modifier.padding(end = 4.dp).size(40.dp).clip(CircleShape).clickable(onClickLabel = "Context usage", onClick = onClick),
+        Modifier.size(40.dp).clip(CircleShape).clickable(onClickLabel = "Context usage", onClick = onClick)
+            .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(Modifier.size(32.dp)) {
-            val stroke = 3.dp.toPx()
-            val inset = stroke / 2
-            val arc = Size(size.width - stroke, size.height - stroke)
-            drawArc(Line, 0f, 360f, useCenter = false, topLeft = Offset(inset, inset), size = arc, style = Stroke(stroke))
-            drawArc(
-                level.tint(), -90f, (percent / 100 * 360).toFloat(), useCenter = false,
-                topLeft = Offset(inset, inset), size = arc, style = Stroke(stroke),
+        // The fill is clipped to the track, so it never sticks out past the rounded ends.
+        Box(
+            Modifier.size(width = 24.dp, height = 10.dp).clip(RoundedCornerShape(50)).background(Surface2),
+        ) {
+            Box(
+                Modifier.fillMaxHeight().fillMaxWidth(contextFraction(percent)).background(level.pillColor()),
             )
         }
-        Text(Math.round(percent).toString(), style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = Ink)
     }
 }
 
@@ -155,7 +168,7 @@ fun UsageBarsRow(bars: List<UsageBar>, onClick: () -> Unit) {
 @Composable
 fun ContextReportSheet(
     info: Conversation,
-    context: ContextUsage,
+    context: ContextUsage?,
     running: Boolean,
     onCompact: () -> Unit,
     onDismiss: () -> Unit,
@@ -171,7 +184,13 @@ fun ContextReportSheet(
         ) {
             Text("Context usage", style = MaterialTheme.typography.titleLarge)
             val percent = contextPercent(context)
-            Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Surface2).padding(18.dp)) {
+            if (context == null) {
+                Text(
+                    "No information yet.",
+                    Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Surface2).padding(18.dp),
+                    color = Dim, style = MaterialTheme.typography.bodySmall,
+                )
+            } else Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Surface2).padding(18.dp)) {
                 if (percent != null) {
                     Text("${Math.round(percent)}%", style = MaterialTheme.typography.headlineSmall, color = contextLevel(percent).tint())
                     LinearProgressIndicator(
@@ -192,7 +211,7 @@ fun ContextReportSheet(
                     Text("Tokens left ${"%,d".format(it)}", color = Dim, style = MaterialTheme.typography.bodySmall)
                 }
             }
-            Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Surface2).padding(horizontal = 18.dp, vertical = 6.dp)) {
+            if (context != null) Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Surface2).padding(horizontal = 18.dp, vertical = 6.dp)) {
                 ReportRow("AI", info.engine.label)
                 context.model?.takeIf { it.isNotBlank() }?.let { ReportRow("Model", it) }
                 ReportRow("Compactions", "${context.compactions}")
@@ -481,11 +500,15 @@ fun ConversationMenu(
     onArchive: () -> Unit,
     onDelete: () -> Unit,
     onCompact: (() -> Unit)? = null,
+    onFork: (() -> Unit)? = null,
 ) {
     DropdownMenu(expanded, onDismiss, shape = MaterialTheme.shapes.medium, containerColor = Surface2) {
         DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Pencil, null, tint = Ink) }, onClick = { onDismiss(); onRename() })
         if (onCompact != null) {
             DropdownMenuItem(text = { Text("Compact context") }, leadingIcon = { Icon(Icons.Compact, null, tint = Ink) }, onClick = { onDismiss(); onCompact() })
+        }
+        if (onFork != null) {
+            DropdownMenuItem(text = { Text("Fork") }, leadingIcon = { Icon(Icons.Fork, null, tint = Ink) }, onClick = { onDismiss(); onFork() })
         }
         DropdownMenuItem(
             text = { Text(if (archived) "Unarchive" else "Archive") },

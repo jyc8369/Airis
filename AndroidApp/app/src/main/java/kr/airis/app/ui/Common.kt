@@ -3,6 +3,9 @@ package kr.airis.app.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -53,6 +56,26 @@ fun TopBar(title: String, onBack: (() -> Unit)? = null, subtitle: String? = null
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Dim)
         }
         actions()
+    }
+}
+
+/** The Chat / Docs switch: two tabs, the selected one filled. */
+@Composable
+fun MainTabs(selected: MainTab, onSelect: (MainTab) -> Unit) {
+    Row(Modifier.clip(CircleShape).background(Surface1).padding(3.dp)) {
+        MainTab.entries.forEach { tab ->
+            val on = tab == selected
+            val label = if (tab == MainTab.CHAT) "Chat" else "Docs"
+            Text(
+                label,
+                Modifier.clip(CircleShape)
+                    .background(if (on) Surface2 else Surface1)
+                    .selectable(selected = on, role = Role.Tab, onClick = { if (!on) onSelect(tab) })
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                color = if (on) Ink else Dim,
+                style = MaterialTheme.typography.labelLarge,
+            )
+        }
     }
 }
 

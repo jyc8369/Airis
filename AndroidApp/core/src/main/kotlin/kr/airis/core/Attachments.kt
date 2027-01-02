@@ -28,6 +28,15 @@ class OutgoingFile(val name: String, val bytes: ByteArray, val key: String = UUI
     val size get() = bytes.size.toLong()
 }
 
+/**
+ * Name for a file pasted without a display name (clipboard and keyboard content). [extension] is the
+ * MIME type's extension without the dot, or null when unknown.
+ */
+fun pastedFileName(extension: String?, stamp: Long): String {
+    val ext = extension?.trim()?.trimStart('.')?.lowercase()?.takeIf { it.isNotEmpty() } ?: "bin"
+    return "pasted-$stamp.$ext"
+}
+
 /** How a file is shown: images and PDFs get a picture, other files a card. */
 enum class AttachmentKind { IMAGE, PDF, OTHER }
 
