@@ -465,3 +465,48 @@ systemd-run --unit=download-monitor --collect --setenv="AIRIS_RELAY_URL=$AIRIS_R
 ```
 The agent supplies the script and starts it. Relay receives only JSON data;
 it never executes dashboard commands or stores source scripts.
+
+### One-shot scheduled agent runs
+
+From a Relay agent's shell:
+
+```sh
+airis-schedule add --in 60 'Check whether the relay swap succeeded and fix it if needed.'
+airis-schedule add --at 1800000000 'Check the result at this Unix timestamp.'
+airis-schedule list
+airis-schedule cancel 'schedule:<id>'
+```
+
+The CLI uses `AIRIS_RELAY_URL` and `AIRIS_CONVERSATION_ID`. The scheduled
+prompt returns to the same conversation and carries a prominent label identifying
+it as the earlier agent's request, with no owner approval implied.
+
+Host-local REST routes (same address and Host checks as delegate notices):
+
+- `POST /v1/conversations/{id}/schedules` accepts
+  `{"delay_seconds":60,"text":"check swap"}` or
+  `{"at":1800000000000,"text":"check swap"}` (Unix milliseconds).
+  Returns `{"id":"schedule:…","at":1800000000000,"text":"check swap"}`.
+- `GET /v1/conversations/{id}/schedules` returns an array of those objects,
+  including due runs that are still waiting for the conversation.
+- `DELETE /v1/conversations/{id}/schedules/{sid}` cancels a pending run.
+  Returns `{"ok":true}`; already submitted or unknown IDs return 404.
+
+The minimum delay is 5 seconds. A conversation can have at most five pending
+runs and at most five pending plus submitted scheduled runs since its last
+owner message. Exceeding this budget returns 429, and an invalid time or prompt
+returns 400. Delegate notices and scheduled prompts cannot reset the budget.
+
+Schedules live in the conversation's atomic state file. Overdue runs enter the
+persistent message queue on startup, in due-time order; they wait for a busy
+conversation and can run through a paused owner queue. The queue entry and
+schedule are removed in the same atomic save that records its submission.
+Like normal turns, an interrupted CLI execution can be reported as interrupted.
+External actions inside a prompt need their own idempotency if interrupted.
+
+For a relay replacement, allow enough delay for swap.sh's idle wait and health
+checks. Its rollback reinstalls the previous relay binary and does not restore
+the state backup over the current conversation files. Both the replacement and
+rollback binary must support schedules for missed runs to be fired on startup.
+For the initial installation, schedule recovery becomes available after the
+first successful upgrade. Keep the existing state directory through swaps.

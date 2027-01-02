@@ -376,6 +376,9 @@ enum Request {
     Create(Engine, Option<String>, Option<String>, Option<String>, Reply<Result<Info, Error>>),
     List(Reply<Vec<Info>>),
     Send(Id, String, Vec<Stored>, bool, Reply<Result<Option<String>, Error>>),
+    ScheduleAdd(Id, ScheduleWhen, String, Reply<Result<Schedule, Error>>),
+    ScheduleList(Id, Reply<Result<Vec<Schedule>, Error>>),
+    ScheduleCancel(Id, String, Reply<Result<(), Error>>),
     DelegateNotice(Id, String, String, Reply<Result<(), Error>>),
     AgentFile(String, String, Vec<u8>, Reply<Result<Attached, Error>>),
     QueueAction(Id, String, bool, Reply<Result<(), Error>>),
@@ -479,6 +482,16 @@ impl Manager {
         }
         let files = self.resolve(attachments).await?;
         self.ask(|r| Request::Send(id, text, files, queue, r)).await?
+    }
+
+    pub async fn schedule_add(&self, id: Id, at: ScheduleWhen, text: String) -> Result<Schedule, Error> {
+        self.ask(|r| Request::ScheduleAdd(id, at, text, r)).await?
+    }
+    pub async fn schedule_list(&self, id: Id) -> Result<Vec<Schedule>, Error> {
+        self.ask(|r| Request::ScheduleList(id, r)).await?
+    }
+    pub async fn schedule_cancel(&self, id: Id, sid: String) -> Result<(), Error> {
+        self.ask(|r| Request::ScheduleCancel(id, sid, r)).await?
     }
 
     pub async fn delegate_notice(&self, id: Id, job: String, text: String) -> Result<(), Error> {
@@ -688,11 +701,35 @@ pub struct Queued {
     pub created: u64,
 }
 
+pub enum ScheduleWhen {
+    At(u64),
+    Delay(u64),
+}
+
+pub const MIN_SCHEDULE_DELAY_MS: u64 = 5_000;
+pub const MAX_SCHEDULES: usize = 5;
+const SCHEDULE_PREFIX: &str = "[예약 실행 — 이전에 에이전트가 작성한 요청입니다. 소유자의 말이나 승인이 아닙니다.]\n";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Schedule {
+    pub id: String,
+    pub at: u64,
+    pub text: String,
+}
+
+fn automatic(id: &str) -> bool {
+    id.starts_with("delegate:") || id.starts_with("schedule:")
+}
+
 /// What is kept in one file.
 #[derive(Clone, Serialize, Deserialize)]
 struct Saved {
     #[serde(default)]
     delegate_notices: std::collections::HashSet<String>,
+    #[serde(default)]
+    schedules: Vec<Schedule>,
+    #[serde(default)]
+    scheduled_since_owner: usize,
     id: Id,
     title: String,
     engine: Engine,
@@ -814,7 +851,7 @@ impl Conversation {
 
     fn held_active(&self) -> bool {
         (!self.saved.queue_paused && !self.saved.queued.is_empty())
-            || self.saved.queued.iter().any(|q| q.id.starts_with("delegate:"))
+            || self.saved.queued.iter().any(|q| automatic(&q.id))
     }
 
     fn info(&self) -> Info {
@@ -1051,6 +1088,7 @@ impl Core {
         mut requests: mpsc::UnboundedReceiver<Request>,
         mut internal: mpsc::UnboundedReceiver<Internal>,
     ) {
+        let mut schedule_tick = tokio::time::interval(Duration::from_secs(1));
         let finished = loop {
             let deadline = self.next_deadline();
             tokio::select! {
@@ -1061,6 +1099,7 @@ impl Core {
                 },
                 Some(message) = internal.recv() => self.internal(message),
                 () = sleep_until(deadline) => self.expire(),
+                _ = schedule_tick.tick() => self.fire_schedules(),
             }
             self.pump();
         };
@@ -1116,6 +1155,15 @@ impl Core {
             }
             Request::Send(id, text, files, queue, reply) => {
                 let _ = reply.send(self.send(id, text, files, queue, None));
+            }
+            Request::ScheduleAdd(id, at, text, reply) => {
+                let _ = reply.send(self.schedule_add(id, at, text));
+            }
+            Request::ScheduleList(id, reply) => {
+                let _ = reply.send(self.conversations.get(&id).map(|c| c.saved.schedules.clone()).ok_or(Error::NotFound));
+            }
+            Request::ScheduleCancel(id, sid, reply) => {
+                let _ = reply.send(self.schedule_cancel(id, &sid));
             }
             Request::DelegateNotice(id, job, text, reply) => {
                 let _ = reply.send(self.delegate_notice(id, job, text));
@@ -1177,6 +1225,8 @@ impl Core {
         let id = now_ms().max(self.last_id + 1);
         let c = Conversation::new(Saved {
             delegate_notices: Default::default(),
+            schedules: Vec::new(),
+            scheduled_since_owner: 0,
             id,
             title: title.map(|t| t.trim().chars().take(200).collect()).unwrap_or_default(),
             engine,
@@ -1205,10 +1255,76 @@ impl Core {
         Ok(info)
     }
 
-    /// Accepts a message. With `queue`, it is held when a turn is running, when something is queued, or when messages are
-    /// already held. A plain message also joins the held list when there is one, so the order is kept. `now` is the id of a held
-    /// message that is sent now: it leaves the held list and goes to the CLI (into the running turn if one runs).
-    /// Returns the id of the message when it is still held.
+    fn schedule_add(&mut self, id: Id, when: ScheduleWhen, text: String) -> Result<Schedule, Error> {
+        let now = now_ms();
+        let at = match when {
+            ScheduleWhen::At(at) => at,
+            ScheduleWhen::Delay(ms) => now.checked_add(ms).ok_or(Error::Invalid)?,
+        };
+        if at < now.saturating_add(MIN_SCHEDULE_DELAY_MS)
+            || text.trim().is_empty() || text.chars().count() + SCHEDULE_PREFIX.chars().count() > MAX_TEXT {
+            return Err(Error::Invalid);
+        }
+        let c = self.conversations.get_mut(&id).ok_or(Error::NotFound)?;
+        if c.saved.schedules.len() + c.saved.scheduled_since_owner >= MAX_SCHEDULES {
+            return Err(Error::Full);
+        }
+        let item = Schedule { id: format!("schedule:{}", attachments::random_id().map_err(|_| Error::Storage)?), at, text };
+        let before = c.saved.clone();
+        c.saved.schedules.push(item.clone());
+        c.saved.schedules.sort_by_key(|s| s.at);
+        if save(&self.options.dir, &c.saved).is_err() {
+            c.saved = before;
+            return Err(Error::Storage);
+        }
+        Ok(item)
+    }
+
+    fn schedule_cancel(&mut self, id: Id, sid: &str) -> Result<(), Error> {
+        let c = self.conversations.get_mut(&id).ok_or(Error::NotFound)?;
+        if !c.saved.schedules.iter().any(|s| s.id == sid) {
+            return Err(Error::NotFound);
+        }
+        let before = c.saved.clone();
+        c.saved.schedules.retain(|s| s.id != sid);
+        c.saved.queued.retain(|q| q.id != sid);
+        if save(&self.options.dir, &c.saved).is_err() {
+            c.saved = before;
+            return Err(Error::Storage);
+        }
+        let info = c.info();
+        self.notify(id, Update::Changed(info));
+        Ok(())
+    }
+
+    // A due schedule stays pending until its queued message is recorded in history.
+    // Allow up to five scheduled entries in addition to a full owner queue.
+    fn fire_schedules(&mut self) {
+        let now = now_ms();
+        let mut changed = Vec::new();
+        for c in self.conversations.values_mut() {
+            let due: Vec<_> = c.saved.schedules.iter().filter(|s| s.at <= now
+                && !c.saved.queued.iter().any(|q| q.id == s.id))
+                .cloned().collect();
+            if due.is_empty() {
+                continue;
+            }
+            let before = c.saved.clone();
+            for s in due {
+                c.saved.queued.push_back(Queued { id: s.id, text: format!("{SCHEDULE_PREFIX}{}", s.text),
+                    attachments: Vec::new(), created: now });
+            }
+            if save(&self.options.dir, &c.saved).is_err() {
+                c.saved = before;
+            } else {
+                changed.push(c.info());
+            }
+        }
+        for info in changed {
+            self.notify(info.id, Update::Changed(info));
+        }
+    }
+
     fn delegate_notice(&mut self, id: Id, job: String, text: String) -> Result<(), Error> {
         let c = self.conversations.get_mut(&id).ok_or(Error::NotFound)?;
         if c.saved.delegate_notices.contains(&job) {
@@ -1235,6 +1351,10 @@ impl Core {
         Ok(())
     }
 
+    /// Accepts a message. With `queue`, it is held when a turn is running, when something is queued, or when messages are
+    /// already held. A plain message also joins the held list when there is one, so the order is kept. `now` is the id of a held
+    /// message that is sent now: it leaves the held list and goes to the CLI (into the running turn if one runs).
+    /// Returns the id of the message when it is still held.
     fn send(&mut self, id: Id, text: String, files: Vec<Stored>, queue: bool, now: Option<&str>) -> Result<Option<String>, Error> {
         let blank = text.trim().is_empty();
         if (blank && files.is_empty()) || text.chars().count() > MAX_TEXT {
@@ -1254,6 +1374,7 @@ impl Core {
                 attachments: files.into_iter().map(|f| f.file).collect(),
                 created: now_ms(),
             });
+            c.saved.scheduled_since_owner = 0;
             // A new message resumes a paused queue.
             c.saved.queue_paused = false;
             if save(&self.options.dir, &c.saved).is_err() {
@@ -1272,8 +1393,14 @@ impl Core {
         let before = c.saved.clone();
         if let Some(now) = now {
             c.saved.queued.retain(|q| q.id != now);
+            if now.starts_with("schedule:") {
+                c.saved.schedules.retain(|s| s.id != now);
+                c.saved.scheduled_since_owner += 1;
+            }
+        } else {
+            c.saved.scheduled_since_owner = 0;
         }
-        if !now.is_some_and(|id| id.starts_with("delegate:")) {
+        if !now.is_some_and(|id| automatic(id)) {
             c.saved.queue_paused = false;
         }
         let s = &mut c.saved;
@@ -1326,7 +1453,7 @@ impl Core {
         if !free {
             return;
         }
-        let Some(item) = c.saved.queued.iter().find(|q| !c.saved.queue_paused || q.id.starts_with("delegate:")).cloned() else {
+        let Some(item) = c.saved.queued.iter().find(|q| !c.saved.queue_paused || automatic(&q.id)).cloned() else {
             return;
         };
         let result = match self.held_files(&item) {
@@ -1357,12 +1484,16 @@ impl Core {
         let c = self.conversations.get(&id).ok_or(Error::NotFound)?;
         let item = c.saved.queued.iter().find(|q| q.id == qid).cloned().ok_or(Error::NotFound)?;
         if send {
+            if item.id.starts_with("schedule:") && (!matches!(c.turn, Turn::None) || !c.queue.is_empty() || c.stopping.is_some()) {
+                return Err(Error::Busy);
+            }
             let files = self.held_files(&item).ok_or(Error::MissingFile)?;
             return self.send(id, item.text, files, false, Some(qid)).map(|_| ());
         }
         let c = self.conversations.get_mut(&id).ok_or(Error::NotFound)?;
         let before = c.saved.clone();
         c.saved.queued.retain(|q| q.id != qid);
+        c.saved.schedules.retain(|s| s.id != qid);
         c.saved.queue_paused &= !c.saved.queued.is_empty();
         if save(&self.options.dir, &c.saved).is_err() {
             c.saved = before;
@@ -1552,6 +1683,8 @@ impl Core {
         let id_new = now_ms().max(self.last_id + 1);
         let c = Conversation::new(Saved {
             delegate_notices: Default::default(),
+            schedules: Vec::new(),
+            scheduled_since_owner: 0,
             id: id_new,
             title,
             engine,

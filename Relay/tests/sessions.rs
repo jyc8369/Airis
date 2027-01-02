@@ -1321,3 +1321,48 @@ async fn delegate_notice_waits_and_deduplicates_across_restart() {
     r.manager.delegate_notice(id, "job-1".into(), "automatic notice".into()).await.unwrap();
     r.no_start().await;
 }
+
+#[tokio::test]
+async fn schedules_survive_downtime_and_wait_for_busy_conversation() {
+    let mut r = rig();
+    let id = r.new_conversation().await;
+    let delay = || ScheduleWhen::Delay(MIN_SCHEDULE_DELAY_MS);
+    let first = r.manager.schedule_add(id, delay(), "check swap".into()).await.unwrap();
+    let cancelled = r.manager.schedule_add(id, delay(), "cancel me".into()).await.unwrap();
+    r.manager.schedule_cancel(id, cancelled.id).await.unwrap();
+    assert_eq!(r.manager.schedule_list(id).await.unwrap(), vec![first.clone()]);
+    r.manager.shutdown().await;
+    sleep(Duration::from_millis(MIN_SCHEDULE_DELAY_MS + 100)).await;
+    r = rig_at(r.dir.clone(), |_| {});
+    let mut f = r.fake().await;
+    let text = f.sent().await;
+    assert!(text.contains("승인이 아닙니다"));
+    assert!(text.ends_with("check swap"));
+    assert!(r.manager.schedule_list(id).await.unwrap().is_empty());
+    f.emit(Event::TurnStarted);
+    let second = r.manager.schedule_add(id, delay(), "follow up".into()).await.unwrap();
+    sleep(Duration::from_millis(MIN_SCHEDULE_DELAY_MS + 1100)).await;
+    assert_eq!(r.manager.schedule_list(id).await.unwrap(), vec![second.clone()]);
+    assert_eq!(r.manager.history(id, 0).await.unwrap().info.queued[0].id, second.id);
+    f.quiet().await;
+    f.done("done");
+    assert!(f.sent().await.ends_with("follow up"));
+    f.turn("finished");
+    r.wait_state(id, State::Idle).await;
+    for _ in 0..3 {
+        r.manager.schedule_add(id, delay(), "more".into()).await.unwrap();
+    }
+    assert_eq!(r.manager.schedule_add(id, delay(), "too many".into()).await, Err(Error::Full));
+    let manager = r.manager.clone();
+    let stop = tokio::spawn(async move { manager.shutdown().await });
+    f.closed().await;
+    stop.await.unwrap();
+    r = rig_at(r.dir.clone(), |_| {});
+    assert_eq!(r.manager.schedule_add(id, delay(), "too many".into()).await, Err(Error::Full));
+    r.manager.send(id, "owner spoke").await.unwrap();
+    let mut f = r.fake().await;
+    assert_eq!(f.sent().await, "owner spoke");
+    assert!(r.manager.schedule_add(id, delay(), "allowed again".into()).await.is_ok());
+    assert_eq!(r.manager.history(id, 0).await.unwrap().entries.iter()
+        .filter(|e| e.text.ends_with("check swap")).count(), 1);
+}
