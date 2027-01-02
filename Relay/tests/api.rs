@@ -99,6 +99,7 @@ fn rig_with(starter: Starter) -> Rig {
         apk: dir.join("airis.apk"),
         updates: dir.join("updates"),
         vault: dir.join("vault"),
+        delegate: dir.join("delegate.sock"),
         stop: stopped,
         models,
         push: Push::open(&dir.join("push"), None, None, Endpoints::default()).unwrap(),

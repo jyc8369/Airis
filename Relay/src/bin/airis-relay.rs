@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use airis_relay::access;
 use airis_relay::api::{self, Config};
+use airis_relay::delegate;
 use airis_relay::models::Sources;
 use airis_relay::serve;
 use airis_relay::push::{Endpoints, Push};
@@ -96,6 +97,7 @@ async fn run() -> Result<(), String> {
         apk: var("AIRIS_RELAY_APK", "/var/lib/airis-relay/airis.apk").into(),
         updates: var("AIRIS_UPDATES_DIR", "/root/Airis/Relay/dist/updates").into(),
         vault: var("AIRIS_VAULT", "/root/Airis/Airis-Vault").into(),
+        delegate: var("AIRIS_DELEGATE_SOCKET", delegate::DEFAULT_SOCKET).into(),
         stop: stopped,
         models: Sources::new(cwd),
         push,

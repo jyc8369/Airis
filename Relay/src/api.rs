@@ -31,6 +31,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
 use crate::access::{self, Refusal};
 use crate::adapter::{Done, Event};
 use crate::attachments::MAX_BYTES as MAX_UPLOAD;
+use crate::delegate::{self, Delegate, Reading};
 use crate::docs;
 use crate::models::{Models, Sources};
 use crate::push::{self, Platform, Push};
@@ -49,6 +50,8 @@ const PING_DEFAULT: u64 = 60;
 const PING_RANGE: (u64, u64) = (20, 600);
 /// Ping interval (seconds) for the status stream. Fixed by the contract.
 const STATUS_PING: Duration = Duration::from_secs(60);
+/// While a status stream is open, the delegate daemon is read again this often.
+const DELEGATE_RECHECK: Duration = Duration::from_secs(5);
 
 pub struct Config {
     pub manager: Manager,
@@ -65,6 +68,8 @@ pub struct Config {
     pub models: Sources,
     /// Push device list and sending. Left off if there is no config.
     pub push: Push,
+    /// Delegate daemon socket, read by `GET /v1/agents` and the `delegate` status source.
+    pub delegate: PathBuf,
 }
 
 struct App {
@@ -77,6 +82,7 @@ struct App {
     models: Models,
     usage: Usage,
     push: Push,
+    delegate: Delegate,
     streams: Arc<Mutex<Streams>>,
     status_streams: Arc<Mutex<Streams>>,
     clock: Arc<Mutex<Clock>>,
@@ -120,16 +126,17 @@ type Shared = State<Arc<App>>;
 
 pub fn router(config: Config) -> Router {
     let clock = Arc::new(Mutex::new(Clock { state: "idle", since: now_ms() }));
+    let delegate = Delegate::new(config.delegate.clone());
     // So that a status change is not missed, the clock is advanced on every notification even when no one is watching.
     if let Ok(mut notices) = config.manager.subscribe() {
-        let (manager, clock) = (config.manager.clone(), clock.clone());
+        let (manager, clock, delegate) = (config.manager.clone(), clock.clone(), delegate.clone());
         tokio::spawn(async move {
             loop {
                 match notices.recv().await {
                     Err(RecvError::Closed) => break,
                     Ok(notice) if !changed(&notice.update) => {}
                     _ => {
-                        read(&manager, &clock).await;
+                        read(&manager, &clock, &delegate).await;
                     }
                 }
             }
@@ -146,6 +153,7 @@ pub fn router(config: Config) -> Router {
         models: Models::new(config.models),
         usage: usage_state,
         push: config.push,
+        delegate,
         streams: Arc::default(),
         status_streams: Arc::default(),
         clock,
@@ -177,6 +185,7 @@ pub fn router(config: Config) -> Router {
         .route("/v1/usage", get(usage))
         .route("/v1/status", get(status_now))
         .route("/v1/status/events", get(status_events))
+        .route("/v1/agents", get(agents))
         .route("/v1/push", get(push_status))
         .route("/v1/push/devices", post(push_register).delete(push_unregister))
         .fallback(missing)
@@ -583,12 +592,21 @@ fn changed(update: &Update) -> bool {
     matches!(update, Update::Changed(_) | Update::Deleted)
 }
 
-async fn read(manager: &Manager, clock: &Mutex<Clock>) -> Status {
+async fn read(manager: &Manager, clock: &Mutex<Clock>, delegate: &Delegate) -> Status {
     let source = match manager.busy().await {
         Ok(active) => Source { name: "app", state: if active > 0 { "working" } else { "idle" }, active },
         Err(_) => Source { name: "app", state: "unknown", active: 0 },
     };
-    let sources = vec![source];
+    let mut sources = vec![source];
+    // No socket file: the source is left out. A socket that does not answer: unknown. Queued and held jobs are not active.
+    match delegate.read().await {
+        Reading::Missing => {}
+        Reading::Failed => sources.push(Source { name: "delegate", state: "unknown", active: 0 }),
+        Reading::Read(jobs) => {
+            let state = if jobs.running > 0 { "working" } else { "idle" };
+            sources.push(Source { name: "delegate", state, active: jobs.running });
+        }
+    }
     let state = if sources.iter().any(|s| s.state == "working") {
         "working"
     } else if sources.iter().any(|s| s.state == "unknown") {
@@ -610,7 +628,7 @@ fn no_store(mut response: Response) -> Response {
 }
 
 async fn status_now(State(app): Shared) -> Response {
-    let status = read(&app.manager, &app.clock).await;
+    let status = read(&app.manager, &app.clock, &app.delegate).await;
     no_store(Json(status.json()).into_response())
 }
 
@@ -621,17 +639,20 @@ async fn status_events(State(app): Shared) -> Result<Response, Failed> {
     let state = (app.clone(), notices, app.stop.clone(), evicted, slot, None::<Status>);
     let events = stream::unfold(state, |(app, mut notices, mut stop, mut evicted, slot, mut sent)| async move {
         loop {
-            let now = read(&app.manager, &app.clock).await;
+            let now = read(&app.manager, &app.clock, &app.delegate).await;
             if sent.as_ref() != Some(&now) {
                 let event = SseEvent::default().data(now.json().to_string());
                 sent = Some(now);
                 return Some((Ok::<_, Infallible>(event), (app, notices, stop, evicted, slot, sent)));
             }
+            // The delegate daemon does not send notices, so it is read again every few seconds while this stream is open.
+            let recheck = tokio::time::Instant::now() + DELEGATE_RECHECK;
             loop {
                 tokio::select! {
                     biased;
                     _ = stop.wait_for(|stop| *stop) => return None,
                     _ = &mut evicted => return None,
+                    _ = tokio::time::sleep_until(recheck) => break,
                     received = notices.recv() => match received {
                         Err(RecvError::Closed) => return None,
                         Err(RecvError::Lagged(_)) => break,
@@ -644,6 +665,19 @@ async fn status_events(State(app): Shared) -> Result<Response, Failed> {
     });
     let keep_alive = KeepAlive::new().interval(STATUS_PING).text("ping");
     Ok(no_store(Sse::new(events).keep_alive(keep_alive).into_response()))
+}
+
+/// The delegate jobs the app can list (`GET /v1/agents`). Read-only, and no prompts, logs or messages. `available` is false when the daemon
+/// is missing, does not answer within 2 s, or answers with something unreadable; the list is then empty.
+async fn agents(State(app): Shared) -> Response {
+    let body = match app.delegate.read().await {
+        Reading::Read(snapshot) => {
+            let jobs: Vec<Value> = snapshot.rows.iter().map(delegate::Row::json).collect();
+            json!({"available": true, "jobs": jobs})
+        }
+        Reading::Missing | Reading::Failed => json!({"available": false, "jobs": []}),
+    };
+    no_store(Json(body).into_response())
 }
 
 /// One push device. `sandbox` only matters for APNs.

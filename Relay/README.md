@@ -66,6 +66,7 @@ Access is limited by address.
 | `AIRIS_RELAY_STATE` | `/var/lib/airis-relay` (conversation history) |
 | `AIRIS_RELAY_CWD` | The server's current folder (the CLI's working folder) |
 | `AIRIS_VAULT` | `/root/Airis/Airis-Vault` (`GET /v1/docs`, read-only) |
+| `AIRIS_DELEGATE_SOCKET` | `.airis/delegate/delegate.sock` (the delegate daemon's socket, read by `GET /v1/agents` and the `delegate` status source; read-only) |
 | `AIRIS_RELAY_APK` | `/var/lib/airis-relay/airis.apk` (`GET /apk`, address check only) |
 | `AIRIS_UPDATES_DIR` | `/root/Airis/Relay/dist/updates` (`GET /v1/updates`, app update files. Publishing uses `tools/publish_update.py`) |
 | `AIRIS_RELAY_PROMPT_FILE` | None (see "Extra instructions" below) |

@@ -6,6 +6,7 @@ pub mod api;
 pub mod claude;
 pub mod docs;
 pub mod codex;
+pub mod delegate;
 pub mod models;
 pub mod proc;
 pub mod push;

@@ -52,6 +52,7 @@ not_found 404, busy 409, invalid 400, unsupported 400, too_large 413, full 429, 
 | DELETE /v1/push/devices | `{"platform","token"}` | `{"ok":true}`. Deleting a device that is not registered also returns `ok` |
 | GET /v1/docs | | `{"revision":"<sha256 hex>","files":[{"path","hash","size","modified"}]}`, Docs (below) |
 | GET /v1/docs/file?path=<percent-encoded> | | File bytes (type depends on extension), Docs (below) |
+| GET /v1/agents | | `{"available":bool,"jobs":[DelegateJob]}`, Delegate jobs (below). `Cache-Control: no-store` |
 | GET /v1/updates | | List of published updates `{"android"?,"windows"?,"macos"?}`, Updates (below) |
 | GET /v1/updates/{android\|windows\|macos} | | Update file bytes (`application/octet-stream`); 404 if absent. Updates (below) |
 
@@ -263,17 +264,38 @@ For other programs to see whether Airis is working. There is no token; only the 
 
 | Method, path | Response |
 |---|---|
-| GET /v1/status | `{"version":1,"state":"idle\|working\|unknown","since":<unix ms>,"time":<unix ms>,"sources":[{"name":"app","state":"idle\|working\|unknown","active":<n>}]}` |
-| GET /v1/status/events | Server-Sent Events. On connect, sends the current state; sends the whole state again whenever the state or the number of streams changes |
+| GET /v1/status | `{"version":1,"state":"idle\|working\|unknown","since":<unix ms>,"time":<unix ms>,"sources":[{"name":"app","state":"idle\|working\|unknown","active":<n>},{"name":"delegate","state":"idle\|working\|unknown","active":<n>}]}`. The `delegate` source is left out when there is no daemon socket |
+| GET /v1/status/events | Server-Sent Events. On connect, sends the current state; sends the whole state again whenever the state or the number of streams changes. While a stream is open, the delegate daemon is read again every 5 seconds, so a delegate change is sent without any app change |
 
 - `app`: `working` if at least one conversation is working, has queued messages (including held messages that are not paused, see Message queue), or has a sub-agent still running in the background after its turn ended (its conversation `state` is then `idle`). `active` is the number of agents at work: one for each conversation that is working or has queued messages, plus every sub-agent still running (nested ones too). A finished turn with two background sub-agents counts 2; a working turn with two counts 3. `unknown` if the manager does not respond.
+- `delegate`: the delegate daemon's running jobs (the daemon's `list_agents`, see Delegate jobs). `active` is the number of jobs in state `running`, from every agent name. Queued and held jobs do not count. `working` when `active` is above 0, otherwise `idle`. `unknown` if the socket exists but the daemon does not answer in 2 seconds or answers with something unreadable. If there is no socket file, the source is left out.
+  A delegate job is counted only here, and an app sub-agent only in `app`; the two are separate sources, so nothing is counted twice.
 - `state`: `working` if any source is `working`; otherwise `unknown` if any source is `unknown`; otherwise `idle` when all are `idle`.
 - `since`: when the overall `state` last changed. Counted from when the server started.
+- `since` for `delegate` is when the server first saw the change. Without an open stream, the daemon is read only when a request comes in, so `since` can be later than the job's real start.
 - No titles or contents are included. The response has `Cache-Control: no-store`.
 - `: ping` arrives every 60 seconds. Up to 4 streams can be open at once; opening a fifth closes the oldest.
 
 ```
 curl http://100.64.0.1:8788/v1/status
+```
+
+## Delegate jobs (read-only)
+
+For the app to list the delegate daemon's jobs (Claude and Codex jobs run through `delegate`). The "No token" rules above apply as written. Nothing is changed.
+
+- The daemon socket is `AIRIS_DELEGATE_SOCKET`. Default: `.airis/delegate/delegate.sock`, the daemon's own default, relative to the server's working folder.
+- `GET /v1/agents` returns `{"available":bool,"jobs":[DelegateJob]}`.
+  - `DelegateJob`: `{"id":"<job id>","task_id":"...","agent":"claude|codex","model":"...|null","state":"queued|running|held|succeeded|failed|cancelled|blocked|dropped","workdir":"...|null","depends_on":["<job id>",...],"depth":<n>,"created":<unix ms>,"updated":<unix ms>}`.
+  - Listed: every `queued`, `running` and `held` job, plus jobs whose `updated` is within the last 24 hours. Newest `updated` first, at most 200. Jobs whose `agent` is not `claude` or `codex` are left out.
+  - `workdir` is only the last two components of the job's folder (for example `work/Relay`). If the daemon does not send the folder, it is `null`.
+  - Never included: prompts, instructions, commands, verification commands, logs, summaries, final messages, and error text. Only the fields above are sent.
+  - `available` is `false`, with `"jobs":[]`, when the socket file is missing, the daemon does not answer within 2 seconds, or its answer cannot be read.
+- The daemon's answer is reused for 2 seconds.
+- `Cache-Control: no-store`. Only `GET` is a route; other methods are refused.
+
+```
+curl http://100.64.0.1:8788/v1/agents
 ```
 
 ## Push notifications

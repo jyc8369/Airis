@@ -66,6 +66,7 @@ fn rig(dir: &Path, vault: PathBuf) -> Router {
         apk: dir.join("airis.apk"),
         updates: dir.join("updates"),
         vault,
+        delegate: dir.join("delegate.sock"),
         stop: stopped,
         models,
         push: Push::open(&dir.join("push"), None, None, Endpoints::default()).unwrap(),

@@ -288,6 +288,7 @@ fn app(dir: &Path, push: Push) -> (Router, Manager) {
         apk: dir.join("airis.apk"),
         updates: dir.join("updates"),
         vault: dir.join("vault"),
+        delegate: dir.join("delegate.sock"),
         stop: stopped,
         models,
         push,
