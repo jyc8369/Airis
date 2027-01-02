@@ -362,7 +362,7 @@
     const meter = $("ctx-meter");
     meter.hidden = usageOpen;
     meter.className = "ctx-meter " + Airis.contextLevel(pct);
-    meter.firstElementChild.style.width = (pct || 0).toFixed(1) + "%";
+    meter.querySelector(".fill").style.width = (pct || 0).toFixed(1) + "%";
     const tip = pct != null
       ? `Context ${Math.round(pct)}% used`
       : ctx ? "Context usage (no percentage)" : "No information yet";

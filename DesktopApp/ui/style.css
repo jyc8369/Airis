@@ -109,7 +109,9 @@ h1 { font-size: 14px; margin: 0; white-space: nowrap; overflow: hidden; text-ove
 #effort-name { color: var(--dim); white-space: nowrap; }
 .ctx-meter { position: relative; width: 24px; height: 10px; padding: 0; flex: none; border-radius: 99px; background: var(--hover); box-shadow: inset 0 0 0 1px var(--line); }
 .ctx-meter:hover { background: var(--hover); }
-.ctx-meter .fill { display: block; height: 100%; width: 0; border-radius: 99px; background: #60a5fa; transition: width .3s; }
+/* The wrapper clips the fill to the round track; a narrow fill cannot round itself. The button is not clipped, for the tooltip. */
+.ctx-meter .clip { display: block; height: 100%; border-radius: 99px; overflow: hidden; }
+.ctx-meter .fill { display: block; height: 100%; width: 0; background: #60a5fa; transition: width .3s; }
 .ctx-meter.warn .fill { background: #fbbf24; }
 .ctx-meter.danger .fill { background: var(--bad); }
 .ctx-meter::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 6px); right: 0; z-index: 12; white-space: nowrap; padding: 3px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--side); color: var(--text); font-size: 11px; opacity: 0; pointer-events: none; transition: opacity .12s; }
