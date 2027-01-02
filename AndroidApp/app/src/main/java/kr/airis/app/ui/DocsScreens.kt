@@ -396,12 +396,12 @@ private fun BlockView(block: Block, onWiki: (String) -> Unit) {
         is Block.Paragraph -> Text(
             docInline(block.text, onWiki),
             style = MaterialTheme.typography.bodyLarge,
-            color = Ink,
+            color = BodyInk,
             modifier = Modifier.padding(vertical = 6.dp),
         )
         is Block.Heading -> Text(
             docInline(block.text, onWiki),
-            color = Ink,
+            color = Emphasis,
             fontWeight = FontWeight.Bold,
             style = when (block.level) {
                 1 -> MaterialTheme.typography.headlineMedium
@@ -428,10 +428,10 @@ private fun BlockView(block: Block, onWiki: (String) -> Unit) {
                     ) {
                         if (checked) Text("✓", color = Color.Black, style = MaterialTheme.typography.labelSmall)
                     }
-                    Text(docInline(task.groupValues[2], onWiki), color = if (checked) Dim else Ink, style = MaterialTheme.typography.bodyLarge)
+                    Text(docInline(task.groupValues[2], onWiki), color = if (checked) Dim else BodyInk, style = MaterialTheme.typography.bodyLarge)
                 } else {
                     Text(block.marker, color = Dim, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.width(22.dp))
-                    Text(docInline(block.text, onWiki), color = Ink, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                    Text(docInline(block.text, onWiki), color = BodyInk, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                 }
             }
         }
@@ -457,8 +457,8 @@ private fun TableLine(cells: List<String>, header: Boolean, onWiki: (String) -> 
             Box(Modifier.width(140.dp).border(0.5.dp, Line).padding(8.dp)) {
                 Text(
                     docInline(cell, onWiki),
-                    color = Ink,
-                    fontWeight = if (header) FontWeight.SemiBold else null,
+                    color = if (header) Emphasis else BodyInk,
+                    fontWeight = if (header) FontWeight.Bold else null,
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
@@ -470,7 +470,8 @@ private fun TableLine(cells: List<String>, header: Boolean, onWiki: (String) -> 
 private fun docInline(text: String, onWiki: (String) -> Unit): AnnotatedString = buildAnnotatedString {
     parseDocInline(text).forEach { span ->
         val style = SpanStyle(
-            fontWeight = if (span.bold) FontWeight.SemiBold else null,
+            fontWeight = if (span.bold) FontWeight.Bold else null,
+            color = if (span.bold) Emphasis else Color.Unspecified,
             fontStyle = if (span.italic) FontStyle.Italic else null,
             fontFamily = if (span.code) FontFamily.Monospace else null,
             background = if (span.code) Surface2 else Color.Unspecified,

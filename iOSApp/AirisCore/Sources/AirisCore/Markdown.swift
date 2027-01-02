@@ -134,16 +134,22 @@ public struct Span: Equatable, Sendable {
     }
 }
 
-private let inlinePattern = regex(
-    #"`([^`\n]+)`"#
-        + #"|\*\*(\S(?:.*?\S)??)\*\*"#
-        + #"|~~(\S(?:.*?\S)??)~~"#
-        + #"|\[([^\]\n]+)\]\(([^)\s]+)\)"#
-        + #"|(?<![*\w])\*([^*\s](?:[^*\n]*[^*\s])?)\*(?![*\w])"#
-        + #"|(https?://[^\s<>()\[\]`*]+[^\s<>()\[\]`*.,;:!?'"])"#
-)
+/// CJK letters and punctuation, as in the Android core. CommonMark's flanking rules need a space or punctuation
+/// next to a delimiter, which Korean and Japanese text rarely has (`**고쳤습니다.**라고`), so a delimiter touching one of these is a boundary.
+private let cjk = #"\u1100-\u11FF\u3000-\u30FF\u3130-\u318F\u3400-\u4DBF\u4E00-\u9FFF\uA960-\uA97F\uAC00-\uD7FF\uF900-\uFAFF\uFF00-\uFFEF"#
 
-/// Underscore emphasis is left alone on purpose: it mangles identifiers like `a_b_c`.
+private let inlinePattern = regex([
+    #"`([^`\n]+)`"#,
+    #"\*\*(\S(?:.*?\S)??)\*\*"#,
+    // __bold__ is only emphasis when the text between the pair has CJK. Identifiers like __init__ stay as they are.
+    #"(?:(?<!\w)|(?<=[\#(cjk)]))__(?=(?:(?!__)[^\n])*?[\#(cjk)])(\S(?:.*?\S)??)__(?:(?!\w)|(?=[\#(cjk)]))"#,
+    #"~~(\S(?:.*?\S)??)~~"#,
+    #"\[([^\]\n]+)\]\(([^)\s]+)\)"#,
+    #"(?:(?<![*\w])|(?<=[\#(cjk)]))\*([^*\s](?:[^*\n]*[^*\s])?)\*(?:(?![*\w])|(?=[\#(cjk)]))"#,
+    #"(https?://[^\s<>()\[\]`*]+[^\s<>()\[\]`*.,;:!?'"])"#,
+].joined(separator: "|"))
+
+/// Underscore emphasis is only recognized for `__` around CJK text: it would mangle identifiers like `a_b_c` and `__init__`.
 public func parseInline(_ text: String, base: Span = Span(text: "")) -> [Span] {
     var out: [Span] = []
     let ns = text as NSString
@@ -164,15 +170,17 @@ public func parseInline(_ text: String, base: Span = Span(text: "")) -> [Span] {
             out.append(with { $0.text = code; $0.code = true })
         } else if let bold = group(2) {
             out += parseInline(bold, base: with { $0.bold = true })
-        } else if let strike = group(3) {
+        } else if let underBold = group(3) {
+            out += parseInline(underBold, base: with { $0.bold = true })
+        } else if let strike = group(4) {
             out += parseInline(strike, base: with { $0.strike = true })
-        } else if let label = group(4), let url = group(5) {
+        } else if let label = group(5), let url = group(6) {
             // Only web links can be opened; other schemes show as plain text.
             let web = url.hasPrefix("https://") || url.hasPrefix("http://")
             out += parseInline(label, base: with { $0.link = web ? url : nil })
-        } else if let italic = group(6) {
+        } else if let italic = group(7) {
             out += parseInline(italic, base: with { $0.italic = true })
-        } else if let bare = group(7) {
+        } else if let bare = group(8) {
             out.append(with { $0.text = bare; $0.link = bare })
         }
         at = m.range.location + m.range.length

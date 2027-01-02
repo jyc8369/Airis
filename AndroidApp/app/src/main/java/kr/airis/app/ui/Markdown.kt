@@ -49,7 +49,8 @@ import kr.airis.core.parseMarkdown
 fun inline(text: String): AnnotatedString = buildAnnotatedString {
     parseInline(text).forEach { span ->
         val style = SpanStyle(
-            fontWeight = if (span.bold) FontWeight.SemiBold else null,
+            fontWeight = if (span.bold) FontWeight.Bold else null,
+            color = if (span.bold) Emphasis else Color.Unspecified,
             fontStyle = if (span.italic) FontStyle.Italic else null,
             fontFamily = if (span.code) FontFamily.Monospace else null,
             background = if (span.code) Surface2 else Color.Unspecified,
@@ -71,9 +72,11 @@ fun Markdown(source: String) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         blocks.forEach { block ->
             when (block) {
-                is Block.Paragraph -> Text(inline(block.text))
+                is Block.Paragraph -> Text(inline(block.text), color = BodyInk)
                 is Block.Heading -> Text(
                     inline(block.text),
+                    color = Emphasis,
+                    fontWeight = FontWeight.Bold,
                     style = when (block.level) {
                         1 -> MaterialTheme.typography.headlineSmall
                         2 -> MaterialTheme.typography.titleLarge
@@ -82,7 +85,7 @@ fun Markdown(source: String) {
                 )
                 is Block.Item -> Row(Modifier.padding(start = (block.depth * 18).dp)) {
                     Text(block.marker, Modifier.width(if (block.marker == "•") 18.dp else 26.dp), color = Dim)
-                    Text(inline(block.text))
+                    Text(inline(block.text), color = BodyInk)
                 }
                 is Block.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
                     Box(Modifier.width(3.dp).fillMaxHeight().background(Line))
@@ -136,7 +139,8 @@ private fun Table(table: Block.Table) {
                                 inline(cell),
                                 Modifier.width(widths[i].dp).padding(horizontal = 8.dp, vertical = 8.dp),
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (r == 0) FontWeight.SemiBold else null,
+                                color = if (r == 0) Emphasis else BodyInk,
+                                fontWeight = if (r == 0) FontWeight.Bold else null,
                             )
                         }
                     }

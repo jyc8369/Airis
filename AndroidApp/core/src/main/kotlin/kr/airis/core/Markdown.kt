@@ -109,25 +109,34 @@ data class Span(
     val link: String? = null,
 )
 
+/**
+ * CJK letters and punctuation. CommonMark's flanking rules need a space or punctuation next to a delimiter,
+ * which Korean and Japanese text rarely has (`**고쳤습니다.**라고`), so a delimiter touching one of these counts as a boundary.
+ */
+private const val CJK = """\u1100-\u11FF\u3000-\u30FF\u3130-\u318F\u3400-\u4DBF\u4E00-\u9FFF\uA960-\uA97F\uAC00-\uD7FF\uF900-\uFAFF\uFF00-\uFFEF"""
+
 private val inline = Regex(
     """`([^`\n]+)`""" +
         """|\*\*(\S(?:.*?\S)??)\*\*""" +
+        // __bold__ is only emphasis when the text between the pair has CJK. Identifiers like __init__ stay as they are.
+        """|(?:(?<!\w)|(?<=[$CJK]))__(?=(?:(?!__)[^\n])*?[$CJK])(\S(?:.*?\S)??)__(?:(?!\w)|(?=[$CJK]))""" +
         """|~~(\S(?:.*?\S)??)~~""" +
         """|\[([^\]\n]+)]\(([^)\s]+)\)""" +
-        """|(?<![*\w])\*([^*\s](?:[^*\n]*[^*\s])?)\*(?![*\w])""" +
+        """|(?:(?<![*\w])|(?<=[$CJK]))\*([^*\s](?:[^*\n]*[^*\s])?)\*(?:(?![*\w])|(?=[$CJK]))""" +
         """|(https?://[^\s<>()\[\]`*]+[^\s<>()\[\]`*.,;:!?'"])""",
 )
 
-/** Underscore emphasis is left alone on purpose: it mangles identifiers like `a_b_c`. */
+/** Underscore emphasis is only recognized for `__` around CJK text: it would mangle identifiers like `a_b_c` and `__init__`. */
 fun parseInline(text: String, base: Span = Span("")): List<Span> {
     val out = mutableListOf<Span>()
     var at = 0
     for (m in inline.findAll(text)) {
         if (m.range.first > at) out += base.copy(text = text.substring(at, m.range.first))
-        val (code, bold, strike, label, url, italic, bare) = m.destructured
+        val (code, bold, underBold, strike, label, url, italic, bare) = m.destructured
         when {
             code.isNotEmpty() -> out += base.copy(text = code, code = true)
             bold.isNotEmpty() -> out += parseInline(bold, base.copy(bold = true))
+            underBold.isNotEmpty() -> out += parseInline(underBold, base.copy(bold = true))
             strike.isNotEmpty() -> out += parseInline(strike, base.copy(strike = true))
             label.isNotEmpty() -> out += parseInline(label, base.copy(link = url.takeIf(::isWeb)))
             italic.isNotEmpty() -> out += parseInline(italic, base.copy(italic = true))

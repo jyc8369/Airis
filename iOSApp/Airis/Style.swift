@@ -4,6 +4,10 @@ import SwiftUI
 enum Style {
     static let background = Color(red: 25.0 / 255, green: 25.0 / 255, blue: 25.0 / 255) // #191919
     static let primary = Color.white
+    /// Body text in chat replies and docs: a step dimmer than primary so bold and headings stand out, even with Korean fonts.
+    static let bodyText = Color(red: 201.0 / 255, green: 201.0 / 255, blue: 207.0 / 255) // #c9c9cf
+    /// Bold text and headings.
+    static let emphasis = Color.white
     static let secondary = Color.white.opacity(0.58)
     static let muted = Color.white.opacity(0.36)
     static let separator = Color.white.opacity(0.18)

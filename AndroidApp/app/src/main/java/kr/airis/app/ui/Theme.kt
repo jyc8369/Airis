@@ -25,6 +25,10 @@ val Surface2 = Color(0xFF2B2B2E)
 val Line = Color(0xFF37373B)
 val Dim = Color(0xFF8E8E93)
 val Ink = Color(0xFFEDEDEF)
+/** Body text in chat replies and docs: a step dimmer than Ink so bold and headings stand out, even with Korean fonts. */
+val BodyInk = Color(0xFFC9C9CF)
+/** Bold text and headings. */
+val Emphasis = Color.White
 val ErrorRed = Color(0xFFFF6B6B)
 
 val Engine.color

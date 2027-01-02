@@ -361,7 +361,7 @@ struct DocBlocks: View {
             }
         }
         .font(.callout)
-        .foregroundStyle(Style.primary)
+        .foregroundStyle(Style.bodyText)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -369,7 +369,8 @@ struct DocBlocks: View {
         switch block {
         case .heading(let level, let text):
             Text(inline(text))
-                .font(level <= 1 ? .title.weight(.bold) : level == 2 ? .title2.weight(.semibold) : .title3.weight(.semibold))
+                .font(level <= 1 ? .title.weight(.bold) : level == 2 ? .title2.weight(.bold) : .title3.weight(.bold))
+                .foregroundStyle(Style.emphasis)
                 .padding(.top, level <= 2 ? 8 : 2)
         case .paragraph(let text):
             Text(inline(text)).lineSpacing(4).textSelection(.enabled)
@@ -399,7 +400,7 @@ struct DocBlocks: View {
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
                     GridRow {
                         ForEach(Array(header.enumerated()), id: \.offset) { _, c in
-                            Text(inline(c)).font(.callout.weight(.semibold)).foregroundStyle(Style.secondary)
+                            Text(inline(c)).font(.callout.weight(.bold)).foregroundStyle(Style.emphasis)
                         }
                     }
                     Divider().gridCellUnsizedAxes(.horizontal)

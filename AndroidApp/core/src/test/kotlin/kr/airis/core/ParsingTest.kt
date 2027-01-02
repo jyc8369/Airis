@@ -82,6 +82,34 @@ class ParsingTest {
         assertEquals("2 * 3 * 4", parseInline("2 * 3 * 4").joinToString("") { it.text })
     }
 
+    @Test fun cjkEmphasisNextToHangul() {
+        // CommonMark needs a space or punctuation beside the delimiter; Korean text usually has neither.
+        assertEquals(
+            listOf(Span("고쳤습니다.", bold = true), Span("라고")),
+            parseInline("**고쳤습니다.**라고"),
+        )
+        assertEquals(listOf(Span("\"인용\"", bold = true), Span("는")), parseInline("**\"인용\"**는"))
+        assertEquals(listOf(Span("값(3)", bold = true), Span("을")), parseInline("**값(3)**을"))
+        assertEquals(listOf(Span("강조", italic = true), Span("이다")), parseInline("*강조*이다"))
+        assertEquals(listOf(Span("가"), Span("나", italic = true), Span("다")), parseInline("가*나*다"))
+        assertEquals(listOf(Span("취소", strike = true), Span("됨")), parseInline("~~취소~~됨"))
+    }
+
+    @Test fun cjkUnderscoreBold() {
+        assertEquals(listOf(Span("고쳤습니다.", bold = true), Span("라고")), parseInline("__고쳤습니다.__라고"))
+        assertEquals(listOf(Span("가"), Span("나", bold = true), Span("다")), parseInline("가__나__다"))
+        assertEquals(listOf(Span("이것은 "), Span("굵게", bold = true), Span(" 입니다.")), parseInline("이것은 __굵게__ 입니다."))
+    }
+
+    @Test fun nonCjkTextKeepsUnderscoresAndAsterisks() {
+        // Identifiers and arithmetic stay literal: no bold without CJK inside the pair, no emphasis inside words.
+        for (plain in listOf("__init__", "a__b__c", "__init__ 한글", "a_b_c", "2*3*4", "x*y", "snake_case_한글")) {
+            assertEquals(plain, parseInline(plain).joinToString("") { it.text })
+            assertTrue(plain, parseInline(plain).none { it.bold || it.italic })
+        }
+        assertEquals(listOf(Span("a"), Span("b", bold = true)), parseInline("a**b**"))
+    }
+
     @Test fun conversationListSkipsUnknownEngines() {
         val list = parseConversationList("""[{"id":1,"engine":"claude"},{"id":2,"engine":"legacy"},{"id":3,"engine":"codex"}]""")
         assertEquals(listOf(1L, 3L), list.map { it.id })

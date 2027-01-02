@@ -12,7 +12,7 @@ struct MarkdownView: View {
             }
         }
         .font(.callout)
-        .foregroundStyle(Style.primary)
+        .foregroundStyle(Style.bodyText)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -22,7 +22,8 @@ struct MarkdownView: View {
             Text(inline(text)).lineSpacing(4).textSelection(.enabled)
         case .heading(let level, let text):
             Text(inline(text))
-                .font(level == 1 ? .title2.weight(.semibold) : level == 2 ? .title3.weight(.semibold) : .headline)
+                .font(level == 1 ? .title2.weight(.bold) : level == 2 ? .title3.weight(.bold) : .headline.weight(.bold))
+                .foregroundStyle(Style.emphasis)
                 .padding(.top, 4)
                 .accessibilityAddTraits(.isHeader)
         case .item(let marker, let depth, let text):
@@ -52,7 +53,10 @@ func inline(_ text: String) -> AttributedString {
     for span in parseInline(text) {
         var piece = AttributedString(span.text)
         var intent = InlinePresentationIntent()
-        if span.bold { intent.insert(.stronglyEmphasized) }
+        if span.bold {
+            intent.insert(.stronglyEmphasized)
+            piece.foregroundColor = Style.emphasis
+        }
         if span.italic { intent.insert(.emphasized) }
         if span.code { intent.insert(.code) }
         if span.strike { intent.insert(.strikethrough) }
@@ -152,8 +156,8 @@ private struct TableBlock: View {
 
         var body: some View {
             Text(inline(text))
-                .font(header ? .footnote.weight(.semibold) : .footnote)
-                .foregroundStyle(header ? Style.secondary : Style.primary)
+                .font(header ? .footnote.weight(.bold) : .footnote)
+                .foregroundStyle(header ? Style.emphasis : Style.bodyText)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 240, alignment: .leading)
                 .padding(.horizontal, 12)

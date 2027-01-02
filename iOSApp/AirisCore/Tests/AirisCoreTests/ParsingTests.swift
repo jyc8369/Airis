@@ -51,4 +51,27 @@ final class ParsingTests: XCTestCase {
             Span(text: "https://example.com", link: "https://example.com"), Span(text: "."),
         ])
     }
+
+    func testCJKEmphasisNextToHangul() {
+        // CommonMark needs a space or punctuation beside the delimiter; Korean text usually has neither.
+        XCTAssertEqual(parseInline("**고쳤습니다.**라고"), [Span(text: "고쳤습니다.", bold: true), Span(text: "라고")])
+        XCTAssertEqual(parseInline("**\"인용\"**는"), [Span(text: "\"인용\"", bold: true), Span(text: "는")])
+        XCTAssertEqual(parseInline("**값(3)**을"), [Span(text: "값(3)", bold: true), Span(text: "을")])
+        XCTAssertEqual(parseInline("*강조*이다"), [Span(text: "강조", italic: true), Span(text: "이다")])
+        XCTAssertEqual(parseInline("가*나*다"), [Span(text: "가"), Span(text: "나", italic: true), Span(text: "다")])
+        XCTAssertEqual(parseInline("~~취소~~됨"), [Span(text: "취소", strike: true), Span(text: "됨")])
+    }
+
+    func testCJKUnderscoreBold() {
+        XCTAssertEqual(parseInline("__고쳤습니다.__라고"), [Span(text: "고쳤습니다.", bold: true), Span(text: "라고")])
+        XCTAssertEqual(parseInline("가__나__다"), [Span(text: "가"), Span(text: "나", bold: true), Span(text: "다")])
+        XCTAssertEqual(parseInline("이것은 __굵게__ 입니다."), [Span(text: "이것은 "), Span(text: "굵게", bold: true), Span(text: " 입니다.")])
+    }
+
+    func testNonCJKUnderscoreAndAsteriskStayLiteral() {
+        // Identifiers and arithmetic are not emphasis unless CJK text is inside the pair.
+        for plain in ["__init__", "a__b__c", "__init__ 한글", "a_b_c", "2*3*4", "x*y"] {
+            XCTAssertEqual(parseInline(plain), [Span(text: plain)], plain)
+        }
+    }
 }
