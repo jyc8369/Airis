@@ -89,6 +89,8 @@ pub enum AgentUpdate {
         model: Option<String>,
     },
     Status { id: String, text: String },
+    /// This sub-agent runs in the background: the end of the turn does not end it.
+    Detached { id: String },
     Ended { id: String, ok: bool },
 }
 

@@ -75,10 +75,10 @@ The server appends this block to the message for the CLI. It is model-only text,
 - `context` holds only values the CLI reported. `used` is the input tokens of the last model call (including cache). `window` is filled when Claude reports it in `modelUsage` of `result` or Codex reports it as `modelContextWindow`. grok does not report the window size, so it is always `null`. A conversation that has never received a value has `context` set to `null`.
 - `compactions` is the number of times the CLI shortened the conversation. It counts both requested and automatic shortening (Claude's `compact_boundary`, Codex's `contextCompaction` item). Changing the engine resets the count to 0.
 - `context.parts` (breakdown ratios) does not exist, because the CLI does not report per-item tokens in its output.
-- `agents` is the list of subagents from the last task. It is built from Claude's `Task` (or `Agent`) tool calls. The title is the `description` the CLI gives, and the progress text comes from tool use inside that agent.
+- `agents` is the list of subagents from the last task, plus background ones still running from earlier tasks. It is built from Claude's `Task` (or `Agent`) tool calls. The title is the `description` the CLI gives, and the progress text comes from tool use inside that agent.
   - `parent`: the `id` of the subagent that called this agent. `null` if the conversation called it directly. Calls to `Task`/`Agent` inside a subagent arrive in the CLI output tagged with that agent's `parent_tool_use_id`, so that number is used as `parent`. Depth is not limited.
   - `model`: the `model` from the tool input (for example `"haiku"`). `null` if the input has no model.
-  - When a result arrives, the agent becomes `done` (or `failed`). If the result is `is_error`, it is `failed`. When the task ends, any agent still running is also ended (`done` if the task succeeded, otherwise `failed`; `ended` is that time).
+  - When a result arrives, the agent becomes `done` (or `failed`). If the result is `is_error`, it is `failed`. When the task ends, any agent still running is also ended (`done` if the task succeeded, otherwise `failed`; `ended` is that time), except a background one: Claude runs it on after the reply, and it ends when the CLI reports that it did (or `failed` if the CLI process goes away). While one runs, the CLI is not closed as idle.
   - The list is kept after the task ends. It is cleared when the next task starts. When a saved conversation is reopened, any agent that had not ended becomes `failed`.
   - The list remembers up to the last 50 agents.
   - Codex and grok subagents are not visible in the CLI output, so the list is always empty (`[]`).
@@ -233,7 +233,7 @@ For other programs to see whether Airis is working. There is no token; only the 
 | GET /v1/status | `{"version":1,"state":"idle\|working\|unknown","since":<unix ms>,"time":<unix ms>,"sources":[{"name":"app","state":"idle\|working\|unknown","active":<n>}]}` |
 | GET /v1/status/events | Server-Sent Events. On connect, sends the current state; sends the whole state again whenever the state or the number of streams changes |
 
-- `app`: `working` if at least one conversation is working or has queued messages. `active` is the number of such conversations. `unknown` if the manager does not respond.
+- `app`: `working` if at least one conversation is working, has queued messages, or has a sub-agent still running in the background after its turn ended (its conversation `state` is then `idle`). `active` is the number of such conversations. `unknown` if the manager does not respond.
 - `state`: `working` if any source is `working`; otherwise `unknown` if any source is `unknown`; otherwise `idle` when all are `idle`.
 - `since`: when the overall `state` last changed. Counted from when the server started.
 - No titles or contents are included. The response has `Cache-Control: no-store`.

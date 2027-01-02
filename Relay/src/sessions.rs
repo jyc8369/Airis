@@ -212,6 +212,9 @@ pub struct AgentInfo {
     pub parent: Option<String>,
     /// The model name given in the tool input. `None` if absent.
     pub model: Option<String>,
+    /// Runs in the background, so the end of a turn does not end it. A restart ends it anyway.
+    #[serde(skip)]
+    pub detached: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -775,11 +778,16 @@ impl Conversation {
         let agents = &mut self.saved.agents;
         match update {
             AgentUpdate::Started { id, title, parent, model } => {
-                if agents.iter().any(|a| a.id == id) {
+                if let Some(a) = agents.iter_mut().find(|a| a.id == id) {
+                    // A finished background agent that was resumed.
+                    if a.state != AgentState::Running {
+                        (a.state, a.ended, a.status) = (AgentState::Running, None, None);
+                    }
                     return;
                 }
                 if agents.len() >= MAX_AGENTS {
-                    agents.remove(0);
+                    let oldest = agents.iter().position(|a| a.state != AgentState::Running);
+                    agents.remove(oldest.unwrap_or(0));
                 }
                 let started = now_ms();
                 agents.push(AgentInfo {
@@ -791,7 +799,13 @@ impl Conversation {
                     status: None,
                     parent,
                     model,
+                    detached: false,
                 });
+            }
+            AgentUpdate::Detached { id } => {
+                if let Some(a) = agents.iter_mut().find(|a| a.id == id) {
+                    a.detached = true;
+                }
             }
             AgentUpdate::Status { id, text } => {
                 if let Some(a) = agents.iter_mut().find(|a| a.id == id && a.state == AgentState::Running) {
@@ -850,6 +864,11 @@ impl Conversation {
             self.work_dropped += 1;
         }
         Some((index, item, update))
+    }
+
+    /// Background agents keep the conversation at work after its turn has ended.
+    fn has_agents(&self) -> bool {
+        self.saved.agents.iter().any(|a| a.state == AgentState::Running)
     }
 
     fn waiting(&self) -> usize {
@@ -1008,7 +1027,7 @@ impl Core {
                 let _ = reply.send(self.create(engine, title, model, effort));
             }
             Request::Busy(reply) => {
-                let count = self.conversations.values().filter(|c| matches!(c.state(), State::Running | State::Queued));
+                let count = self.conversations.values().filter(|c| matches!(c.state(), State::Running | State::Queued) || c.has_agents());
                 let _ = reply.send(count.count());
             }
             Request::List(reply) => {
@@ -1449,9 +1468,9 @@ impl Core {
                 c.work.clear();
                 c.work_dropped = 0;
                 c.streamed = 0;
-                // The sub-agent list of the previous task is cleared when a new task starts.
-                let cleared = (!c.saved.agents.is_empty()).then(|| {
-                    c.saved.agents.clear();
+                // The finished sub-agents of the previous task are cleared when a new task starts.
+                let cleared = c.saved.agents.iter().any(|a| a.state != AgentState::Running).then(|| {
+                    c.saved.agents.retain(|a| a.state == AgentState::Running);
                     c.info()
                 });
                 self.persist(id);
@@ -1531,6 +1550,14 @@ impl Core {
         c.live = None;
         let turn = std::mem::replace(&mut c.turn, Turn::None);
         let stopping = c.stopping.take().is_some();
+        // The process is gone, so its background agents are too.
+        let orphaned = c.has_agents().then(|| {
+            let now = now_ms();
+            for agent in c.saved.agents.iter_mut().filter(|a| a.state == AgentState::Running) {
+                (agent.state, agent.ended) = (AgentState::Failed, Some(now));
+            }
+            c.info()
+        });
         let done = match turn {
             Turn::Sent { .. } | Turn::Running { .. } if stopping => Some(stopped()),
             Turn::Sent { pending, .. } if !c.retried => {
@@ -1552,6 +1579,10 @@ impl Core {
         };
         if let Some(done) = done {
             self.finish(id, done, !stopping);
+        }
+        if let Some(info) = orphaned {
+            self.persist(id);
+            self.notify(id, Update::Changed(info));
         }
         self.changed(id);
     }
@@ -1575,9 +1606,9 @@ impl Core {
         }
         c.status = None;
         c.retried = false;
-        // When a task ends, the sub-agents left over have ended too. The list is kept until the next task starts.
+        // When a task ends, the sub-agents left over have ended too, except background ones. The list is kept until the next task starts.
         let now = now_ms();
-        for agent in c.saved.agents.iter_mut().filter(|a| a.state == AgentState::Running) {
+        for agent in c.saved.agents.iter_mut().filter(|a| a.state == AgentState::Running && !a.detached) {
             agent.state = if done.ok { AgentState::Done } else { AgentState::Failed };
             agent.ended = Some(now);
         }
@@ -1744,7 +1775,7 @@ impl Core {
             && self
                 .conversations
                 .get(&slot.conversation)
-                .is_some_and(|c| c.queue.is_empty() && matches!(c.turn, Turn::None))
+                .is_some_and(|c| c.queue.is_empty() && matches!(c.turn, Turn::None) && !c.has_agents())
     }
 
     fn least_recent_idle(&self) -> Option<u64> {

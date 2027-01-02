@@ -118,6 +118,9 @@ pub async fn start(config: Config) -> Result<Handle, Failure> {
         pending: HashSet::new(),
         agents: HashSet::new(),
         known: HashSet::new(),
+        background: HashSet::new(),
+        detached: HashSet::new(),
+        tasks: HashMap::new(),
         open_work: HashMap::new(),
         work_seen: HashSet::new(),
         work_count: 0,
@@ -177,6 +180,12 @@ struct Adapter {
     agents: HashSet<String>,
     /// All sub-agents started in this task. Used to tell whether a nested call has the correct parent.
     known: HashSet<String>,
+    /// Sub-agents whose tool result only says they were launched. A task notification ends them.
+    background: HashSet<String>,
+    /// Background sub-agents and the ones they called. They outlive the turn.
+    detached: HashSet<String>,
+    /// CLI task number to (sub-agent number, title). A resumed agent keeps its task number but gets a new tool number.
+    tasks: HashMap<String, (String, String)>,
     /// Top-level tool calls of this task that have not yet had a result. Their result is filled in when it arrives.
     open_work: HashMap<String, WorkUpdate>,
     /// Tool call numbers already recorded in this task, so a repeated block is not recorded twice.
@@ -408,6 +417,20 @@ impl Adapter {
             "assistant" => self.assistant(&line),
             "user" => self.user(&line),
             "system" if line["subtype"] == "compact_boundary" => self.emit(Event::Compacted),
+            "system" if line["subtype"] == "task_started" => self.task_started(&line),
+            "system" if line["subtype"] == "task_updated" && line["patch"]["is_backgrounded"] == true => {
+                if let Some((id, _)) = line["task_id"].as_str().and_then(|t| self.tasks.get(t)) {
+                    self.detach(id.clone(), true);
+                }
+            }
+            "system" if line["subtype"] == "task_notification" => {
+                if let Some((id, _)) = line["task_id"].as_str().and_then(|t| self.tasks.get(t))
+                    && self.background.contains(id)
+                {
+                    self.end_detached(id.clone(), line["status"] == "completed");
+                }
+            }
+            "system" if line["subtype"] == "background_tasks_changed" => self.background_tasks(&line["tasks"]),
             "control_response" => return self.control_response(&line["response"]),
             "result" => return self.result(&line),
             _ => {}
@@ -562,12 +585,88 @@ impl Adapter {
         let model = word(&input["model"]);
         self.agents.insert(id.into());
         self.known.insert(id.into());
+        let detached = parent.as_ref().is_some_and(|p| self.detached.contains(p));
         self.emit(Event::Agent(AgentUpdate::Started {
             id: id.into(),
             title,
             parent,
             model,
         }));
+        if detached {
+            self.detach(id.into(), false);
+        }
+    }
+
+    /// Marks a sub-agent as outliving the turn. `background`: its tool result is not its end.
+    fn detach(&mut self, id: String, background: bool) {
+        if background {
+            self.background.insert(id.clone());
+        }
+        self.detached.insert(id.clone());
+        self.emit(Event::Agent(AgentUpdate::Detached { id }));
+    }
+
+    fn end_detached(&mut self, id: String, ok: bool) {
+        if self.agents.remove(&id) {
+            self.emit(Event::Agent(AgentUpdate::Ended { id, ok }));
+        }
+    }
+
+    /// A sub-agent task started, or a finished one was resumed.
+    fn task_started(&mut self, line: &Value) {
+        let (Some(task), Some(tool)) = (line["task_id"].as_str(), line["tool_use_id"].as_str()) else {
+            return;
+        };
+        if line["task_type"] != "local_agent" {
+            return;
+        }
+        let backgrounded = line["is_backgrounded"] == true;
+        let (id, title) = match self.tasks.get(task) {
+            Some(known) => known.clone(),
+            None => {
+                let title = word(&line["description"]).unwrap_or_else(|| "Subtask".into());
+                // A tool number not seen yet is an agent from an earlier process being resumed.
+                if !self.known.contains(tool) && !backgrounded {
+                    return;
+                }
+                (tool.to_string(), title)
+            }
+        };
+        let resumed = self.tasks.insert(task.into(), (id.clone(), title.clone())).is_some();
+        if resumed || !self.known.contains(&id) {
+            self.agents.insert(id.clone());
+            self.known.insert(id.clone());
+            self.emit(Event::Agent(AgentUpdate::Started {
+                id: id.clone(),
+                title,
+                parent: None,
+                model: None,
+            }));
+        }
+        if backgrounded {
+            self.detach(id, true);
+        }
+    }
+
+    /// The CLI's full list of background tasks. Ends agents whose notification did not come.
+    fn background_tasks(&mut self, tasks: &Value) {
+        let Some(tasks) = tasks.as_array() else {
+            return;
+        };
+        let listed: HashSet<&str> = tasks.iter().filter_map(|t| t["task_id"].as_str()).collect();
+        let mut gone: Vec<String> = self
+            .tasks
+            .iter()
+            .filter(|(task, (id, _))| !listed.contains(task.as_str()) && self.background.contains(id))
+            .map(|(_, (id, _))| id.clone())
+            .collect();
+        // With nothing left in the background, nothing they called can still be running.
+        if tasks.is_empty() {
+            gone.extend(self.detached.iter().cloned());
+        }
+        for id in gone {
+            self.end_detached(id, false);
+        }
     }
 
     /// Tool results. Ends sub-agents (by tool call number), and fills in the result of a recorded work item.
@@ -591,7 +690,7 @@ impl Adapter {
                 self.emit(Event::Work(Box::new(update)));
             }
             // Reported only when a sub-agent's tool call has ended (nested ones are the same by number).
-            if self.agents.remove(id) {
+            if !self.background.contains(id) && self.agents.remove(id) {
                 self.emit(Event::Agent(AgentUpdate::Ended { id: id.into(), ok }));
             }
         }
@@ -648,7 +747,7 @@ impl Adapter {
         };
         let ok = line["is_error"] == Value::Bool(false) && line["subtype"] == "success";
         self.succeeded |= ok;
-        self.known.clear();
+        self.known.retain(|id| self.detached.contains(id));
         let stopped = !ok && self.stopping.is_some();
         let answer: String = line["result"]
             .as_str()
@@ -668,7 +767,7 @@ impl Adapter {
         let effort = self.effort();
         let window = context_window(&line["modelUsage"], self.model.as_deref());
         let cursor = self.cursor.take().filter(|_| ok);
-        self.agents.clear();
+        self.agents.retain(|id| self.detached.contains(id));
         self.emit(Event::Done(Box::new(Done {
             ok,
             text,
