@@ -18,8 +18,8 @@ android {
         applicationId = "jyc8369.airis.app"
         minSdk = 29
         targetSdk = 37
-        versionCode = 12
-        versionName = "0.1.8"
+        versionCode = 13
+        versionName = "0.1.9"
     }
 
     // Kept in the ignored local/ dir so that later builds install over earlier ones.

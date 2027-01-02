@@ -54,6 +54,7 @@ struct ChatView: View {
             if let chat {
                 UsageLine(bars: session.bars) { usageOpen = true }
                 Transcript(chat: chat)
+                DelegateJobsLine()
                 Composer(chat: chat, openContext: { reportOpen = true })
             } else {
                 Spacer()
@@ -296,6 +297,53 @@ private struct Working: View {
             }
             .font(.caption)
             .foregroundStyle(Style.secondary)
+        }
+    }
+}
+
+private struct DelegateJobsLine: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var jobs: [DelegateJob] = []
+    @State private var now = Date()
+    @State private var open = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if !jobs.isEmpty {
+                Button(delegateSummary(jobs)) { open = true }
+                    .font(.footnote)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                let loaded = (try? await model.session.delegateJobs()) ?? []
+                guard !Task.isCancelled else { return }
+                jobs = loaded
+                now = Date()
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+        .sheet(isPresented: $open) {
+            NavigationStack {
+                List {
+                    if jobs.isEmpty { Text("No active jobs") }
+                    ForEach(jobs) { job in
+                        VStack(alignment: .leading) {
+                            Text(job.task_id)
+                            Text("\(job.agent) · \(job.state) · \(job.elapsed(now: now))")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .navigationTitle("Delegate agents")
+                .toolbar { Button("Done") { open = false } }
+            }
+            .presentationDetents([.medium, .large])
         }
     }
 }

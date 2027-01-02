@@ -358,6 +358,11 @@ public final class RelaySession {
         }
     }
 
+    public func delegateJobs() async throws -> [DelegateJob] {
+        guard !blocked, let client else { return [] }
+        return try await client.delegateJobs()
+    }
+
     /// Bytes of a file in a message. Throws instead of showing a notice: the caller shows a plain card.
     public func attachmentData(_ id: String) async throws -> Data {
         guard let api = client else { throw APIError(status: 0, message: "Set the server address first.") }

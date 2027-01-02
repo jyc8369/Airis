@@ -305,6 +305,8 @@ class RelaySession(
         if (mutable.value.link != Link.ONLINE) reload()
     }
 
+    suspend fun delegateJobs(): List<DelegateJob> = if (blocked()) emptyList() else client?.delegateJobs().orEmpty()
+
     /** Bytes of a file in a message. Throws, so the caller can show a plain card instead. */
     suspend fun attachmentBytes(id: String): ByteArray {
         val api = client ?: throw ApiException(0, "Set a server address first.")

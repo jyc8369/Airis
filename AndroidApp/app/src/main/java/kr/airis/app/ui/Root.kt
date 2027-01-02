@@ -207,6 +207,7 @@ fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications:
                             files = picked[chat.id].orEmpty(),
                             onFiles = { picked[chat.id] = it },
                             lists = scrolls,
+                            loadDelegateJobs = app.session::delegateJobs,
                             onBack = app.session::close,
                             onSend = { text, files, result ->
                                 val slash = parseSlash(text)?.takeIf { files.isEmpty() }

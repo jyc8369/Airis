@@ -107,6 +107,8 @@ class RelayClient(private val config: ServerConfig) {
         },
     )
 
+    suspend fun delegateJobs(): List<DelegateJob> = parseDelegateJobs(call(request("/v1/agents").build()))
+
     suspend fun list(): List<Conversation> = parseConversationList(call(request("/v1/conversations").build()))
 
     /**

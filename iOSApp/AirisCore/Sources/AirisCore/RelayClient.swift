@@ -30,6 +30,7 @@ public enum StreamItem: Sendable {
 public protocol RelayAPI: PushAPI {
     /// GET /v1/health. A server without the route answers with no API version.
     func health() async throws -> Health
+    func delegateJobs() async throws -> [DelegateJob]
     func list() async throws -> [Conversation]
     func models() async throws -> ModelCatalog
     func history(_ id: Int) async throws -> Snapshot
@@ -54,6 +55,10 @@ public protocol RelayAPI: PushAPI {
     func usage(refresh: Bool) async throws -> UsageResponse
     /// Ends or throws when the connection does; the caller reconnects.
     func events(ping: Int) -> AsyncThrowingStream<StreamItem, Error>
+}
+
+public extension RelayAPI {
+    func delegateJobs() async throws -> [DelegateJob] { [] }
 }
 
 /// Turns any request error into a sentence for the user.
@@ -224,6 +229,10 @@ public struct RelayClient: RelayAPI {
         } catch let e as APIError where e.status == 404 {
             return Health()
         }
+    }
+
+    public func delegateJobs() async throws -> [DelegateJob] {
+        try await decode(DelegateResponse.self, request("GET", "/v1/agents")).active
     }
 
     public func list() async throws -> [Conversation] {

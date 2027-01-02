@@ -106,6 +106,7 @@ fun ChatScreen(
     onDocs: () -> Unit = {},
     files: List<OutgoingFile> = emptyList(),
     onFiles: (List<OutgoingFile>) -> Unit = {},
+    loadDelegateJobs: suspend () -> List<kr.airis.core.DelegateJob> = { emptyList() },
     lists: MutableMap<Long, LazyListState>? = null,
 ) {
     var switching by remember { mutableStateOf(false) }
@@ -161,6 +162,7 @@ fun ChatScreen(
         // A new list per conversation so that scroll positions do not carry over.
         key(chat.id) { Transcript(chat, Modifier.weight(1f), load, lists?.getOrPut(chat.id) { LazyListState() }) }
         AgentsLine(info?.agents.orEmpty()) { agentsOpen = true }
+        DelegateJobsLine(loadDelegateJobs)
         Composer(
             chat, draft, onDraft, onSend, onStop,
             files = files, onFiles = onFiles, percent = percent, onContext = { reporting = true },
