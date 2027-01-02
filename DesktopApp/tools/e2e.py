@@ -79,6 +79,17 @@ def select_reply(first, last=None):
     return js(SELECT_REPLY, first, last or first)
 
 
+# Right-click on the current selection (where a mouse right-click on selected text sends it). Returns the labels of the app's menu.
+CONTEXT_AT_SELECTION = """
+const sel = window.getSelection();
+const node = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement;
+const e = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 160 });
+node.dispatchEvent(e);
+return e.defaultPrevented;
+"""
+MENU_LABELS = "!document.getElementById('menu').hidden && [...document.querySelectorAll('#menu button')].map(b => b.textContent).join('|') === 'Copy|Add to chat'"
+
+
 def png_bytes():
     import struct, zlib
     raw = b"".join(b"\x00" + b"\xff\x44\x44" * 8 for _ in range(8))
@@ -251,7 +262,7 @@ try:
          " && document.getElementById('tab-chat').getAttribute('aria-selected') === 'true'", "Linux: OS title bar kept, bar shows only the tabs, Chat selected")
     shot("tabs-native")
     # Update: downloads and verifies the new version 9.9.9; the restart button is in Settings. On Linux the files are not actually replaced, so a notice appears.
-    wait("document.getElementById('update-current').textContent === '0.1.24'", "Settings shows current version 0.1.24")
+    wait("document.getElementById('update-current').textContent === '0.1.25'", "Settings shows current version 0.1.25")
     wait("document.getElementById('open-settings').classList.contains('has-update')", "a dot on the Settings button")
     js("document.getElementById('open-settings').click()")
     wait("document.getElementById('settings').open && !document.getElementById('update-apply').hidden && document.getElementById('update-apply').textContent === 'Restart to update to 9.9.9'", "Settings: restart button for the new version")
@@ -661,6 +672,15 @@ try:
     js("document.getElementById('quote-add').click()")
     js("document.getElementById('quote-cancel').click()")
     wait("document.querySelectorAll('#quotes .quote-chip').length === 2 && document.getElementById('quote-box').hidden", "a quote is added and cancelled")
+    # The same from the selection's own menu (right-click): Add to chat highlights it and opens the comment box, like the quote bar
+    select_reply("Details")
+    js(CONTEXT_AT_SELECTION)
+    wait(MENU_LABELS, "right-click on a reply's selection: the app's menu with Copy and Add to chat")
+    menu_click("Add to chat")
+    wait("!document.getElementById('quote-box').hidden && document.querySelectorAll('#quotes .quote-chip').length === 3 && document.querySelector('#entries .quote-marker[data-n=\"3\"]')", "menu Add to chat: highlight, marker and comment box")
+    js("document.getElementById('quote-cancel').click()")
+    js("[...document.querySelectorAll('#quotes .quote-x')].at(-1).click()")
+    wait("document.querySelectorAll('#quotes .quote-chip').length === 2", "the quote from the menu is removed again")
     # A slash command takes no quotes: they stay pending and are not put into the command
     say("/btw 인용 질문")
     wait("document.getElementById('side-list').textContent.includes('Side answer') && document.querySelectorAll('#quotes .quote-chip').length === 2 && document.getElementById('input').value === ''", "/btw keeps the pending quotes pending")
@@ -703,13 +723,24 @@ try:
 
     # Documents: sidebar tree, tabs in the right pane, wikilinks, graph, alternation with the side conversation,
     # usage screen, narrow window (fake_relay's vault copy)
-    def tree(text):
-        # Folder contents are read asynchronously, so wait until the row is drawn before pressing it
+    def tree(text, mods=None):
+        # Folder contents are read asynchronously, so wait until the row is drawn before pressing it.
+        # mods: a modifier object for a click (e.g. "{ctrlKey: true}"); a double click is sent as two clicks.
         found = f"[...document.querySelectorAll('#docs-tree .docs-node')].find(b=>b.querySelector('.docs-node-name').textContent==={json.dumps(text)})"
         end = time.time() + 20
         while time.time() < end and not js(f"return !!({found})"):
             time.sleep(.2)
-        js(f"{found}.click()")
+        if mods:
+            js(f"{found}.dispatchEvent(new MouseEvent('click', {{bubbles: true, cancelable: true, ...{mods}}}))")
+        else:
+            js(f"{found}.click()")
+
+    def tree_enter(text, ctrl=False):
+        found = f"[...document.querySelectorAll('#docs-tree .docs-node')].find(b=>b.querySelector('.docs-node-name').textContent==={json.dumps(text)})"
+        end = time.time() + 20
+        while time.time() < end and not js(f"return !!({found})"):
+            time.sleep(.2)
+        js(f"{found}.focus(); {found}.dispatchEvent(new KeyboardEvent('keydown', {{key: 'Enter', ctrlKey: {str(ctrl).lower()}, bubbles: true, cancelable: true}}))")
     pane_shown = "!document.getElementById('docs-pane').hidden"
     title = "(document.querySelector('#docs-note .docs-title') || {}).textContent"
     js("document.getElementById('docs-toggle').click()")
@@ -733,6 +764,9 @@ try:
     wait(f"{title} === 'Airis'", "doc: back")
     # Second tab from another folder; a note that is already open selects its tab
     tree("10 System")
+    # The first note opened from the tree is the preview tab; a double click on it keeps it, so the next note gets its own tab
+    js("document.querySelector('#docs-tabs .side-tab.preview').dispatchEvent(new MouseEvent('dblclick', {bubbles: true}))")
+    wait("!document.querySelector('#docs-tabs .side-tab.preview')", "double click on the preview tab pins it")
     tree("진입점")
     wait(f"{title} === '진입점' && document.querySelectorAll('#docs-tabs .side-tab').length === 2", "second tab")
     wait("JSON.parse(localStorage.getItem('airis.docs')).folders.includes('10 System')", "tree: expanded state saved")
@@ -758,12 +792,67 @@ try:
     js("[...document.querySelectorAll('#docs-tabs .side-tab')].find(t=>t.textContent.includes('진입점')).querySelector('.side-tab-x').click()")
     wait("document.querySelectorAll('#docs-tabs .side-tab').length === 1 && document.querySelector('#docs-tabs .side-tab.on').textContent.includes('Airis')", "close tab: selects the remaining tab")
     js("document.getElementById('docs-new').click()")
-    wait("document.activeElement && document.activeElement.id === 'docs-tree'", "+: focus moves to the tree")
-    # Folding the section hides the tree; the pane's close keeps the tabs
-    js("document.getElementById('docs-fold').click()")
-    wait("document.getElementById('docs-section').classList.contains('collapsed')", "fold section")
-    js("document.getElementById('docs-fold').click()")
-    wait("!document.getElementById('docs-section').classList.contains('collapsed')", "unfold section")
+    wait("document.activeElement && document.activeElement.id === 'docs-tree' && !document.getElementById('docs-picker').hidden && document.getElementById('docs-note').hidden", "+ in the Chat tab: the tree shows in the pane and takes focus")
+    shot("pane-picker")
+    # Esc returns from the picker to the open doc; the pane stays open
+    js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}))")
+    wait(f"{title} === 'Airis' && document.getElementById('docs-picker').hidden && !document.getElementById('docs-note').hidden && !document.getElementById('docs-pane').hidden", "Esc: the open doc comes back and the pane stays open")
+    wait("!document.querySelector('#sidebar #docs-section') && document.querySelector('#docs-picker #docs-section') && document.getElementById('docs-fold').disabled", "Chat tab: the tree is in the pane, not the sidebar; the fold is not offered")
+    # Preview tabs: a single click shows a note in the preview tab (italic) and replaces it; a double click keeps it
+    tree("보류")
+    wait("document.querySelectorAll('#docs-tabs .side-tab').length === 2 && document.querySelector('#docs-tabs .side-tab.preview .side-tab-name').textContent === '보류'", "a single click shows the note in the preview tab")
+    wait("getComputedStyle(document.querySelector('#docs-tabs .side-tab.preview .side-tab-name')).fontStyle === 'italic'", "the preview tab's title is italic")
+    tree("진입점")
+    wait("document.querySelectorAll('#docs-tabs .side-tab').length === 2 && document.querySelector('#docs-tabs .side-tab.preview .side-tab-name').textContent === '진입점'", "another single click replaces the preview tab's note")
+    js("document.querySelector('#docs-tabs .side-tab.preview').dispatchEvent(new MouseEvent('dblclick', {bubbles: true}))")
+    wait("!document.querySelector('#docs-tabs .side-tab.preview')", "double click on the preview tab keeps it")
+    tree("40 Roadmap")
+    tree("계획", "{ctrlKey: true}")
+    wait("!document.querySelector('#docs-tabs .side-tab.preview') && [...document.querySelectorAll('#docs-tabs .side-tab')].some(t => t.textContent.includes('계획'))", "Ctrl+click keeps the note in a pinned tab")
+    tree_enter("도형")
+    wait("document.querySelector('#docs-tabs .side-tab.preview .side-tab-name').textContent === '도형'", "Enter opens the note in the preview tab")
+    tree_enter("보류", ctrl=True)
+    wait("[...document.querySelectorAll('#docs-tabs .side-tab')].some(t => t.textContent.includes('보류') && !t.classList.contains('preview')) && document.querySelector('#docs-tabs .side-tab.preview .side-tab-name').textContent === '도형'", "Ctrl+Enter keeps the note in a pinned tab; the preview tab stays")
+    wait("JSON.parse(localStorage.getItem('airis.docs')).tabs.some(t => t.preview === true && t.path.endsWith('도형.md'))", "the preview tab is saved")
+    # Mermaid: the diagram library loads only when a document with a diagram is shown; then the flowchart is drawn as an svg
+    tree("도형")
+    wait("document.querySelector('#docs-note .docs-diagram-view.drawn svg') && document.querySelector('#docs-note .docs-diagram-view.drawn svg').textContent.includes('오케스트레이터')", "mermaid: the flowchart with Korean labels is drawn as an svg under the real CSP", 40)
+    wait("document.querySelector('#docs-note .docs-diagram-view.bad') && [...document.querySelectorAll('#docs-note .docs-diagram-source')].some(d => d.open)", "mermaid: a broken diagram shows its message and its code", 40)
+    wait("[...document.querySelectorAll('#docs-note .docs-diagram-source pre')].some(p => p.textContent.includes('flowchart TD'))", "mermaid: the source stays copyable")
+    wait("(v => v.getBoundingClientRect().width > 0 && document.querySelector('#docs-note .docs-diagram-view.drawn svg').getBoundingClientRect().width <= v.getBoundingClientRect().width + 1)(document.querySelector('#docs-note .docs-diagram-view.drawn'))", "mermaid: the svg fits the text column")
+    shot("docs-mermaid")
+    # Selected text in a document: the app's own menu (Copy, Add to chat), and the selection is kept
+    select_doc = """
+const p = [...document.querySelectorAll('#docs-note p')].find(x => x.textContent.includes(arguments[0]));
+const range = document.createRange(); range.selectNodeContents(p);
+const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
+"""
+    js(select_doc, "흐름도는 그림으로 보인다.")
+    js(CONTEXT_AT_SELECTION)
+    wait(MENU_LABELS, "right-click on selected text in a document: the app's menu with Copy and Add to chat")
+    js("window.__copied = null; navigator.clipboard.writeText = (t) => { window.__copied = t; return Promise.resolve(); }")
+    menu_click("Copy")
+    wait("window.__copied === '흐름도는 그림으로 보인다.' && window.getSelection().toString() === '흐름도는 그림으로 보인다.'", "Copy puts the selected text on the clipboard and keeps the selection")
+    js(select_doc, "흐름도는 그림으로 보인다.")
+    js(CONTEXT_AT_SELECTION)
+    menu_click("Add to chat")
+    wait("document.querySelector('#quotes .quote-source') && document.querySelector('#quotes .quote-source').textContent === '\u2014 도형' && document.getElementById('docs-msg').textContent === 'Added to chat' && !document.getElementById('docs-msg').classList.contains('bad')", "Add to chat in a document: a quote chip with the document's title, confirmed in the pane bar")
+    js(select_doc, "흐름도는 그림으로 보인다.")
+    js(CONTEXT_AT_SELECTION)
+    js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}))")
+    wait("document.getElementById('menu').hidden", "the menu closes with Esc")
+    js(select_doc, "흐름도는 그림으로 보인다.")
+    js(CONTEXT_AT_SELECTION)
+    js("document.getElementById('scroll').dispatchEvent(new Event('scroll'))")
+    wait("document.getElementById('menu').hidden", "the menu closes on scroll")
+    js(select_doc, "흐름도는 그림으로 보인다.")
+    js(CONTEXT_AT_SELECTION)
+    js("document.body.dispatchEvent(new MouseEvent('mousedown', {bubbles: true}))")
+    wait("document.getElementById('menu').hidden", "the menu closes on an outside press")
+    js("[...document.querySelectorAll('#quotes .quote-x')].forEach(x => x.click())")
+    # Back to the one tab the steps below expect: the extra tabs of the preview checks are closed
+    js("[...document.querySelectorAll('#docs-tabs .side-tab')].filter(t => !t.textContent.includes('Airis')).forEach(t => t.querySelector('.side-tab-x').click())")
+    wait("document.querySelectorAll('#docs-tabs .side-tab').length === 1 && document.querySelector('#docs-tabs .side-tab').textContent.includes('Airis')", "preview checks: only the Airis tab is left")
     js("document.getElementById('docs-pane-close').click()")
     wait("document.getElementById('docs-pane').hidden && !document.getElementById('scroll').hidden", "close: conversation view stays")
     js("document.getElementById('docs-toggle').click()")
@@ -785,6 +874,18 @@ try:
     wait("document.getElementById('docs-pane').hidden && !document.getElementById('usage').hidden", "usage screen hides the docs pane")
     js("document.getElementById('open-usage').click()")
     wait(pane_shown + " && document.querySelectorAll('#docs-tabs .side-tab').length === 1", "back from usage: docs pane shows again")
+    # Usage: each reset line shows the clock time (the date when it is not today) and the time left, and counts down
+    js("document.getElementById('open-usage').click()")
+    reset_re = "/^Resets (\\d\\d:\\d\\d|[A-Z][a-z]{2} \\d+ at \\d\\d:\\d\\d) \u00B7 in (<1m|\\d+m|\\d+h \\d+m|\\d+d( \\d+h)?)$/"
+    wait(f"[...document.querySelectorAll('#usage-body .usage-reset')].length === 3 && [...document.querySelectorAll('#usage-body .usage-reset')].every(x => {reset_re}.test(x.textContent))",
+         "usage: each reset line has the clock time and the time left")
+    wait("[...document.querySelectorAll('#usage-body .usage-label span:first-child')].map(x => x.textContent).join('|').includes('5-hour')", "usage: limit names in English")
+    shot("usage-resets")
+    js("[...document.querySelectorAll('#usage-body .usage-reset[data-resets-at]')].forEach(x => x.dataset.resetsAt = String(Date.now() + 3600000))")
+    wait("[...document.querySelectorAll('#usage-body .usage-reset')].some(x => /in (1h 0m|59m)$/.test(x.textContent))",
+         "usage: the time left counts down while the screen is open", 25)
+    js("document.getElementById('open-usage').click()")
+    wait("document.getElementById('usage').hidden", "usage: closes again")
     # Narrow window: the pane overlays the conversation and can be closed
     wd("POST", f"/session/{sid}/window/rect", {"width": 800, "height": 760})
     wait("getComputedStyle(document.getElementById('docs-pane')).position === 'fixed' && document.getElementById('docs-pane').getBoundingClientRect().right <= innerWidth", "narrow window: docs pane overlays the chat")
@@ -825,9 +926,9 @@ try:
     wait("JSON.parse(localStorage.getItem('airis.docs')).open === false", "tabs: opening a doc in Docs does not open the chat-side pane")
     shot("tab-docs")
     js("[...document.querySelectorAll('#docs-note a.wiki')].find(a=>a.textContent==='보류 문서').click()")
-    wait(f"{title} === '보류'", "tabs: a wikilink works in Docs")
-    js("document.getElementById('docs-back').click()")
-    wait(f"{title} === 'Airis'", "tabs: back works in Docs")
+    wait(f"{title} === '보류' && document.querySelector('#docs-tabs .side-tab.preview')", "tabs: a wikilink from a pinned tab opens the note in the preview tab")
+    js("[...document.querySelectorAll('#docs-tabs .side-tab')].find(t => t.textContent.includes('Airis')).click()")
+    wait(f"{title} === 'Airis'", "tabs: the pinned tab is unchanged and selectable")
     js("document.getElementById('docs-graph-btn').click()")
     wait("!document.getElementById('docs-graph-wrap').hidden && document.getElementById('docs-canvas').width > 0"
          " && document.getElementById('docs-graph-wrap').getBoundingClientRect().width > 600", "tabs: graph opens in Docs")

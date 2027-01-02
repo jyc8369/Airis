@@ -181,7 +181,10 @@
     if (!e.target.closest("#context-pop, #ctx-meter")) closeContext();
   });
   window.addEventListener("resize", closeMenu);
-  $("scroll").addEventListener("scroll", () => closeMenu());
+  // Any scroll closes the menu (the conversation, the docs tree and note, the side chat).
+  document.addEventListener("scroll", () => closeMenu(), true);
+  // A press on a menu item keeps the text selection, so Copy and Add to chat still see it.
+  $("menu").addEventListener("mousedown", (e) => e.preventDefault());
 
   function conversationItems(c) {
     return [
@@ -1074,6 +1077,7 @@
       const text = el("span", "quote-chip-text");
       if (q.comment) text.append(el("span", "quote-comment", q.comment));
       text.append(el("span", "quote-excerpt", "\u201C" + Airis.quoteExcerpt(q.quote) + "\u201D"));
+      if (q.source) text.append(el("span", "quote-source", "\u2014 " + q.source));
       const x = el("button", "quote-x", "✕");
       x.type = "button";
       x.setAttribute("aria-label", "Remove quote");
@@ -1257,6 +1261,7 @@
       hideQuoteBar();
       closeQuoteBox(true);
     }
+    closeMenu();
     mainTab = next;
     root.dataset.tab = next;
     try {
@@ -1612,15 +1617,53 @@
     }
   }
 
-  // The webview's own menu (Back, Refresh, Print...) does not belong in the app. It stays only where it edits or copies text.
-  // The app's own menus call preventDefault themselves, before this runs.
+  // The webview's own menu (Back, Refresh, Print...) does not belong in the app. Fields keep the native edit menu.
+  // Selected text gets the app's own menu (Copy, Add to chat); an empty area shows no menu. The app's own menus
+  // call preventDefault themselves before this runs, so those are left alone.
   document.addEventListener("contextmenu", (e) => {
+    if (e.defaultPrevented) return;
     const at = e.target;
     const typing = at.closest && at.closest("textarea, input:not([type=file]):not([type=checkbox]):not([type=radio])");
+    if (typing) return;
+    e.preventDefault();
     const selection = window.getSelection();
     const onSelection = selection && !selection.isCollapsed && selection.containsNode(at, true) && at !== document.body;
-    if (!typing && !onSelection) e.preventDefault();
+    if (onSelection && selection.toString().trim()) openSelectionMenu(e.clientX, e.clientY);
   });
+
+  // The menu of selected text outside a field. Copy puts the text on the clipboard; Add to chat quotes it into the composer.
+  function openSelectionMenu(x, y) {
+    const text = window.getSelection().toString();
+    openMenu(x, y, [
+      { label: "Copy", run: () => copyText(text) },
+      { label: "Add to chat", run: () => addSelectionToChat() },
+    ], null);
+  }
+
+  function copyText(text) {
+    Promise.resolve()
+      .then(() => navigator.clipboard.writeText(text))
+      .catch(() => showError("Couldn't copy the text."));
+  }
+
+  // Quotes the current selection into the composer of the current conversation (or the new chat). A selection in a finished
+  // reply is highlighted like the quote bar's "Add to chat"; a selection in a document carries the document's title; any
+  // other selection (a user message, the side chat) is quoted as it is.
+  function addSelectionToChat() {
+    const reply = selectionQuote();
+    if (reply) return addQuote(reply);
+    const sel = window.getSelection();
+    const quote = sel.toString().trim();
+    if (!quote) return;
+    const at = sel.anchorNode;
+    const node = at && (at.nodeType === Node.ELEMENT_NODE ? at : at.parentElement);
+    const note = node && node.closest("#docs-note");
+    const title = note && note.querySelector(".docs-title") ? note.querySelector(".docs-title").textContent : "";
+    Airis.quoteAdd(quotes, { quote, source: title });
+    renderQuotes();
+    paintAll();
+    if (note) AirisDocs.confirm("Added to chat");
+  }
   // Reload and print are webview shortcuts as well; a reload would drop drafts.
   document.addEventListener("keydown", (e) => {
     if (e.key === "F5" || ((e.ctrlKey || e.metaKey) && (e.code === "KeyR" || e.code === "KeyP"))) e.preventDefault();
@@ -1845,7 +1888,9 @@
     } else if (e.key === "Escape" && !dialogOpen()) {
       if (!$("engine-menu").hidden) closePicker(true);
       else if (!$("context-pop").hidden) closeContext(true);
-      else if (mainTab === "chat") stop();
+      else if (AirisDocs.leavePicker()) {
+        // Esc returns from the tree picker to the open doc; the pane stays open
+      } else if (mainTab === "chat") stop();
     }
   });
 
@@ -2059,7 +2104,7 @@
     for (const limit of provider.limits) {
       const row = el("div", "usage-limit");
       const label = el("div", "usage-label");
-      label.append(el("span", "", limit.name), el("span", "pct", limit.percent_text));
+      label.append(el("span", "", Airis.limitName(limit.name)), el("span", "pct", limit.percent_text));
       const track = el("div", "usage-track");
       const fill = el("div", "usage-fill" + (limit.level === "normal" ? "" : " " + limit.level));
       fill.style.width = limit.percent + "%";
@@ -2069,10 +2114,24 @@
       fill.setAttribute("aria-valuenow", String(Math.round(limit.percent)));
       track.append(fill);
       row.append(label, track);
-      if (limit.reset) row.append(el("div", "usage-reset", limit.reset));
+      if (limit.resets_at != null) {
+        // The time left is drawn now and again while the screen is open (see refreshResets)
+        const reset = el("div", "usage-reset", Airis.usageResetText(limit.resets_at, Date.now()));
+        reset.dataset.resetsAt = String(limit.resets_at);
+        row.append(reset);
+      }
       card.append(row);
     }
     return card;
+  }
+
+  // The reset lines count down while the usage screen is open. Nothing is asked from the server for it.
+  let resetTimer = null;
+  function refreshResets() {
+    const now = Date.now();
+    for (const line of document.querySelectorAll("#usage-body .usage-reset[data-resets-at]")) {
+      line.textContent = Airis.usageResetText(Number(line.dataset.resetsAt), now);
+    }
   }
 
   function renderUsage(view) {
@@ -2115,6 +2174,8 @@
   function openUsage() {
     showError("");
     usageOpen = true;
+    clearInterval(resetTimer);
+    resetTimer = setInterval(refreshResets, 15000);
     renderSide();
     closePicker();
     closeMenu();
@@ -2129,6 +2190,8 @@
   function leaveUsage() {
     if (!usageOpen) return;
     usageOpen = false;
+    clearInterval(resetTimer);
+    resetTimer = null;
     renderSide();
     usageTicket += 1;
     $("usage").hidden = true;

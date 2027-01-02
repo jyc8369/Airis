@@ -23,6 +23,7 @@
   let full = false; // the Docs tab: the pane fills the window beside the tree. Opening docs here does not change paneOpen.
   let noteKeep = null; // { path, top }: the note's scroll position when the pane was hidden, kept for the same note
   let view = "note"; // what the pane shows: "note" or "graph"
+  let picking = false; // the Chat tab's pane shows the tree although a doc is open ("+" was pressed)
   let sectionOpen = saved.sectionOpen;
   const expanded = new Set(saved.folders); // expanded folder paths in the tree
   const groupsOpen = new Set(saved.groups); // expanded shortcut groups
@@ -105,6 +106,7 @@
   // layout pass does not reload the note (and its scroll position). Callers that change the pane redraw it themselves.
   function setVisible(show) {
     const changed = show !== visible;
+    if (!show) picking = false;
     if (changed && !show) {
       // Hiding the pane resets its scroll position, so it is remembered for the same note.
       noteKeep = { path: $("docs-note").dataset.path || "", top: $("docs-note").scrollTop };
@@ -129,8 +131,20 @@
   // Switches between the Docs tab (full) and the chat screen. Leaving the Docs tab does not change the pane's own state.
   function setFull(on) {
     full = on;
-    $("docs-fold").disabled = on; // the tree is always open in the Docs tab
+    placeSection();
+    if (visible) renderPane();
     if (on && !syncedAt) sync();
+  }
+
+  // The tree is one node that moves: the sidebar in the Docs tab, the pane's picker in the Chat tab.
+  function placeSection() {
+    const section = $("docs-section");
+    if (full) {
+      const side = $("sidebar");
+      if (section.parentNode !== side) side.insertBefore(section, $("side-foot"));
+    } else if (section.parentNode !== $("docs-picker")) {
+      $("docs-picker").append(section);
+    }
   }
 
   // Shows the pane in front of the side conversation. Opening it downloads again.
@@ -163,15 +177,40 @@
     setMsg(text);
   }
 
+  // Shows a short confirmation in the bar of the pane (not an error).
+  function confirm(text) {
+    setMsg(text, true);
+  }
+
+  // Esc in the Chat tab: leaves the tree picker when a doc is open, so the pane shows the doc again. Returns whether it did.
+  function leavePicker() {
+    if (full || !visible || !picking || !activeTab()) return false;
+    picking = false;
+    renderPane();
+    return true;
+  }
+
   // ---- Tabs ----
 
-  // Tree presses and graph names: selects the tab that already shows the note, or adds one.
-  function openPath(path) {
-    A.docTabOpen(dtabs, path, newId());
+  // A single press shows the note in the preview tab; a double press, Ctrl/Cmd or a middle press pins it (see state.js).
+  function openPath(path, pin) {
+    A.docTabOpen(dtabs, path, newId(), pin ? "pin" : "preview");
     view = "note";
+    picking = false;
     save();
     reveal();
     if (visible) renderPane();
+  }
+
+  // A press on a tree row: a double click (detail 2) or Ctrl/Cmd pins the note.
+  function openFromEvent(path, e) {
+    openPath(path, !!e && (e.ctrlKey || e.metaKey || e.detail >= 2));
+  }
+
+  function pinTab(id) {
+    if (!A.docTabPin(dtabs, id)) return;
+    save();
+    renderPane();
   }
 
   function selectTab(id) {
@@ -187,10 +226,11 @@
     renderPane();
   }
 
-  // A wikilink moves the current tab. Back returns to the note the tab showed before.
+  // A wikilink moves the current tab when it is the preview tab (Back returns to the note it showed before).
+  // From a pinned tab it opens the note in the preview tab, so pinned tabs are not changed by a click.
   function navigate(path) {
     const t = activeTab();
-    if (!t) return openPath(path);
+    if (!t || !t.preview) return openPath(path, false);
     A.docTabNavigate(dtabs, t.id, path);
     save();
     renderPane();
@@ -209,10 +249,10 @@
     for (const t of dtabs.tabs) {
       const on = t.id === dtabs.active;
       const name = stem(t.path);
-      const tab = el("div", "side-tab docs-tab" + (on ? " on" : ""));
+      const tab = el("div", "side-tab docs-tab" + (on ? " on" : "") + (t.preview ? " preview" : ""));
       tab.setAttribute("role", "tab");
       tab.setAttribute("aria-selected", String(on));
-      tab.title = t.path;
+      tab.title = t.preview ? t.path + " (preview: double-click to keep it open)" : t.path;
       tab.append(el("span", "side-tab-name", name));
       const x = el("button", "side-tab-x", "✕");
       x.type = "button";
@@ -223,6 +263,7 @@
       });
       tab.append(x);
       tab.addEventListener("click", () => selectTab(t.id));
+      tab.addEventListener("dblclick", () => pinTab(t.id));
       bar.append(tab);
     }
   }
@@ -238,10 +279,11 @@
     });
   }
 
-  function setMsg(text) {
+  // Errors are drawn in red; a confirmation (ok = true) is not.
+  function setMsg(text, ok) {
     const line = $("docs-msg");
     line.textContent = text || "";
-    line.classList.toggle("bad", !!text);
+    line.classList.toggle("bad", !!text && !ok);
   }
 
   function showPlaceholder(text) {
@@ -252,13 +294,15 @@
     box.hidden = false;
   }
 
-  // Draws the pane from the state: tabs, crumb, back, and one of the note, the graph or the placeholder.
+  // Draws the pane from the state: tabs, crumb, back, and one of the note, the graph, the tree picker or the placeholder.
   function renderPane() {
     if (!visible) return;
     renderTabs();
     renderTree();
     const t = activeTab();
     const inGraph = view === "graph";
+    const picker = A.docsPickerShown({ full, graph: inGraph, picking, hasDoc: !!t });
+    $("docs-picker").hidden = !picker;
     $("docs-graph-btn").textContent = inGraph ? "Docs" : "Graph";
     $("docs-back").hidden = inGraph || !t || !t.back.length;
     if (inGraph) {
@@ -270,6 +314,14 @@
     }
     stopGraph();
     $("docs-graph-wrap").hidden = true;
+    if (picker) {
+      // The note is hidden, not removed: its scroll position is kept for the same note.
+      if (!$("docs-note").hidden) noteKeep = { path: $("docs-note").dataset.path || "", top: $("docs-note").scrollTop };
+      $("docs-note").hidden = true;
+      $("docs-placeholder").hidden = true;
+      renderCrumb(t ? t.path : "");
+      return;
+    }
     if (!t) {
       renderCrumb("");
       return showPlaceholder("Pick a doc.");
@@ -343,10 +395,17 @@
 
   function noteRow(path, depth) {
     const t = activeTab();
-    return nodeRow({
+    const row = nodeRow({
       label: stem(path), depth, title: path, selected: !!t && t.path === path,
-      onClick: () => openPath(path),
+      onClick: (e) => openFromEvent(path, e),
     });
+    row.dataset.path = path;
+    row.addEventListener("auxclick", (e) => {
+      if (e.button !== 1) return;
+      e.preventDefault(); // a middle click pins the note
+      openPath(path, true);
+    });
+    return row;
   }
 
   function info(text, depth) {
@@ -376,7 +435,7 @@
           label, depth: 0, count: s.hold ? "1" : "0", disabled: !s.hold,
           title: s.hold ? s.hold.path : "",
           selected: !!s.hold && !!current && current.path === s.hold.path,
-          onClick: () => s.hold && openPath(s.hold.path),
+          onClick: (e) => s.hold && openFromEvent(s.hold.path, e),
         }));
         continue;
       }
@@ -496,11 +555,13 @@
     }
     if (!note.blocks.length) box.append(el("p", "docs-empty", "No content."));
     box.scrollTop = top;
+    root.AirisDiagrams.drawAll(box); // the diagrams module loads only when this note has one
   }
 
   // Draws one branch of the tree into the DOM. Tags that are not allowed are kept only as plain text.
   function renderNode(n) {
     if (typeof n === "string") return document.createTextNode(n);
+    if (n.t === "pre" && n.a === "mermaid") return diagramBlock(n);
     if (!ALLOWED.has(n.t)) {
       const span = document.createDocumentFragment();
       for (const c of n.c || []) span.append(renderNode(c));
@@ -518,6 +579,25 @@
       return wrap;
     }
     return node;
+  }
+
+  // The text of a node without its markup (the source of a diagram).
+  function plainText(n) {
+    if (typeof n === "string") return n;
+    return (n.c || []).map(plainText).join("");
+  }
+
+  // A mermaid block: a figure that the diagrams module draws. Its source stays in a details element, so it can be copied.
+  function diagramBlock(n) {
+    const text = plainText(n);
+    const box = el("figure", "docs-diagram");
+    box.dataset.src = text;
+    const source = el("details", "docs-diagram-source");
+    const pre = el("pre", "", text);
+    pre.dataset.lang = "mermaid";
+    source.append(el("summary", "", "Source"), pre);
+    box.append(el("div", "docs-diagram-view", "Drawing diagram\u2026"), source);
+    return box;
   }
 
   function linkInto(node, href) {
@@ -766,12 +846,26 @@
     view = view === "graph" ? "note" : "graph";
     renderPane();
   });
-  // ＋ brings the tree forward: it opens the section if it is folded, and focuses the tree.
+  // ＋ brings the tree forward. In the Chat tab the tree replaces the note in the pane; in the Docs tab it is the sidebar,
+  // which is opened if it is folded and then focused.
   $("docs-new").addEventListener("click", () => {
-    if (!sectionOpen) setSection(true);
     const tree = $("docs-tree");
+    if (!full) {
+      picking = true;
+      view = "note";
+      renderPane();
+      if (!syncedAt) sync();
+    } else if (!sectionOpen) setSection(true);
     tree.focus({ preventScroll: true });
     tree.scrollIntoView({ block: "nearest" });
+  });
+  // Enter on a tree row opens the note as the preview; Ctrl/Cmd+Enter pins it. The row's own click is not sent then.
+  $("docs-tree").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    const row = e.target.closest ? e.target.closest(".docs-node[data-path]") : null;
+    if (!row) return;
+    e.preventDefault();
+    openPath(row.dataset.path, e.ctrlKey || e.metaKey);
   });
   $("docs-split").addEventListener("pointerdown", (e) => {
     e.preventDefault();
@@ -808,6 +902,8 @@
     setFull,
     toggle,
     flash,
+    confirm,
+    leavePicker,
     sync,
     _internal: { linkInto, renderNode, when, errorText },
   };

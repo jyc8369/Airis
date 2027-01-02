@@ -457,3 +457,110 @@ test("work 이벤트는 화면 상태를 바꾸지 않는다", () => {
   assert.equal(s.open.entries.length, 0);
   assert.equal(s.open.cursor, 0);
 });
+
+test("문서 미리보기 탭: 한 번 누르면 미리보기 탭 하나를 바꾸고, 두 번 누르거나 고정하면 고정한다", () => {
+  const s = D.docTabsFrom(null);
+  D.docTabOpen(s, "A.md", "a", "preview");
+  assert.deepStrictEqual(s.tabs.map((t) => [t.id, t.path, t.preview]), [["a", "A.md", true]]);
+  // another single click replaces the preview tab's note and keeps the one tab
+  D.docTabOpen(s, "B.md", "b", "preview");
+  assert.deepStrictEqual(s.tabs.map((t) => [t.id, t.path, t.preview]), [["a", "B.md", true]]);
+  assert.strictEqual(s.active, "a");
+  // a double click pins it; the next single click opens a new preview tab
+  assert.strictEqual(D.docTabPin(s, "a"), true);
+  D.docTabOpen(s, "C.md", "c", "preview");
+  assert.deepStrictEqual(s.tabs.map((t) => [t.id, t.path, t.preview]), [["a", "B.md", false], ["c", "C.md", true]]);
+  assert.strictEqual(D.docTabPin(s, "zzz"), false);
+});
+
+test("문서 미리보기 탭: 이미 열린 문서는 고르기만 하고, 고정 방식으로 열면 미리보기를 고정한다", () => {
+  const s = D.docTabsFrom(null);
+  D.docTabOpen(s, "A.md", "a");
+  D.docTabOpen(s, "B.md", "b", "preview");
+  // opening the pinned A.md in preview mode selects it and keeps it pinned; B stays the preview
+  D.docTabOpen(s, "A.md", "x", "preview");
+  assert.strictEqual(s.active, "a");
+  assert.deepStrictEqual(s.tabs.map((t) => t.preview), [false, true]);
+  // Ctrl+click on the preview note pins it
+  D.docTabOpen(s, "B.md", "y", "pin");
+  assert.deepStrictEqual(s.tabs.map((t) => [t.id, t.preview]), [["a", false], ["b", false]]);
+  assert.strictEqual(s.active, "b");
+});
+
+test("문서 미리보기 탭: 미리보기 탭을 닫으면 다음 문서는 새 미리보기 탭이 된다", () => {
+  const s = D.docTabsFrom(null);
+  D.docTabOpen(s, "A.md", "a", "preview");
+  D.docTabClose(s, "a");
+  assert.strictEqual(s.tabs.length, 0);
+  D.docTabOpen(s, "B.md", "b", "preview");
+  assert.deepStrictEqual(s.tabs.map((t) => [t.path, t.preview]), [["B.md", true]]);
+});
+
+test("문서 미리보기 탭: 위키링크로 옮긴 미리보기 탭은 그대로 미리보기이고 뒤로 간다", () => {
+  const s = D.docTabsFrom(null);
+  D.docTabOpen(s, "A.md", "a", "preview");
+  D.docTabNavigate(s, "a", "B.md");
+  assert.deepStrictEqual(s.tabs.map((t) => [t.path, t.preview]), [["B.md", true]]);
+  assert.strictEqual(D.docTabBack(s, "a"), true);
+  assert.strictEqual(s.tabs[0].path, "A.md");
+});
+
+test("문서 미리보기 탭: 저장본에 미리보기 표시를 남기고, 표시가 없던 옛 탭은 고정으로 읽는다", () => {
+  const s = D.docTabsFrom(null);
+  D.docTabOpen(s, "A.md", "a");
+  D.docTabOpen(s, "B.md", "b", "preview");
+  const saved = JSON.parse(JSON.stringify(D.docTabsSaved(s)));
+  assert.deepStrictEqual(saved.tabs, [{ id: "a", path: "A.md", preview: false }, { id: "b", path: "B.md", preview: true }]);
+  const back = D.docTabsFrom(saved);
+  assert.deepStrictEqual(back.tabs.map((t) => t.preview), [false, true]);
+  const old = D.docTabsFrom({ tabs: [{ id: "a", path: "A.md" }, { id: "b", path: "B.md" }], active: "b" });
+  assert.deepStrictEqual(old.tabs.map((t) => t.preview), [false, false]);
+  // two saved previews: only the first stays a preview
+  const two = D.docTabsFrom({ tabs: [{ id: "a", path: "A.md", preview: true }, { id: "b", path: "B.md", preview: true }] });
+  assert.deepStrictEqual(two.tabs.map((t) => t.preview), [true, false]);
+});
+
+test("문서 칸: 목록 화면 설정에 따라 트리 선택 창을 띄운다", () => {
+  assert.strictEqual(D.docsPickerShown({ full: false, graph: false, picking: false, hasDoc: false }), true);
+  assert.strictEqual(D.docsPickerShown({ full: false, graph: false, picking: false, hasDoc: true }), false);
+  assert.strictEqual(D.docsPickerShown({ full: false, graph: false, picking: true, hasDoc: true }), true);
+  assert.strictEqual(D.docsPickerShown({ full: false, graph: true, picking: true, hasDoc: true }), false);
+  assert.strictEqual(D.docsPickerShown({ full: true, graph: false, picking: true, hasDoc: false }), false);
+});
+
+test("선택한 글 인용: 문서 제목은 인용 블록 안 마지막 줄로 보낸다", () => {
+  const list = [];
+  D.quoteAdd(list, { quote: "첫 줄\n둘째 줄", source: "진입점" });
+  D.quoteAdd(list, { quote: "그냥 글", seq: null });
+  assert.strictEqual(list[0].seq, null);
+  assert.strictEqual(list[0].start, -1);
+  assert.strictEqual(D.composeMessage(list, "질문"), "> 첫 줄\n> 둘째 줄\n>\n> \u2014 진입점\n\n> 그냥 글\n\n질문");
+  assert.strictEqual(D.composeMessage(list.slice(1), ""), "> 그냥 글");
+});
+
+test("사용량 초기화 시각: 시계 시간과 남은 시간을 함께 보여 준다", () => {
+  const now = new Date(2027, 0, 1, 20, 31).getTime();
+  const at = (y, mo, d, h, mi) => new Date(y, mo, d, h, mi).getTime();
+  assert.strictEqual(D.usageResetText(at(2027, 0, 1, 22, 0), now), "Resets 22:00 \u00B7 in 1h 29m");
+  assert.strictEqual(D.usageResetText(at(2027, 0, 8, 10, 14), now), "Resets Jan 8 at 10:14 \u00B7 in 6d 13h");
+  assert.strictEqual(D.usageResetText(at(2028, 0, 2, 9, 5), now), "Resets Jan 2, 2028 at 09:05 \u00B7 in 365d 12h");
+  assert.strictEqual(D.usageResetText(now + 30000, now), "Resets 20:31 \u00B7 in <1m");
+  assert.strictEqual(D.usageResetText(now - 1, now), "Resetting\u2026");
+  assert.strictEqual(D.usageResetText(undefined, now), "");
+  assert.strictEqual(D.usageResetText(null, now), "");
+});
+
+test("사용량 남은 시간: 가장 큰 두 단위만 보인다", () => {
+  assert.strictEqual(D.usageRemaining(59 * 1000), "<1m");
+  assert.strictEqual(D.usageRemaining(45 * 60000), "45m");
+  assert.strictEqual(D.usageRemaining(3600000), "1h 0m");
+  assert.strictEqual(D.usageRemaining((6 * 24 + 12) * 3600000 + 5 * 60000), "6d 12h");
+  assert.strictEqual(D.usageRemaining(2 * 86400000), "2d");
+});
+
+test("사용량 한도 이름: 한국어 이름을 영어로 보이고 뒤의 글은 그대로 둔다", () => {
+  assert.strictEqual(D.limitName("5시간"), "5-hour");
+  assert.strictEqual(D.limitName("주간"), "Weekly");
+  assert.strictEqual(D.limitName("주간 \u00B7 Opus"), "Weekly \u00B7 Opus");
+  assert.strictEqual(D.limitName("Weekly"), "Weekly");
+});

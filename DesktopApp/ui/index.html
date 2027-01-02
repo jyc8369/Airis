@@ -31,16 +31,6 @@
 <aside id="sidebar">
   <button id="new-chat" type="button">＋ New chat <kbd id="new-kbd">Ctrl N</kbd></button>
   <nav id="sessions" aria-label="Conversations"></nav>
-  <section id="docs-section" class="docs-section" aria-label="Docs">
-    <div class="docs-section-head">
-      <button id="docs-fold" class="docs-fold" type="button" aria-expanded="true"><span id="docs-fold-caret" class="docs-fold-caret">⌄</span><span>Docs</span></button>
-      <span id="docs-status" class="docs-status" role="status"></span>
-      <button id="docs-refresh" class="docs-refresh" type="button" aria-label="Refresh docs" title="Refresh">⟳</button>
-    </div>
-    <div class="docs-section-body">
-      <div id="docs-tree" class="docs-tree" role="tree" aria-label="Docs tree" tabindex="-1"></div>
-    </div>
-  </section>
   <div id="side-foot">
     <span id="conn">Offline</span>
     <span>
@@ -156,6 +146,19 @@
   <div id="docs-main" class="docs-main">
     <article id="docs-note" hidden></article>
     <div id="docs-graph-wrap" hidden><canvas id="docs-canvas"></canvas></div>
+    <!-- The tree picker of the Chat tab. docs.js moves #docs-section here, and back to the sidebar in the Docs tab. -->
+    <div id="docs-picker" class="docs-picker" hidden>
+    <section id="docs-section" class="docs-section" aria-label="Docs">
+      <div class="docs-section-head">
+        <button id="docs-fold" class="docs-fold" type="button" aria-expanded="true" disabled><span id="docs-fold-caret" class="docs-fold-caret">⌄</span><span>Docs</span></button>
+        <span id="docs-status" class="docs-status" role="status"></span>
+        <button id="docs-refresh" class="docs-refresh" type="button" aria-label="Refresh docs" title="Refresh">⟳</button>
+      </div>
+      <div class="docs-section-body">
+        <div id="docs-tree" class="docs-tree" role="tree" aria-label="Docs tree" tabindex="-1"></div>
+      </div>
+    </section>
+    </div>
     <div id="docs-placeholder" class="docs-empty">Pick a doc.</div>
   </div>
 </aside>
@@ -269,6 +272,7 @@
 
 <script src="state.js"></script>
 <script src="graph.js"></script>
+<script src="diagrams.js"></script>
 <script src="docs.js"></script>
 <script src="titlebar.js"></script>
 <script src="app.js"></script>

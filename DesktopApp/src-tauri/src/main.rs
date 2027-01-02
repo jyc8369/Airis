@@ -267,11 +267,8 @@ async fn delete_conversation(app: AppHandle, id: u64) -> Result<Value, String> {
 /// Subscription usage. Returns the result the screen draws directly.
 #[tauri::command]
 async fn usage(app: AppHandle, refresh: bool) -> Result<usage::View, String> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64);
     let result = api(&app)?.usage(refresh).await;
-    Ok(usage::view(result, now))
+    Ok(usage::view(result))
 }
 
 #[tauri::command]

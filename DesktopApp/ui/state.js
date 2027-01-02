@@ -520,6 +520,43 @@
     return clampDocsWidth(Math.floor((windowWidth - 250) * 0.5), windowWidth);
   }
 
+  // Usage limits. The reset line always gives the clock time (with the date when it is not today, local time) and the time left.
+  // `at` and `now` are epoch milliseconds. Returns "" when the server gave no reset time.
+  const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  function usageResetText(at, now) {
+    if (!Number.isFinite(at)) return "";
+    const left = at - now;
+    if (left <= 0) return "Resetting\u2026";
+    const d = new Date(at);
+    const n = new Date(now);
+    const p = (x) => String(x).padStart(2, "0");
+    const clock = `${p(d.getHours())}:${p(d.getMinutes())}`;
+    const today = d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate();
+    const when = today ? clock
+      : `${MONTH_NAMES[d.getMonth()]} ${d.getDate()}${d.getFullYear() === n.getFullYear() ? "" : ", " + d.getFullYear()} at ${clock}`;
+    return `Resets ${when} \u00B7 in ${usageRemaining(left)}`;
+  }
+
+  // Time left as "<1m", "45m", "1h 29m", "6d 12h" (the largest two units).
+  function usageRemaining(ms) {
+    const mins = Math.floor(ms / 60000);
+    if (mins < 1) return "<1m";
+    const days = Math.floor(mins / 1440);
+    const hours = Math.floor((mins % 1440) / 60);
+    if (days) return hours ? `${days}d ${hours}h` : `${days}d`;
+    if (hours) return `${hours}h ${mins % 60}m`;
+    return `${mins}m`;
+  }
+
+  // The server's Korean limit names, shown in English. Any suffix (such as " \u00B7 Opus") is kept.
+  const LIMIT_NAMES = [["5시간", "5-hour"], ["주간", "Weekly"]];
+  function limitName(name) {
+    for (const [ko, en] of LIMIT_NAMES) {
+      if (name.startsWith(ko)) return en + name.slice(ko.length);
+    }
+    return name;
+  }
+
   // The top tabs: Chat (the default) and Docs. A missing or unknown saved value means Chat.
   const VIEWS = ["chat", "docs"];
   function parseView(text) {
@@ -537,34 +574,64 @@
     return { docs: showDocs, side: !!side && !showDocs };
   }
 
+  // Whether the tree picker shows in the document pane: in the Chat tab, when no document is open or "+" was pressed,
+  // unless the graph is on screen. The Docs tab has its own tree in the sidebar, so the pane never shows the picker there.
+  function docsPickerShown({ full, graph, picking, hasDoc }) {
+    return !full && !graph && (!!picking || !hasDoc);
+  }
+
   // Document tabs (memory model). A tab shows one note path and keeps its own back history of paths.
-  // `saved` is the persisted form { tabs: [{ id, path }], active }; bad entries are dropped.
+  // A tab is either pinned or the one preview tab (like an editor's): a single click shows a doc in the preview tab,
+  // replacing what it showed; a double click, Ctrl/Cmd+click or a middle click pins it.
+  // `saved` is the persisted form { tabs: [{ id, path, preview }], active }; bad entries are dropped. A saved tab without
+  // the flag (written before preview tabs) loads as pinned. At most one tab is a preview.
   function docTabsFrom(saved) {
     const s = { tabs: [], active: null };
     const list = saved && Array.isArray(saved.tabs) ? saved.tabs : [];
     for (const t of list) {
       if (!t || typeof t.id !== "string" || typeof t.path !== "string" || !t.path) continue;
       if (s.tabs.some((x) => x.id === t.id)) continue;
-      s.tabs.push({ id: t.id, path: t.path, back: [] });
+      s.tabs.push({ id: t.id, path: t.path, back: [], preview: t.preview === true });
+    }
+    let seen = false;
+    for (const t of s.tabs) {
+      if (t.preview && seen) t.preview = false;
+      seen = seen || t.preview;
     }
     const wanted = saved && s.tabs.find((t) => t.id === saved.active);
     s.active = wanted ? wanted.id : s.tabs.length ? s.tabs[0].id : null;
     return s;
   }
   function docTabsSaved(s) {
-    return { tabs: s.tabs.map((t) => ({ id: t.id, path: t.path })), active: s.active };
+    return { tabs: s.tabs.map((t) => ({ id: t.id, path: t.path, preview: t.preview === true })), active: s.active };
   }
-  // Selects the tab that already shows `path`, or adds one with `newId`.
-  function docTabOpen(s, path, newId) {
+  // Selects the tab that already shows `path` (a pin mode pins it), or shows `path` in the preview tab (replacing what
+  // it showed), or adds a tab with `newId`. mode: "pin" (the default) or "preview".
+  function docTabOpen(s, path, newId, mode) {
+    const pin = mode !== "preview";
     const found = s.tabs.find((t) => t.path === path);
     if (found) {
       s.active = found.id;
+      if (pin) found.preview = false;
       return found;
     }
-    const tab = { id: newId, path, back: [] };
+    const prev = !pin && s.tabs.find((t) => t.preview);
+    if (prev) {
+      prev.path = path;
+      prev.back = [];
+      s.active = prev.id;
+      return prev;
+    }
+    const tab = { id: newId, path, back: [], preview: !pin };
     s.tabs.push(tab);
     s.active = newId;
     return tab;
+  }
+  // Pins a tab (a double click on a preview tab). Returns whether the tab was there.
+  function docTabPin(s, id) {
+    const tab = s.tabs.find((t) => t.id === id);
+    if (tab) tab.preview = false;
+    return !!tab;
   }
   // After a tab is closed, selects the next tab (or the previous one if there is none).
   function docTabClose(s, id) {
@@ -611,16 +678,17 @@
   }
 
   // ---- Quotes: text selected in a finished reply, with an optional comment. They stay pending until the message is sent. ----
-  // A quote is { id, seq, start, quote, comment }: `seq` is the reply's entry number, `start` the offset of the quote in the
-  // reply's text, `quote` the selected text and `comment` the note ("" when there is none). Its number is its place in the
-  // list (1, 2, ...), so the numbers stay in order when one is removed.
+  // A quote is { id, seq, start, quote, comment, source }: `seq` is the reply's entry number, `start` the offset of the quote in the
+  // reply's text, `quote` the selected text and `comment` the note ("" when there is none). `source` is the title of the
+  // document the text came from ("" otherwise); a quote from a document or from elsewhere has no seq and no highlight.
+  // Its number is its place in the list (1, 2, ...), so the numbers stay in order when one is removed.
   const MAX_MESSAGE_CHARS = 200000; // the relay's limit for one message, counted in characters (code points)
   const MAX_BODY_BYTES = 256 * 1024; // the relay's limit for the whole request body
 
   // Adds a quote to the end of the list and returns it. Ids are not reused while the list lives.
   function quoteAdd(list, info) {
     const id = list.reduce((max, q) => Math.max(max, q.id), 0) + 1;
-    const item = { id, seq: info.seq, start: info.start, quote: info.quote, comment: "" };
+    const item = { id, seq: info.seq == null ? null : info.seq, start: info.start == null ? -1 : info.start, quote: info.quote, comment: "", source: info.source || "" };
     list.push(item);
     return item;
   }
@@ -654,12 +722,17 @@
     return String(text || "").replace(/\r\n?/g, "\n").trim().split("\n").map((line) => (line ? "> " + line : ">")).join("\n");
   }
 
+  // The text of a quote inside its blockquote: the selection, then "— <document title>" on its own line when it came from a document.
+  function quoteBody(q) {
+    return q.source ? q.quote + "\n\n\u2014 " + q.source : q.quote;
+  }
+
   // The message as sent: each quote as a blockquote followed by its comment (when it has one), in number order,
   // then the typed message. With no quotes the typed text is returned unchanged.
   function composeMessage(list, typed) {
     const text = String(typed || "");
     if (!list.length) return text;
-    const parts = list.map((q) => (q.comment ? quoteBlock(q.quote) + "\n\n" + q.comment : quoteBlock(q.quote)));
+    const parts = list.map((q) => (q.comment ? quoteBlock(quoteBody(q)) + "\n\n" + q.comment : quoteBlock(quoteBody(q))));
     const rest = text.trim();
     if (rest) parts.push(rest);
     return parts.join("\n\n");
@@ -726,11 +799,12 @@
 
   root.Airis = {
     createStore, isSendKey, choices, apiBlockText, parseSlash,
-    quoteAdd, quoteFind, quoteRemove, quoteNumber, quoteSetComment, quoteBlock, composeMessage, messageProblem,
+    quoteAdd, quoteFind, quoteRemove, quoteNumber, quoteSetComment, quoteBlock, quoteBody, composeMessage, messageProblem,
+    docsPickerShown, usageResetText, usageRemaining, limitName,
     splitQuotes, quoteLocate, quoteExcerpt, placeAt, MAX_MESSAGE_CHARS,
     createSide, clampSideWidth, defaultSideWidth, SIDE_NARROW,
     clampDocsWidth, defaultDocsWidth, rightSlot, parseView,
-    docTabsFrom, docTabsSaved, docTabOpen, docTabClose, docTabNavigate, docTabBack, parseDocsSaved,
+    docTabsFrom, docTabsSaved, docTabOpen, docTabPin, docTabClose, docTabNavigate, docTabBack, parseDocsSaved,
     contextPercent, contextLevel, contextRows, formatDuration, agentElapsed, runningText, relativeTime, sessionLine,
     agentStateLabel, runningAgentCount, agentsLineText,
     buildAgentTree, agentColumn, agentCardLeft, agentTrunk,

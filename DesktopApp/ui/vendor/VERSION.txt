@@ -1,0 +1,7 @@
+mermaid 13.0.0 (MIT), from the npm registry tarball mermaid-13.0.0.tgz
+  sha256 of the tarball: b53f1c4cf2da9c6c17fc1f09c47e5468a53df95b946bf971de53fcd675e0400f
+Files in this folder:
+  mermaid.min.js  dist/mermaid.min.js (the CDN build, one file, no runtime imports)  sha256 bf855332d909c8a5ec994c173e012110dea009ff1fc5d562cd736a76d4971bc5
+  mermaid.LICENSE.txt  LICENSE
+  mermaid.THIRD_PARTY_NOTICES.txt  THIRD_PARTY_NOTICES (notices for code bundled in mermaid.min.js)
+Loaded lazily by ui/diagrams.js when a document with a mermaid block is shown.
