@@ -52,3 +52,51 @@ fn deep_nesting_does_not_overflow() {
     let out = json(&format!("{}x", "> ".repeat(100_000)));
     assert!(out.contains('x'));
 }
+
+#[test]
+fn cjk_emphasis_next_to_punctuation_and_particles() {
+    for (source, tag, inner, tail) in [
+        ("**고쳤습니다.**라고", "strong", "고쳤습니다.", "라고"),
+        ("**\"인용\"**는", "strong", "\"인용\"", "는"),
+        ("**값(3)**을", "strong", "값(3)", "을"),
+        ("__값__을", "strong", "값", "을"),
+        ("*값(3)*을", "em", "값(3)", "을"),
+        ("~~값(3)~~을", "del", "값(3)", "을"),
+        ("**値。**です", "strong", "値。", "です"),
+        ("**字。**𠀀", "strong", "字。", "𠀀"),
+    ] {
+        let expected = serde_json::json!([{"t":"p","c":[{"t":tag,"c":[inner]},tail]}]);
+        assert_eq!(serde_json::to_value(parse(source)).unwrap(), expected, "{source}");
+        assert_eq!(
+            serde_json::to_value(airis_core::md::parse_docs(source)).unwrap(),
+            expected,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn cjk_emphasis_preserves_other_markdown() {
+    let source = "English **value(3)**suffix; foo__bar__baz";
+    assert_eq!(
+        json(source),
+        format!(
+            r#"[{{"t":"p","c":[{}]}}]"#,
+            serde_json::to_string(source).unwrap()
+        )
+    );
+    let source = r"`**값(3)**을` [**값(3)**을](https://example.com/값__을) \**값(3)\**을";
+    let result = serde_json::to_value(parse(source)).unwrap();
+    assert_eq!(
+        result,
+        serde_json::json!([{"t":"p","c":[
+            {"t":"code","c":["**값(3)**을"]}," ",
+            {"t":"a","a":"https://example.com/값__을","c":["**값(3)**을"]},
+            " **값(3)**을"
+        ]}])
+    );
+    assert_eq!(
+        json("    **값(3)**을\n"),
+        r#"[{"t":"pre","c":["**값(3)**을\n"]}]"#
+    );
+}

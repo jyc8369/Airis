@@ -12,7 +12,7 @@ html, body { height: 100%; margin: 0; }
 #app { flex: 1 1 0; min-height: 0; display: flex; }
 body {
   display: flex; flex-direction: column; background: var(--bg); color: var(--text); overflow: hidden;
-  font: 14px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", sans-serif;
+  font: 14px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans CJK KR", sans-serif;
 }
 button, input, select, textarea { font: inherit; color: inherit; }
 /* Custom title bar (Windows and macOS builds; titlebar.js shows it). Native builds have none, so the height is 0. */
@@ -91,6 +91,12 @@ h1 { font-size: 14px; margin: 0; white-space: nowrap; overflow: hidden; text-ove
 
 /* Chat replies: body text 1.55 (the page body is 1.65). */
 .md { line-height: 1.55; }
+.md, #docs-note { color: #c9c9cf; }
+.md strong, #docs-note strong { color: #ffffff; font-weight: 700; font-synthesis: none; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6,
+#docs-note h1, #docs-note h2, #docs-note h3, #docs-note h4, #docs-note h5, #docs-note h6 { color: #ffffff; font-weight: 700; font-synthesis: none; }
+.md code, .md th, #docs-note code, #docs-note th { color: var(--text); }
+.md a strong, #docs-note a strong, .md a code, #docs-note a code { color: inherit; }
 .md p, .md ul, .md ol, .md blockquote, .md pre, .md .table-wrap { margin: 0 0 10px; }
 .md p { white-space: pre-line; }
 .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { font-size: 15px; margin: 24px 0 8px; }
