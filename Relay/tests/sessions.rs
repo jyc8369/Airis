@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use airis_relay::adapter::{AgentUpdate, Command, Config, Done, Event, Failure, Handle};
 use airis_relay::attachments::MAX_BYTES;
+use airis_relay::work::{WorkKind, WorkUpdate, clip};
 use airis_relay::sessions::*;
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::{sleep, timeout};
@@ -716,3 +717,120 @@ async fn attachments_are_stored_and_given_to_the_cli_by_path() {
     assert_eq!((snap.entries[0].text.as_str(), &snap.entries[0].attachments), ("", &vec![file.clone()]));
     assert_eq!(snap.info.title, "메모.txt");
 }
+
+fn work(index: u64, kind: WorkKind, title: &str) -> WorkUpdate {
+    WorkUpdate::new(index, kind, title)
+}
+
+/// The next work notice of one conversation.
+async fn next_work(r: &mut Rig, id: Id) -> (u64, WorkItem) {
+    loop {
+        let n = timeout(WAIT, r.notices.recv()).await.expect("no work notice").unwrap();
+        if let (true, Update::Work { index, item }) = (n.id == id, n.update) {
+            return (index, item);
+        }
+    }
+}
+
+#[tokio::test]
+async fn work_is_sent_live_as_summaries_and_kept_with_the_reply() {
+    let mut r = rig();
+    let (id, f) = r.running().await;
+    f.emit(Event::Text("앞".into()));
+    let mut command = work(0, WorkKind::Command, "Say hi");
+    command.description = Some("Say hi".into());
+    command.detail.command = Some(clip("echo hi", 8192, 0));
+    f.emit(Event::Work(Box::new(command)));
+    let (index, first) = next_work(&mut r, id).await;
+    assert_eq!((index, first.kind, first.text_offset, first.ok), (0, WorkKind::Command, 1, None));
+    assert_eq!(first.id.len(), 32);
+    f.emit(Event::Text("뒤".into()));
+    // The result of the same item: same index and id, now with `ok`.
+    let mut result = work(0, WorkKind::Command, "Say hi");
+    result.ok = Some(true);
+    result.detail.output = Some(clip("hi\n", 16384, 16384));
+    f.emit(Event::Work(Box::new(result)));
+    let (index, again) = next_work(&mut r, id).await;
+    assert_eq!((index, again.id.as_str(), again.ok, again.at), (0, first.id.as_str(), Some(true), first.at));
+    // A secret file keeps only its title and path.
+    let mut env = work(1, WorkKind::Read, "/w/.env").at_path("/w/.env");
+    env.detail.output = Some(clip("SECRET=1", 16384, 16384));
+    env.added = Some(3);
+    f.emit(Event::Work(Box::new(env)));
+    let (_, hidden) = next_work(&mut r, id).await;
+    assert!(hidden.hidden && hidden.added.is_none() && hidden.text_offset == 2);
+
+    f.done("done");
+    assert!(r.done(id).await.ok);
+    let snap = r.manager.history(id, 0).await.unwrap();
+    let entry = snap.entries.last().unwrap();
+    assert_eq!((entry.work.len(), entry.work_dropped), (2, 0));
+    assert_eq!(entry.work[0].id, first.id);
+    let json = serde_json::to_value(entry).unwrap();
+    assert_eq!((json["work"][0]["kind"].as_str(), json["work"][0]["text_offset"].as_u64()), (Some("command"), Some(1)));
+    assert_eq!(json["work"][1]["hidden"], true);
+    assert!(json["work"][1].get("added").is_none() && json["work"][0].get("path").is_none());
+    // Before the reply, the user's record has no `work` key at all.
+    let user = serde_json::to_value(&snap.entries[0]).unwrap();
+    assert!(user.get("work").is_none() && user.get("work_dropped").is_none());
+
+    let detail = r.manager.work(id, first.id.clone()).await.unwrap();
+    assert_eq!((detail["command"]["text"].as_str(), detail["output"]["text"].as_str()), (Some("echo hi"), Some("hi\n")));
+    assert_eq!(detail["output"]["truncated"], false);
+    assert_eq!(r.manager.work(id, hidden.id.clone()).await, Err(Error::NotFound));
+    assert!(!r.dir.join("work").join(id.to_string()).join(format!("{}.json", hidden.id)).exists());
+    assert_eq!(r.manager.work(id, "../../etc".into()).await, Err(Error::NotFound));
+    assert_eq!(r.manager.work(99, first.id.clone()).await, Err(Error::NotFound));
+}
+
+#[tokio::test]
+async fn one_reply_keeps_the_latest_200_work_items() {
+    let mut r = rig();
+    let (id, f) = r.running().await;
+    for i in 0..205u64 {
+        f.emit(Event::Work(Box::new(work(i, WorkKind::Other, &format!("tool {i}")))));
+    }
+    f.done("done");
+    r.done(id).await;
+    let entry = r.manager.history(id, 0).await.unwrap().entries.pop().unwrap();
+    assert_eq!((entry.work.len(), entry.work_dropped), (MAX_WORK, 5));
+    assert_eq!(entry.work[0].title, "tool 5");
+    assert_eq!(entry.work.last().unwrap().title, "tool 204");
+}
+
+#[tokio::test]
+async fn old_details_are_dropped_to_keep_the_budget_and_deleting_removes_all() {
+    let mut r = rig_at(temp(), |o| o.work_budget = 4000);
+    let (id, f) = r.running().await;
+    let mut items = Vec::new();
+    for i in 0..4u64 {
+        let mut update = work(i, WorkKind::Command, "big");
+        update.detail.output = Some(clip(&"x".repeat(1000), 16384, 16384));
+        f.emit(Event::Work(Box::new(update)));
+        items.push(next_work(&mut r, id).await.1.id);
+    }
+    f.done("done");
+    r.done(id).await;
+    // The oldest detail goes first; the newest ones are kept.
+    assert_eq!(r.manager.work(id, items[0].clone()).await, Err(Error::NotFound));
+    assert!(r.manager.work(id, items[3].clone()).await.is_ok());
+    assert!(r.dir.join("work").join(id.to_string()).join(format!("{}.json", items[1])).exists());
+
+    r.manager.delete(id).await.unwrap();
+    assert!(!r.dir.join("work").join(id.to_string()).exists());
+}
+
+#[tokio::test]
+async fn a_saved_conversation_without_work_still_loads() {
+    let dir = temp();
+    std::fs::create_dir_all(&dir).unwrap();
+    let entry = r#"{"seq":1,"role":"assistant","engine":"claude","text":"old","ok":true,"stopped":false,"error":null,"time":5}"#;
+    let saved = format!(
+        r#"{{"id":7,"title":"old","engine":"claude","model":null,"effort":null,"sessions":{{}},"updated":5,"next_seq":2,"busy":false,"interrupted":false,"history":[{entry}]}}"#
+    );
+    std::fs::write(dir.join("7.json"), saved).unwrap();
+    let r = rig_at(dir, |_| {});
+    let snap = r.manager.history(7, 0).await.unwrap();
+    assert_eq!((snap.entries[0].text.as_str(), snap.entries[0].work.len()), ("old", 0));
+}
+

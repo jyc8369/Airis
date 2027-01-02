@@ -1,6 +1,7 @@
 //! Checks the grok adapter with a fake agent. The content of the message decides what the fake does.
 use airis_relay::adapter::{Command, Config, Done, Event, Failure, Handle};
 use airis_relay::grok;
+use airis_relay::work::{WorkKind, WorkUpdate};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -57,6 +58,15 @@ for line in sys.stdin:
             say("half"); sys.exit(1)
         if text == "limit":
             out({"id": i, "error": {"code": -32603, "message": "429 Too Many Requests"}})
+        elif text == "work":
+            update("tool_call", kind="execute", toolCallId="t1", title="run", rawInput={"command": "echo hi", "description": "Say hi"})
+            update("tool_call_update", status="in_progress", toolCallId="t1", kind="execute", content=[{"type": "content", "content": {"type": "text", "text": "partial"}}])
+            update("tool_call_update", status="completed", toolCallId="t1", kind="execute", content=[{"type": "content", "content": {"type": "text", "text": "hi\n"}}])
+            update("tool_call", kind="edit", toolCallId="t2", title="edit", rawInput={"file_path": "/w/f.txt", "old_string": "alpha", "new_string": "beta"})
+            update("tool_call_update", status="failed", toolCallId="t2", kind="edit", content=[{"type": "diff", "path": "/w/f.txt", "oldText": "alpha", "newText": "beta"}])
+            update("tool_call", kind="fetch", toolCallId="t3", title="fetch")
+            update("tool_call_update", status="completed", toolCallId="t3", kind="fetch", content=[{"type": "content", "content": {"type": "text", "text": "page"}}])
+            say("done"); done(i)
         elif text.startswith("hold"):
             running = i
             child = subprocess.Popen(["sleep", "60"], start_new_session=True)
@@ -383,4 +393,40 @@ async fn abandoned_start_kills_everything() {
     assert!(started.is_err());
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(running_pids(&config.cwd), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn tool_calls_report_work_when_they_finish() {
+    let config = config("work", None);
+    let mut h = open(&config).await;
+    send(&h, "work");
+    let mut seen = Vec::new();
+    let done = loop {
+        match next(&mut h).await.expect("events closed") {
+            Event::Done(done) => break *done,
+            event => seen.push(event),
+        }
+    };
+    assert_eq!(done.text, "done");
+    let all: Vec<WorkUpdate> = seen
+        .iter()
+        .filter_map(|e| match e {
+            Event::Work(w) => Some((**w).clone()),
+            _ => None,
+        })
+        .collect();
+    // Each call is sent when it starts and again when it finishes. The in-progress update is not a result.
+    assert_eq!(all.len(), 6, "{all:?}");
+    let at = |i: u64| all.iter().filter(|w| w.index == i).cloned().collect::<Vec<_>>();
+    let run = at(0);
+    assert_eq!((run[0].kind, run[0].title.as_str(), run[0].ok), (WorkKind::Command, "Say hi", None));
+    assert_eq!(run[1].ok, Some(true));
+    assert_eq!(run[1].detail.output.as_ref().unwrap().text, "hi\n");
+    let edit = at(1);
+    assert_eq!((edit[1].kind, edit[1].path.as_deref(), edit[1].ok), (WorkKind::Edit, Some("/w/f.txt"), Some(false)));
+    assert_eq!((edit[1].added, edit[1].removed), (Some(1), Some(1)));
+    let fetch = at(2);
+    assert_eq!((fetch[0].kind, fetch[1].ok), (WorkKind::Web, Some(true)));
+    assert_eq!(fetch[1].detail.output.as_ref().unwrap().text, "page");
+    close(h).await;
 }

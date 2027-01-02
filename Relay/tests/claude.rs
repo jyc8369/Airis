@@ -1,6 +1,7 @@
 //! Tests the claude adapter with a fake CLI. For the real CLI tests, use `cargo test --test claude -- --ignored`.
 use airis_relay::adapter::{AgentUpdate, Command, Config, Done, Event, Failure, Handle};
 use airis_relay::claude;
+use airis_relay::work::{WorkKind, WorkUpdate};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -86,6 +87,20 @@ for raw in sys.stdin:
             out({'type': 'user', 'session_id': sid, 'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'toolu_a', 'content': 'done'}]}})
             text('ok')
             out({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': 'ok', 'session_id': sid, 'usage': {}, 'modelUsage': {'fake-model': {'contextWindow': 200000}}})
+        elif t == 'work':
+            text('Before.')
+            say({'type': 'tool_use', 'id': 'toolu_b1', 'name': 'Bash', 'input': {'command': 'echo hi && export API_TOKEN=secret123', 'description': 'Say hi'}})
+            out({'type': 'user', 'session_id': sid, 'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'toolu_b1', 'content': 'hi\n', 'is_error': False}]}})
+            say({'type': 'tool_use', 'id': 'toolu_e1', 'name': 'Edit', 'input': {'file_path': '/w/f.txt', 'old_string': 'alpha', 'new_string': 'beta'}})
+            out({'type': 'user', 'session_id': sid, 'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'toolu_e1', 'content': 'no match', 'is_error': True}]}})
+            say({'type': 'tool_use', 'id': 'toolu_r1', 'name': 'Read', 'input': {'file_path': '/w/.env'}})
+            out({'type': 'user', 'session_id': sid, 'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'toolu_r1', 'content': 'SECRET=1', 'is_error': False}]}})
+            say({'type': 'tool_use', 'id': 'toolu_m1', 'name': 'mcp__github__create_issue', 'input': {'title': 'x'}})
+            out({'type': 'user', 'session_id': sid, 'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'toolu_m1', 'content': [{'type': 'text', 'text': 'ok'}], 'is_error': False}]}})
+            say({'type': 'tool_use', 'id': 'toolu_a1', 'name': 'Agent', 'input': {'description': 'Check tests', 'subagent_type': 'general'}})
+            out({'type': 'user', 'session_id': sid, 'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'toolu_a1', 'content': [{'type': 'text', 'text': '  <tools-used-before-summary>Read</tools-used-before-summary>\n[Subagent hand-back] frame\n  The report follows:\n  Done\nagentId: x'}], 'is_error': False}]}})
+            text('After.')
+            result('After.')
         elif t == 'nested':
             say({'type': 'tool_use', 'id': 'toolu_p', 'name': 'Task', 'input': {'description': '바깥 작업', 'model': 'haiku'}})
             say({'type': 'tool_use', 'id': 'toolu_c', 'name': 'Agent', 'input': {'description': '안쪽 작업', 'model': 'sonnet'}}, parent_tool_use_id='toolu_p')
@@ -590,3 +605,66 @@ async fn failed_start_answers_a_queued_compaction() {
     let (_, done) = turn(&mut h).await;
     assert_eq!(done.error, Some(Failure::NoSession));
 }
+
+fn works(seen: &[Event]) -> Vec<WorkUpdate> {
+    seen.iter()
+        .filter_map(|e| match e {
+            Event::Work(w) => Some((**w).clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn work_items_are_reported_with_their_results() {
+    let mut h = fake(&dir("work"), None).await;
+    send(&h, "work");
+    let (seen, done) = turn(&mut h).await;
+    assert_eq!(done.text, "After.");
+    // Each call is sent twice: when it starts, and again with its result (same index).
+    let all = works(&seen);
+    assert_eq!(all.len(), 10, "{all:?}");
+    let at = |i: u64| all.iter().filter(|w| w.index == i).cloned().collect::<Vec<_>>();
+
+    let bash = at(0);
+    assert_eq!((bash[0].kind, bash[0].title.as_str(), bash[0].ok), (WorkKind::Command, "Say hi", None));
+    assert_eq!(bash[0].description.as_deref(), Some("Say hi"));
+    assert_eq!(bash[1].ok, Some(true));
+    let command = bash[1].detail.command.as_ref().unwrap();
+    assert_eq!(command.text, "echo hi && export API_TOKEN=***", "the token is masked");
+    assert_eq!(bash[1].detail.output.as_ref().unwrap().text, "hi\n");
+
+    let edit = at(1);
+    assert_eq!((edit[1].kind, edit[1].path.as_deref(), edit[1].ok), (WorkKind::Edit, Some("/w/f.txt"), Some(false)));
+    assert_eq!((edit[1].added, edit[1].removed), (Some(1), Some(1)));
+    let lines = &edit[1].detail.diff.as_ref().unwrap().lines;
+    assert_eq!((lines[0].op, lines[0].text.as_str()), ('-', "alpha"));
+    assert_eq!((lines[1].op, lines[1].text.as_str()), ('+', "beta"));
+
+    // A secret file is marked hidden here. The sessions layer keeps only its title.
+    let read = at(2);
+    assert!(read[0].hidden && read[1].hidden && read[1].ok == Some(true), "{read:?}");
+
+    let mcp = at(3);
+    assert_eq!((mcp[0].kind, mcp[0].title.as_str()), (WorkKind::Mcp, "github: create_issue"));
+    assert_eq!(mcp[1].detail.output.as_ref().unwrap().text, "ok");
+
+    let agent = at(4);
+    assert_eq!((agent[0].kind, agent[0].title.as_str(), agent[0].ok), (WorkKind::Agent, "Check tests", None));
+    assert_eq!(agent[1].ok, Some(true));
+    assert_eq!(agent[1].detail.report.as_ref().unwrap().text, "Done");
+    close(h).await;
+}
+
+#[tokio::test]
+async fn calls_inside_a_subagent_are_not_recorded_in_the_reply() {
+    let mut h = fake(&dir("nested-work"), None).await;
+    send(&h, "nested");
+    let (seen, _) = turn(&mut h).await;
+    // Only the top-level Task call is a work item (start and end). The nested Agent and Read belong to that sub-agent.
+    let all = works(&seen);
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert!(all.iter().all(|w| w.index == 0 && w.kind == WorkKind::Agent && w.title == "바깥 작업"));
+    close(h).await;
+}
+

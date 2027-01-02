@@ -12,6 +12,7 @@ use airis_relay::api::{Config, MAX_BODY, MAX_DOWNLOADS, MAX_STREAMS, router};
 use airis_relay::models::Sources;
 use airis_relay::push::{Endpoints, Push};
 use airis_relay::sessions::{Engine, Manager, Options, Starter};
+use airis_relay::work::{WorkKind, WorkUpdate, clip};
 use axum::Router;
 use axum::body::{Body, BodyDataStream, to_bytes};
 use axum::extract::ConnectInfo;
@@ -79,8 +80,12 @@ struct Rig {
 }
 
 fn rig() -> Rig {
+    rig_with(echo())
+}
+
+fn rig_with(starter: Starter) -> Rig {
     let dir = temp();
-    let manager = Manager::open(Options::new(dir.join("state"), "/tmp"), echo()).unwrap();
+    let manager = Manager::open(Options::new(dir.join("state"), "/tmp"), starter).unwrap();
     let (stop, stopped) = watch::channel(false);
     let mut models = Sources::new(&dir);
     models.claude_bin = dir.join("claude");
@@ -675,3 +680,72 @@ async fn attachments_upload_download_and_send() {
     assert_eq!(user["attachments"], json!([{"id": id, "name": "메모.txt", "size": 5}]));
     assert!(history["entries"][1]["text"].as_str().unwrap().contains("(5 bytes): "), "{history}");
 }
+
+/// An adapter whose reply has one command: it starts, then gets its result.
+fn working() -> Starter {
+    Arc::new(|_, _| {
+        Box::pin(async {
+            let (commands, mut command_rx) = mpsc::unbounded_channel();
+            let (tx, events) = mpsc::unbounded_channel();
+            tokio::spawn(async move {
+                while let Some(command) = command_rx.recv().await {
+                    let Command::Send(_) = command else { break };
+                    let _ = tx.send(Event::TurnStarted);
+                    let mut start = WorkUpdate::new(0, WorkKind::Command, "Say hi");
+                    start.detail.command = Some(clip("echo hi", 8192, 0));
+                    let _ = tx.send(Event::Work(Box::new(start)));
+                    let mut end = WorkUpdate::new(0, WorkKind::Command, "Say hi");
+                    end.ok = Some(true);
+                    end.detail.output = Some(clip("hi\n", 16384, 16384));
+                    let _ = tx.send(Event::Work(Box::new(end)));
+                    let _ = tx.send(Event::Done(Box::new(Done { ok: true, text: "ok".into(), ..Done::default() })));
+                }
+            });
+            Ok(Handle { commands, events })
+        })
+    })
+}
+
+#[tokio::test]
+async fn work_is_streamed_as_summaries_and_detail_is_a_route() {
+    let rig = rig_with(working());
+    let (status, mut stream) = rig.stream("/v1/events").await;
+    assert_eq!(status, StatusCode::OK);
+    let id = rig.create().await;
+    let path = format!("/v1/conversations/{id}");
+    let (status, _) = rig.call("POST", &format!("{path}/messages"), r#"{"text":"go"}"#).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let mut works = Vec::new();
+    loop {
+        let e = event(&mut stream).await;
+        if e["type"] == "work" {
+            works.push(e.clone());
+        }
+        if e["type"] == "done" {
+            break;
+        }
+    }
+    assert_eq!(works.len(), 2, "{works:?}");
+    assert_eq!((works[0]["index"].as_u64(), works[0]["item"]["kind"].as_str()), (Some(0), Some("command")));
+    assert!(works[0]["item"].get("ok").is_none());
+    assert_eq!(works[1]["item"]["ok"], true);
+    // Live events carry the summary only.
+    assert!(works[1]["item"].get("output").is_none() && works[0]["item"].get("command").is_none());
+    let item = works[0]["item"]["id"].as_str().unwrap().to_string();
+
+    let (_, history) = rig.call("GET", &path, "").await;
+    let reply = history["entries"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!((reply["work"][0]["id"].as_str(), reply["work"][0]["ok"].as_bool()), (Some(item.as_str()), Some(true)));
+
+    let (status, headers, body) = rig.bytes("GET", &format!("{path}/work/{item}"), None, &[], Vec::new()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["cache-control"], "no-store");
+    let detail: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!((detail["command"]["text"].as_str(), detail["output"]["text"].as_str()), (Some("echo hi"), Some("hi\n")));
+    let (status, error) = rig.call("GET", &format!("{path}/work/{}", "0".repeat(32)), "").await;
+    assert_eq!((status, error["error"].as_str()), (StatusCode::NOT_FOUND, Some("not_found")));
+    let (status, error) = rig.call("GET", &format!("/v1/conversations/999/work/{item}"), "").await;
+    assert_eq!((status, error["error"].as_str()), (StatusCode::NOT_FOUND, Some("not_found")));
+}
+

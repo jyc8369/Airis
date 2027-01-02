@@ -18,12 +18,14 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::adapter::{AgentUpdate, Command, Config, Done, Event, Failure, Handle, MAX_TEXT};
 use crate::attachments::{self, Attached, MAX_BYTES, MAX_FILES, Store, Stored};
+use crate::work::{Clip, Diff, WorkKind, WorkUpdate};
 
 /// The number of records kept per conversation and the byte limit on their text. The newest one is always kept.
 pub const MAX_ENTRIES: usize = 200;
@@ -32,6 +34,9 @@ pub const MAX_HISTORY_BYTES: usize = 1024 * 1024;
 pub const MAX_QUEUE: usize = 20;
 /// The number of sub-agents one conversation remembers. Past this, the oldest are dropped first.
 const MAX_AGENTS: usize = 50;
+/// The number of work items kept per reply (the latest), and the bytes of detail kept per conversation (the latest replies first).
+pub const MAX_WORK: usize = 200;
+pub const WORK_BUDGET: u64 = 8 * 1024 * 1024;
 /// The text left when compaction finishes with no reply.
 const COMPACTED: &str = "Conversation compacted.";
 /// How many side questions (btw) may run at once, and the time limit for one.
@@ -101,6 +106,8 @@ pub struct Options {
     pub finished: Option<Finished>,
     /// The time limit for one side question.
     pub ask_limit: Duration,
+    /// The bytes of work detail kept per conversation. Older replies' detail is dropped first.
+    pub work_budget: u64,
 }
 
 impl Options {
@@ -122,6 +129,7 @@ impl Options {
             close_grace: Duration::from_secs(15),
             finished: None,
             ask_limit: ASK_LIMIT,
+            work_budget: WORK_BUDGET,
         }
     }
 
@@ -227,6 +235,39 @@ pub struct Entry {
     /// Attachments sent with this record.
     #[serde(default)]
     pub attachments: Vec<Attached>,
+    /// What the agent did during this reply, in order (the latest `MAX_WORK`). Omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub work: Vec<WorkItem>,
+    /// How many earlier items of this reply were dropped from `work`. Omitted when 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub work_dropped: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// The summary of one work item, kept in the entry and sent live. The large parts are read with `Manager::work`.
+/// Times are Unix milliseconds. `text_offset` is the number of characters of the reply's text that came before it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkItem {
+    pub id: String,
+    pub kind: WorkKind,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ok: Option<bool>,
+    pub text_offset: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<u64>,
+    /// Secret-looking files: no detail is kept.
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -252,6 +293,8 @@ pub struct Notice {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Update {
     Event(Event),
+    /// A work item started or got its result. `index` is its position within the reply.
+    Work { index: u64, item: WorkItem },
     /// Created, or the status, title, or engine changed.
     Changed(Info),
     /// One record was added.
@@ -321,6 +364,7 @@ enum Request {
     Compact(Id, Reply<Result<(), Error>>),
     Interrupt(Id, Reply<Result<(), Error>>),
     Delete(Id, Reply<Result<(), Error>>),
+    Work(Id, String, Reply<Result<serde_json::Value, Error>>),
     Switch(Id, Engine, Option<String>, Option<String>, Reply<Result<Info, Error>>),
     Fork(Id, Option<String>, Reply<Result<Info, Error>>),
     Plan(Id, Reply<Result<(Engine, Config), Error>>),
@@ -518,6 +562,11 @@ impl Manager {
         }
     }
 
+    /// The detail of one work item (command, output, diff, report), as stored. `item` is the item's `id`.
+    pub async fn work(&self, id: Id, item: String) -> Result<serde_json::Value, Error> {
+        self.ask(|r| Request::Work(id, item, r)).await?
+    }
+
     pub async fn history(&self, id: Id, after_seq: u64) -> Result<Snapshot, Error> {
         self.ask(|r| Request::History(id, after_seq, r)).await?
     }
@@ -654,6 +703,12 @@ struct Conversation {
     status: Option<String>,
     /// The last status that was reported.
     announced: State,
+    /// Work items of the current reply. Moved into the entry when the reply ends.
+    work: VecDeque<WorkItem>,
+    /// Items dropped from the front of `work` because there were more than `MAX_WORK`.
+    work_dropped: u64,
+    /// Characters of the reply's text streamed so far (the `text_offset` of the next item).
+    streamed: u64,
 }
 
 impl Conversation {
@@ -676,6 +731,9 @@ impl Conversation {
             partial: String::new(),
             status: None,
             announced: State::Idle,
+            work: VecDeque::new(),
+            work_dropped: 0,
+            streamed: 0,
         };
         c.announced = c.state();
         c
@@ -749,6 +807,51 @@ impl Conversation {
         }
     }
 
+    /// Records or updates one work item of the current reply. Returns its index, its summary, and the settled update
+    /// (for the detail). `None` when the item is older than the kept ones or skips an index.
+    fn apply_work(&mut self, update: WorkUpdate, at: u64) -> Option<(u64, WorkItem, WorkUpdate)> {
+        let update = update.settle();
+        let index = update.index;
+        if index < self.work_dropped {
+            return None;
+        }
+        let pos = (index - self.work_dropped) as usize;
+        if pos < self.work.len() {
+            let item = &mut self.work[pos];
+            item.kind = update.kind;
+            item.title = update.title.clone();
+            item.description = update.description.clone();
+            item.ok = update.ok;
+            item.path = update.path.clone();
+            item.added = update.added;
+            item.removed = update.removed;
+            item.hidden = update.hidden;
+            return Some((index, item.clone(), update));
+        }
+        if pos != self.work.len() {
+            return None;
+        }
+        let item = WorkItem {
+            id: attachments::random_id().ok()?,
+            kind: update.kind,
+            title: update.title.clone(),
+            description: update.description.clone(),
+            at,
+            ok: update.ok,
+            text_offset: self.streamed,
+            path: update.path.clone(),
+            added: update.added,
+            removed: update.removed,
+            hidden: update.hidden,
+        };
+        self.work.push_back(item.clone());
+        if self.work.len() > MAX_WORK {
+            self.work.pop_front();
+            self.work_dropped += 1;
+        }
+        Some((index, item, update))
+    }
+
     fn waiting(&self) -> usize {
         self.queue.len()
             + match &self.turn {
@@ -763,6 +866,7 @@ impl Conversation {
         text: String,
         (ok, stopped, error): (bool, bool, Option<String>),
         attachments: Vec<Attached>,
+        (work, work_dropped): (Vec<WorkItem>, u64),
     ) -> Entry {
         let s = &mut self.saved;
         let entry = Entry {
@@ -775,6 +879,8 @@ impl Conversation {
             error,
             time: now_ms(),
             attachments,
+            work,
+            work_dropped,
         };
         s.next_seq += 1;
         s.updated = entry.time;
@@ -934,6 +1040,9 @@ impl Core {
             Request::Plan(id, reply) => {
                 let _ = reply.send(self.plan(id));
             }
+            Request::Work(id, item, reply) => {
+                let _ = reply.send(self.work(id, &item));
+            }
             Request::History(id, after, reply) => {
                 let cursor = self.n;
                 let snapshot = self.conversations.get(&id).map(|c| Snapshot {
@@ -1004,7 +1113,7 @@ impl Core {
         }
         (s.busy, s.interrupted) = (true, false);
         let attached: Vec<Attached> = files.iter().map(|f| f.file.clone()).collect();
-        let entry = c.add_entry(Role::User, text.clone(), (true, false, None), attached);
+        let entry = c.add_entry(Role::User, text.clone(), (true, false, None), attached, (Vec::new(), 0));
         let s = &mut c.saved;
         if save(&self.options.dir, s).is_err() {
             (s.history, s.next_seq, s.busy, s.interrupted, s.title, s.updated) = before;
@@ -1124,11 +1233,25 @@ impl Core {
             _ => {}
         }
         let c = self.conversations.remove(&id).ok_or(Error::NotFound)?;
+        let _ = fs::remove_dir_all(self.options.dir.join("work").join(id.to_string()));
         if let Some(slot) = c.live.and_then(|e| self.slots.get_mut(&e)) {
             slot.close(self.options.close_grace);
         }
         self.notify(id, Update::Deleted);
         Ok(())
+    }
+
+    /// Reads the stored detail of one work item. Items that are hidden, or whose detail was dropped to keep the budget, are not found.
+    fn work(&self, id: Id, item: &str) -> Result<serde_json::Value, Error> {
+        if !self.conversations.contains_key(&id) || !attachments::valid_id(item) {
+            return Err(Error::NotFound);
+        }
+        let path = self.options.dir.join("work").join(id.to_string()).join(format!("{item}.json"));
+        let bytes = fs::read(path).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => Error::NotFound,
+            _ => Error::Storage,
+        })?;
+        serde_json::from_slice(&bytes).map_err(|_| Error::Storage)
     }
 
     fn switch(
@@ -1323,6 +1446,9 @@ impl Core {
                 c.retried = false;
                 c.partial.clear();
                 c.status = None;
+                c.work.clear();
+                c.work_dropped = 0;
+                c.streamed = 0;
                 // The sub-agent list of the previous task is cleared when a new task starts.
                 let cleared = (!c.saved.agents.is_empty()).then(|| {
                     c.saved.agents.clear();
@@ -1336,6 +1462,7 @@ impl Core {
                 self.changed(id);
             }
             Event::Text(text) => {
+                c.streamed += text.chars().count() as u64;
                 if c.partial.len() < MAX_TEXT * 4 {
                     c.partial.push_str(&text);
                 }
@@ -1360,6 +1487,18 @@ impl Core {
                     self.persist(id);
                 }
                 self.notify(id, Update::Changed(info));
+            }
+            Event::Work(update) => {
+                let Some((index, item, settled)) = c.apply_work(*update, now_ms()) else {
+                    return;
+                };
+                if !item.hidden {
+                    let detail = detail_json(&item, &settled);
+                    if let Err(e) = store_detail(&self.options.dir, id, &item.id, &detail) {
+                        eprintln!("대화 {id} 작업 기록 저장 실패: {}", e.kind());
+                    }
+                }
+                self.notify(id, Update::Work { index, item });
             }
             Event::Done(done) => {
                 let no_session = done.error == Some(Failure::NoSession);
@@ -1445,7 +1584,11 @@ impl Core {
         let (done_ok, done_stopped) = (done.ok, done.stopped);
         let cursor = done.cursor.take();
         let error = done.error.map(|f| f.message().to_string());
-        let entry = c.add_entry(Role::Assistant, done.text.clone(), (done.ok, done.stopped, error), Vec::new());
+        let work = (c.work.drain(..).collect(), std::mem::take(&mut c.work_dropped));
+        let entry = c.add_entry(Role::Assistant, done.text.clone(), (done.ok, done.stopped, error), Vec::new(), work);
+        if let Err(e) = prune_work(&self.options.dir, self.options.work_budget, id, &c.saved.history) {
+            eprintln!("대화 {id} 작업 기록 정리 실패: {}", e.kind());
+        }
         if let Some(cursor) = cursor.filter(|_| done_ok) {
             c.saved.point = Some(Point { seq: entry.seq, cursor });
         }
@@ -1710,6 +1853,87 @@ fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The detail as the route returns it. Text is already redacted and capped (see `work`).
+fn detail_json(item: &WorkItem, update: &WorkUpdate) -> serde_json::Value {
+    fn clip(clip: Option<&Clip>) -> serde_json::Value {
+        clip.map_or(serde_json::Value::Null, |c| json!({"text": c.text, "truncated": c.truncated}))
+    }
+    fn diff(diff: Option<&Diff>) -> serde_json::Value {
+        diff.map_or(serde_json::Value::Null, |d| {
+            let lines: Vec<serde_json::Value> = d
+                .lines
+                .iter()
+                .map(|l| json!({"op": l.op.to_string(), "old": l.old, "new": l.new, "text": l.text}))
+                .collect();
+            json!({"lines": lines, "truncated": d.truncated})
+        })
+    }
+    json!({
+        "id": item.id,
+        "kind": item.kind,
+        "title": item.title,
+        "path": item.path,
+        "hidden": item.hidden,
+        "command": clip(update.detail.command.as_ref()),
+        "output": clip(update.detail.output.as_ref()),
+        "diff": diff(update.detail.diff.as_ref()),
+        "report": clip(update.detail.report.as_ref()),
+    })
+}
+
+/// Writes one item's detail to `work/<conversation>/<item>.json` (0600), through a temporary file.
+/// A part the new update does not carry (the command, from the start, when the result arrives) keeps its stored value.
+fn store_detail(dir: &Path, conversation: Id, item: &str, detail: &serde_json::Value) -> io::Result<()> {
+    let folder = dir.join("work").join(conversation.to_string());
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder)?;
+    let path = folder.join(format!("{item}.json"));
+    let mut merged = detail.clone();
+    if let Some(old) = fs::read(&path).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) {
+        for part in ["command", "output", "diff", "report"] {
+            if merged[part].is_null() && !old[part].is_null() {
+                merged[part] = old[part].clone();
+            }
+        }
+    }
+    let tmp = folder.join(format!("{item}.tmp"));
+    let mut out = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+    out.set_permissions(fs::Permissions::from_mode(0o600))?;
+    out.write_all(&serde_json::to_vec(&merged)?)?;
+    fs::rename(&tmp, path)
+}
+
+/// Removes detail that no entry refers to any more, then the oldest details until the conversation is within `budget` bytes.
+fn prune_work(dir: &Path, budget: u64, conversation: Id, history: &VecDeque<Entry>) -> io::Result<()> {
+    let folder = dir.join("work").join(conversation.to_string());
+    let Ok(listing) = fs::read_dir(&folder) else {
+        return Ok(());
+    };
+    let order: Vec<&str> = history.iter().flat_map(|e| e.work.iter().map(|w| w.id.as_str())).collect();
+    let known: std::collections::HashSet<&str> = order.iter().copied().collect();
+    let mut sizes: HashMap<String, u64> = HashMap::new();
+    for file in listing {
+        let path = file?.path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+        match name.strip_suffix(".json") {
+            Some(item) if known.contains(item) => {
+                sizes.insert(item.to_string(), path.metadata()?.len());
+            }
+            _ => fs::remove_file(&path)?,
+        }
+    }
+    let mut total: u64 = sizes.values().sum();
+    for item in order {
+        if total <= budget {
+            break;
+        }
+        if let Some(len) = sizes.remove(item) {
+            fs::remove_file(folder.join(format!("{item}.json")))?;
+            total -= len;
+        }
+    }
+    Ok(())
 }
 
 fn file(dir: &Path, id: Id) -> PathBuf {

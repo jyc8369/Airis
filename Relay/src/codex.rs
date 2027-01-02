@@ -14,6 +14,7 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::adapter::{Command, Config, Done, Event, Failure, Handle, MAX_LINE, MAX_TEXT, preamble};
 use crate::proc;
+use crate::work::{self, WorkKind, WorkUpdate};
 
 /// Prepended to the next task when it stopped before an inserted message was processed. codex keeps that message in the conversation.
 const CANCELLED: &str =
@@ -182,6 +183,10 @@ struct Turn {
     guard: bool,
     /// When `guard` is set, a task number known before the start reply.
     early: Vec<String>,
+    /// Work items that have started and not yet completed, by item id.
+    work_open: HashMap<String, WorkUpdate>,
+    /// The number of work items in this task (the next item's index).
+    work_count: u64,
 }
 
 struct Session {
@@ -661,6 +666,13 @@ impl Session {
                 if let Some(client_id) = params["item"]["clientId"].as_str() {
                     self.unread.remove(client_id);
                 }
+                if let Some(update) = codex_call(turn.work_count, &params["item"]) {
+                    turn.work_count += 1;
+                    let _ = self.events.send(Event::Work(Box::new(update.clone())));
+                    if let Some(id) = params["item"]["id"].as_str() {
+                        turn.work_open.insert(id.to_string(), update);
+                    }
+                }
                 let status = match params["item"]["type"].as_str().unwrap_or("") {
                     "userMessage" | "hookPrompt" | "functionCallOutput" => return,
                     "agentMessage" => "Writing reply",
@@ -689,6 +701,21 @@ impl Session {
             }
             "item/completed" => {
                 let item = &params["item"];
+                if item["type"] == "fileChange" {
+                    for update in codex_changes(turn.work_count, item) {
+                        turn.work_count += 1;
+                        let _ = self.events.send(Event::Work(Box::new(update)));
+                    }
+                } else if let Some(id) = item["id"].as_str()
+                    && let Some(mut update) = turn.work_open.remove(id).or_else(|| {
+                        let update = codex_call(turn.work_count, item)?;
+                        turn.work_count += 1;
+                        Some(update)
+                    })
+                {
+                    codex_finish(&mut update, item);
+                    let _ = self.events.send(Event::Work(Box::new(update)));
+                }
                 if item["type"] == "contextCompaction" {
                     // `turn` is borrowing self.turn, so it sends directly to the channel instead of `emit`.
                     let _ = self.events.send(Event::Compacted);
@@ -817,6 +844,78 @@ impl Session {
         };
         self.write(json!({"id": message["id"], "result": result}));
     }
+}
+
+/// The work item for a tool-like item when it starts. Messages and reasoning are not work items.
+fn codex_call(index: u64, item: &Value) -> Option<WorkUpdate> {
+    match item["type"].as_str()? {
+        "commandExecution" => {
+            let command = work::unwrap_shell(&word(&item["command"]).unwrap_or_default());
+            let mut update = WorkUpdate::new(index, WorkKind::Command, &command);
+            update.hidden = work::hidden_command(&command);
+            update.detail.command = Some(work::clip(&command, work::COMMAND_BYTES, 0));
+            Some(update)
+        }
+        "mcpToolCall" => {
+            let title = match (word(&item["server"]), word(&item["tool"])) {
+                (Some(server), Some(tool)) => format!("{server}: {tool}"),
+                (_, tool) => tool.unwrap_or_else(|| "MCP tool".into()),
+            };
+            Some(WorkUpdate::new(index, WorkKind::Mcp, &title))
+        }
+        "dynamicToolCall" => Some(WorkUpdate::new(index, WorkKind::Other, &word(&item["tool"]).unwrap_or_else(|| "Tool".into()))),
+        "collabAgentToolCall" => {
+            let title = word(&item["tool"]).map_or_else(|| "Subagent".into(), |tool| format!("Subagent: {tool}"));
+            Some(WorkUpdate::new(index, WorkKind::Agent, &title))
+        }
+        "webSearch" => {
+            let title = word(&item["query"]).map_or_else(|| "Search the web".into(), |q| format!("Search: {q}"));
+            Some(WorkUpdate::new(index, WorkKind::Web, &title))
+        }
+        _ => None,
+    }
+}
+
+/// Fills in the result of a work item when it completes. `ok` is known from the status, or from the exit code.
+fn codex_finish(update: &mut WorkUpdate, item: &Value) {
+    update.ok = match item["status"].as_str() {
+        Some("completed") => Some(true),
+        Some("failed" | "declined") => Some(false),
+        _ => item["exitCode"].as_i64().map(|code| code == 0),
+    };
+    let output = match update.kind {
+        WorkKind::Command => word(&item["aggregatedOutput"]),
+        WorkKind::Mcp | WorkKind::Other => match &item["result"] {
+            Value::Null => None,
+            Value::String(text) => Some(text.clone()),
+            value => Some(if value.is_array() { work::result_text(value) } else { value.to_string() }),
+        },
+        _ => None,
+    };
+    if let Some(output) = output.filter(|o| !o.is_empty()) {
+        update.detail.output = Some(work::clip(&output, work::OUTPUT_HEAD, work::OUTPUT_TAIL));
+    }
+}
+
+/// One work item per changed file of a `fileChange` item, with the diff Codex reports for it.
+fn codex_changes(first: u64, item: &Value) -> Vec<WorkUpdate> {
+    let ok = match item["status"].as_str() {
+        Some("completed") => Some(true),
+        Some("failed" | "declined") => Some(false),
+        _ => None,
+    };
+    let mut updates = Vec::new();
+    for (k, change) in item["changes"].as_array().into_iter().flatten().enumerate() {
+        let path = word(&change["path"]).unwrap_or_default();
+        let mut update = WorkUpdate::new(first + k as u64, WorkKind::Edit, &path).at_path(&path);
+        let (diff, added, removed) = work::unified_diff(change["diff"].as_str().unwrap_or(""));
+        update.ok = ok;
+        update.added = Some(added);
+        update.removed = Some(removed);
+        update.detail.diff = Some(diff);
+        updates.push(update);
+    }
+    updates
 }
 
 /// Collects fragments of the answer and returns what to emit. Splits with an empty line when another message starts.

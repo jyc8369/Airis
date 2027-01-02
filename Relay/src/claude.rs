@@ -5,8 +5,9 @@
 //! also discard messages it has not yet picked up.
 use crate::adapter::{AgentUpdate, Command, Config, Done, Event, Failure, Handle, MAX_LINE, MAX_TEXT};
 use crate::proc;
+use crate::work::{self, WorkKind, WorkUpdate};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -117,6 +118,9 @@ pub async fn start(config: Config) -> Result<Handle, Failure> {
         pending: HashSet::new(),
         agents: HashSet::new(),
         known: HashSet::new(),
+        open_work: HashMap::new(),
+        work_seen: HashSet::new(),
+        work_count: 0,
         lifecycle: false,
         stopping: None,
         held: Vec::new(),
@@ -173,6 +177,12 @@ struct Adapter {
     agents: HashSet<String>,
     /// All sub-agents started in this task. Used to tell whether a nested call has the correct parent.
     known: HashSet<String>,
+    /// Top-level tool calls of this task that have not yet had a result. Their result is filled in when it arrives.
+    open_work: HashMap<String, WorkUpdate>,
+    /// Tool call numbers already recorded in this task, so a repeated block is not recorded twice.
+    work_seen: HashSet<String>,
+    /// The number of work items in this task (the next item's index).
+    work_count: u64,
     /// The CLI emits `command_lifecycle`.
     lifecycle: bool,
     stopping: Option<Stopping>,
@@ -299,6 +309,9 @@ impl Adapter {
     }
 
     fn open_turn(&mut self) {
+        self.open_work.clear();
+        self.work_seen.clear();
+        self.work_count = 0;
         self.turn = Some(Turn::default());
         self.emit(Event::TurnStarted);
     }
@@ -510,6 +523,7 @@ impl Adapter {
                     if is_agent_tool(name) {
                         self.start_agent(block, None);
                     }
+                    self.start_work(block);
                     self.status(tool_status(name));
                 }
                 Some("thinking") => self.status("Thinking"),
@@ -520,6 +534,20 @@ impl Adapter {
                 _ => {}
             }
         }
+    }
+
+    /// Records one top-level tool call as a work item. Calls made inside a sub-agent belong to that sub-agent, so they are not recorded here.
+    fn start_work(&mut self, block: &Value) {
+        let Some(id) = block["id"].as_str().filter(|id| !id.is_empty()) else {
+            return;
+        };
+        if !self.work_seen.insert(id.into()) {
+            return;
+        }
+        let update = work_call(self.work_count, block["name"].as_str().unwrap_or(""), &block["input"]);
+        self.work_count += 1;
+        self.open_work.insert(id.into(), update.clone());
+        self.emit(Event::Work(Box::new(update)));
     }
 
     /// Reports the start of one sub-agent. The number is the tool call number; the title is the description given by the CLI.
@@ -542,19 +570,28 @@ impl Adapter {
         }));
     }
 
-    /// Tool result. Reported only when a sub-agent's tool call has ended (nested ones are the same by number).
+    /// Tool results. Ends sub-agents (by tool call number), and fills in the result of a recorded work item.
     fn user(&mut self, line: &Value) {
-        if self.agents.is_empty() {
-            return;
-        }
         for block in line["message"]["content"].as_array().into_iter().flatten() {
             if block["type"] != "tool_result" {
                 continue;
             }
-            if let Some(id) = block["tool_use_id"].as_str()
-                && self.agents.remove(id)
-            {
-                let ok = block["is_error"] != Value::Bool(true);
+            let Some(id) = block["tool_use_id"].as_str() else {
+                continue;
+            };
+            let ok = block["is_error"] != Value::Bool(true);
+            if let Some(mut update) = self.open_work.remove(id) {
+                update.ok = Some(ok);
+                let output = work::result_text(&block["content"]);
+                match update.kind {
+                    WorkKind::Agent => update.detail.report = Some(work::report(&output)),
+                    WorkKind::Edit => {}
+                    _ => update.detail.output = Some(work::clip(&output, work::OUTPUT_HEAD, work::OUTPUT_TAIL)),
+                }
+                self.emit(Event::Work(Box::new(update)));
+            }
+            // Reported only when a sub-agent's tool call has ended (nested ones are the same by number).
+            if self.agents.remove(id) {
                 self.emit(Event::Agent(AgentUpdate::Ended { id: id.into(), ok }));
             }
         }
@@ -924,6 +961,64 @@ fn has_word(said: &str, word: &str) -> bool {
 /// The tool that calls a sub-agent.
 fn is_agent_tool(name: &str) -> bool {
     matches!(name, "Task" | "Agent")
+}
+
+/// The work item for one top-level tool call. The title is the file path, the command's description, or the tool name.
+fn work_call(index: u64, name: &str, input: &Value) -> WorkUpdate {
+    let field = |key: &str| word(&input[key]);
+    match name {
+        "Bash" | "BashOutput" | "PowerShell" => {
+            let command = field("command").unwrap_or_default();
+            let description = field("description");
+            let mut update = WorkUpdate::new(index, WorkKind::Command, description.as_deref().unwrap_or(&command));
+            update.description = description.as_deref().map(work::line);
+            update.hidden = work::hidden_command(&command);
+            update.detail.command = Some(work::clip(&work::unwrap_shell(&command), work::COMMAND_BYTES, 0));
+            update
+        }
+        "Read" | "Ls" | "Glob" | "Grep" => {
+            let path = field("file_path").or_else(|| field("path"));
+            let update = WorkUpdate::new(index, WorkKind::Read, path.as_deref().unwrap_or(name));
+            match &path {
+                Some(path) => update.at_path(path),
+                None => update,
+            }
+        }
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => {
+            let path = field("file_path").or_else(|| field("notebook_path")).unwrap_or_default();
+            let mut update = WorkUpdate::new(index, WorkKind::Edit, &path).at_path(&path);
+            let pairs: Vec<(String, String)> = match name {
+                "Edit" => vec![(field("old_string").unwrap_or_default(), field("new_string").unwrap_or_default())],
+                "MultiEdit" => input["edits"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|e| (word(&e["old_string"]).unwrap_or_default(), word(&e["new_string"]).unwrap_or_default()))
+                    .collect(),
+                _ => vec![(String::new(), field("content").or_else(|| field("new_source")).unwrap_or_default())],
+            };
+            let (mut added, mut removed, mut lines) = (0, 0, Vec::new());
+            for (old, new) in pairs {
+                let (diff, a, r) = work::diff_texts(&old, &new);
+                (added, removed) = (added + a, removed + r);
+                lines.extend(diff.lines);
+            }
+            update.added = Some(added);
+            update.removed = Some(removed);
+            update.detail.diff = Some(work::Diff { lines, truncated: false });
+            update
+        }
+        "Task" | "Agent" => {
+            let title = field("description").or_else(|| field("subagent_type")).unwrap_or_else(|| "Subtask".into());
+            WorkUpdate::new(index, WorkKind::Agent, &title)
+        }
+        "WebFetch" => WorkUpdate::new(index, WorkKind::Web, "Fetch a web page"),
+        "WebSearch" => WorkUpdate::new(index, WorkKind::Web, "Search the web"),
+        _ => match name.strip_prefix("mcp__").and_then(|rest| rest.split_once("__")) {
+            Some((server, tool)) => WorkUpdate::new(index, WorkKind::Mcp, &format!("{server}: {tool}")),
+            None => WorkUpdate::new(index, WorkKind::Other, if name.is_empty() { "Tool" } else { name }),
+        },
+    }
 }
 
 fn tool_status(name: &str) -> &'static str {

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use airis_relay::adapter::{Command, Config, Done, Event, Failure, Handle};
 use airis_relay::codex::start;
+use airis_relay::work::{WorkKind, WorkUpdate};
 use serde_json::Value;
 
 const FAKE: &str = r#"#!/usr/bin/env python3
@@ -77,6 +78,16 @@ for line in sys.stdin:
         elif "ASK" in text:
             send({"id": "srv-1", "method": "item/commandExecution/requestApproval",
                   "params": {"threadId": "th-1", "turnId": turn}})
+        elif "WORK" in text:
+            cmd = "/bin/bash -lc 'echo hi && export API_TOKEN=secret123'"
+            note("item/started", turnId=turn, item={"type": "commandExecution", "id": "c1", "command": cmd, "status": "inProgress", "aggregatedOutput": None, "exitCode": None})
+            note("item/completed", turnId=turn, item={"type": "commandExecution", "id": "c1", "command": cmd, "status": "completed", "aggregatedOutput": "hi\n", "exitCode": 0})
+            note("item/completed", turnId=turn, item={"type": "fileChange", "id": "f1", "status": "completed",
+                 "changes": [{"path": "/w/f.txt", "kind": {"type": "update"}, "diff": "@@ -1 +1 @@\n-alpha\n+beta\n"}]})
+            note("item/started", turnId=turn, item={"type": "mcpToolCall", "id": "mcp-1", "server": "github", "tool": "create_issue", "status": "inProgress"})
+            note("item/completed", turnId=turn, item={"type": "mcpToolCall", "id": "mcp-1", "server": "github", "tool": "create_issue", "status": "failed", "error": "boom"})
+            say("done")
+            finish("completed")
         elif "HOLD" in text:
             child = subprocess.Popen(["sleep", "60"], start_new_session=True)
             with open("child.pid", "w") as f:
@@ -486,3 +497,34 @@ async fn abandoned_start_kills_everything() {
         assert!(!stat.is_ok_and(|s| !s.contains(") Z")), "{pid} alive");
     }
 }
+
+#[tokio::test]
+async fn work_items_follow_their_results() {
+    let dir = temp_dir();
+    let mut h = start(config(&dir)).await.unwrap();
+    send(&h, "WORK");
+    let (seen, done) = turn(&mut h).await;
+    assert_eq!(done.text, "done");
+    let all: Vec<WorkUpdate> = seen
+        .iter()
+        .filter_map(|e| match e {
+            Event::Work(w) => Some((**w).clone()),
+            _ => None,
+        })
+        .collect();
+    // Command (index 0), file change (index 1, one row per file), MCP call (index 2). Starts and results share an index.
+    assert_eq!(all.len(), 5, "{all:?}");
+    let command: Vec<_> = all.iter().filter(|w| w.index == 0).collect();
+    assert_eq!((command[0].kind, command[0].ok), (WorkKind::Command, None));
+    assert_eq!(command[1].ok, Some(true));
+    assert_eq!(command[1].detail.command.as_ref().unwrap().text, "echo hi && export API_TOKEN=***");
+    assert_eq!(command[1].detail.output.as_ref().unwrap().text, "hi\n");
+    let edit = all.iter().find(|w| w.index == 1).unwrap();
+    assert_eq!((edit.kind, edit.path.as_deref(), edit.ok), (WorkKind::Edit, Some("/w/f.txt"), Some(true)));
+    assert_eq!((edit.added, edit.removed), (Some(1), Some(1)));
+    let mcp: Vec<_> = all.iter().filter(|w| w.index == 2).collect();
+    assert_eq!((mcp[0].kind, mcp[0].title.as_str()), (WorkKind::Mcp, "github: create_issue"));
+    assert_eq!(mcp[1].ok, Some(false));
+    close(h).await;
+}
+

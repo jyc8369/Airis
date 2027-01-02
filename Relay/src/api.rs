@@ -162,6 +162,7 @@ pub fn router(config: Config) -> Router {
         .route("/v1/conversations", get(list).post(create))
         .route("/v1/conversations/{id}", get(history).patch(rename).delete(remove))
         .route("/v1/conversations/{id}/messages", post(send))
+        .route("/v1/conversations/{id}/work/{item}", get(work_detail))
         .route("/v1/conversations/{id}/interrupt", post(interrupt))
         .route("/v1/conversations/{id}/engine", post(switch))
         .route("/v1/conversations/{id}/compact", post(compact))
@@ -345,6 +346,12 @@ async fn history(State(app): Shared, UrlPath(raw): UrlPath<String>, RawQuery(que
     })))
 }
 
+/// The heavy detail of one work item (command, output, diff, report). Same access rules as the other routes.
+async fn work_detail(State(app): Shared, UrlPath((raw, item)): UrlPath<(String, String)>) -> Result<Response, Failed> {
+    let detail = app.manager.work(id(&raw)?, item).await?;
+    Ok(no_store(Json(detail).into_response()))
+}
+
 async fn send(State(app): Shared, UrlPath(raw): UrlPath<String>, message: Result<Bytes, BytesRejection>) -> Answer {
     let m: Message = body(message)?;
     app.manager.send_with_files(id(&raw)?, m.text, m.attachments).await?;
@@ -463,8 +470,11 @@ fn done_json(d: &Done) -> Value {
 /// Notifications not sent outside (CLI conversation numbers) are None.
 fn notice_json(notice: &Notice) -> Option<Value> {
     let (kind, extra) = match &notice.update {
-        Update::Event(Event::Session(_) | Event::Compacted | Event::Agent(_)) => return None,
+        Update::Event(Event::Session(_) | Event::Compacted | Event::Agent(_) | Event::Work(_)) => return None,
         Update::Event(Event::TurnStarted) => ("turn_started", None),
+        Update::Work { index, item } => {
+            return Some(json!({"n": notice.n, "id": notice.id, "type": "work", "index": index, "item": item}));
+        }
         Update::Event(Event::Text(t)) => ("text", Some(("text", json!(t)))),
         Update::Event(Event::Status(t)) => ("status", Some(("text", json!(t)))),
         Update::Event(Event::Done(d)) => ("done", Some(("done", done_json(d)))),

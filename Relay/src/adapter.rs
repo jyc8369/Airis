@@ -9,6 +9,7 @@
 //!
 //! For each task, one `TurnStarted` and one `Done` arrive in order. If the process dies, the task in progress
 //! is sent `Done { ok: false }` and `events` is closed. Reconnecting is done by the caller with a new `start`.
+use crate::work::WorkUpdate;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -72,6 +73,9 @@ pub enum Event {
     Compacted,
     /// A sub-agent's start, progress description, and end.
     Agent(AgentUpdate),
+    /// One thing the agent did (a command, a file edit, a read, a sub-agent, a tool call). Sent when it starts and again
+    /// when its result arrives (same `index`). See `work`.
+    Work(Box<WorkUpdate>),
 }
 
 #[derive(Debug, Clone, PartialEq)]

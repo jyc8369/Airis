@@ -5,8 +5,9 @@
 //! that had an insertion, it cancels the task, kills the process, and reopens the same conversation.
 use crate::adapter::{Command, Config, Done, Event, Failure, Handle, MAX_LINE, MAX_TEXT, preamble};
 use crate::proc;
+use crate::work::{self, WorkKind, WorkUpdate};
 use serde_json::{Value, json};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -260,6 +261,10 @@ struct Turn {
     interjected: bool,
     /// A cancel was sent, and we wait for it to end until this time.
     stopping: Option<Instant>,
+    /// Work items that have started and not yet completed, by tool call id.
+    work_open: HashMap<String, WorkUpdate>,
+    /// The number of work items in this task (the next item's index).
+    work_count: u64,
 }
 
 struct Relay {
@@ -578,6 +583,26 @@ impl Relay {
 
     fn on_update(&mut self, update: &Value) {
         let Some(turn) = &mut self.turn else { return };
+        if update["sessionUpdate"] == "tool_call" {
+            if let Some(item) = grok_call(turn.work_count, update) {
+                turn.work_count += 1;
+                let _ = self.events.send(Event::Work(Box::new(item.clone())));
+                if let Some(id) = update["toolCallId"].as_str() {
+                    turn.work_open.insert(id.to_string(), item);
+                }
+            }
+        } else if update["sessionUpdate"] == "tool_call_update" {
+            // Only a finished call gives its result. Earlier updates carry progress.
+            let finished = matches!(update["status"].as_str(), Some("completed" | "failed"));
+            if let Some(id) = update["toolCallId"].as_str()
+                && finished
+                && let Some(mut item) = turn.work_open.remove(id)
+            {
+                grok_finish(&mut item, update);
+                let _ = self.events.send(Event::Work(Box::new(item)));
+            }
+            return;
+        }
         let (status, piece) = match update["sessionUpdate"].as_str().unwrap_or_default() {
             "agent_message_chunk" => ("Writing reply", update["content"]["text"].as_str()),
             "agent_thought_chunk" => ("Thinking", None),
@@ -634,6 +659,73 @@ impl Relay {
         if let Some(next) = self.deferred.take() {
             self.begin(next);
         }
+    }
+}
+
+/// The work item for a tool call when it starts. Thinking is not a work item.
+fn grok_call(index: u64, update: &Value) -> Option<WorkUpdate> {
+    let kind = update["kind"]
+        .as_str()
+        .or_else(|| update["_meta"]["x.ai/tool"]["kind"].as_str())
+        .unwrap_or_default();
+    let raw = &update["rawInput"];
+    let label = update["_meta"]["x.ai/tool"]["label"].as_str().or_else(|| update["title"].as_str()).unwrap_or("Tool");
+    let path = [&raw["file_path"], &raw["path"], &raw["target_file"], &raw["target_directory"]]
+        .iter()
+        .find_map(|v| v.as_str().filter(|s| !s.is_empty()).map(str::to_string))
+        .or_else(|| update["locations"][0]["path"].as_str().map(str::to_string));
+    match kind {
+        "execute" => {
+            let command = work::unwrap_shell(raw["command"].as_str().unwrap_or_default());
+            let description = raw["description"].as_str().filter(|d| !d.is_empty());
+            let mut item = WorkUpdate::new(index, WorkKind::Command, description.unwrap_or(&command));
+            item.description = description.map(work::line);
+            item.hidden = work::hidden_command(&command);
+            item.detail.command = Some(work::clip(&command, work::COMMAND_BYTES, 0));
+            Some(item)
+        }
+        "read" | "search" | "list" => {
+            let item = WorkUpdate::new(index, WorkKind::Read, path.as_deref().unwrap_or(label));
+            Some(match &path {
+                Some(path) => item.at_path(path),
+                None => item,
+            })
+        }
+        "edit" | "delete" | "move" => {
+            let path = path.unwrap_or_default();
+            let mut item = WorkUpdate::new(index, WorkKind::Edit, &path).at_path(&path);
+            if let (Some(old), Some(new)) = (raw["old_string"].as_str(), raw["new_string"].as_str()) {
+                let (diff, added, removed) = work::diff_texts(old, new);
+                (item.added, item.removed, item.detail.diff) = (Some(added), Some(removed), Some(diff));
+            }
+            Some(item)
+        }
+        "fetch" => Some(WorkUpdate::new(index, WorkKind::Web, label)),
+        "think" => None,
+        _ => Some(WorkUpdate::new(index, WorkKind::Other, label)),
+    }
+}
+
+/// Fills in a finished call: its result text, or the diff the CLI reports for an edit.
+fn grok_finish(item: &mut WorkUpdate, update: &Value) {
+    item.ok = Some(update["status"] == "completed");
+    let blocks = update["content"].as_array().into_iter().flatten();
+    let mut text = String::new();
+    for block in blocks {
+        match block["type"].as_str() {
+            Some("diff") if item.kind == WorkKind::Edit => {
+                let (diff, added, removed) = work::diff_texts(
+                    block["oldText"].as_str().unwrap_or_default(),
+                    block["newText"].as_str().unwrap_or_default(),
+                );
+                (item.added, item.removed, item.detail.diff) = (Some(added), Some(removed), Some(diff));
+            }
+            Some("content") => text.push_str(block["content"]["text"].as_str().unwrap_or_default()),
+            _ => {}
+        }
+    }
+    if item.kind != WorkKind::Edit && !text.is_empty() {
+        item.detail.output = Some(work::clip(&text, work::OUTPUT_HEAD, work::OUTPUT_TAIL));
     }
 }
 

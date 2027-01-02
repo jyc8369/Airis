@@ -19,7 +19,8 @@ not_found 404, busy 409, invalid 400, unsupported 400, too_large 413, full 429, 
 - Conversation: `{"id":1,"title":"...","engine":"claude|codex|grok","model":null,"effort":null,"state":"idle|queued|running|interrupted","updated":<unix ms>,"archived":false,"context":null,"agents":[]}`
 - Context: `{"used":<tokens>,"window":<tokens|null>,"model":null,"compactions":0,"updated":<unix ms>}` (`context`, see Context and subagents)
 - Agent: `{"id":"...","title":"...","state":"running|done|failed","started":<unix ms>,"ended":<unix ms|null>,"status":null,"parent":null,"model":null}` (`agents`, see Context and subagents)
-- Entry: `{"seq":1,"role":"user|assistant","engine":"claude","text":"...","ok":true,"stopped":false,"error":null,"time":<unix ms>,"attachments":[]}`, where each attachment is `{"id":"<32 hex>","name":"...","size":<bytes>}`
+- Entry: `{"seq":1,"role":"user|assistant","engine":"claude","text":"...","ok":true,"stopped":false,"error":null,"time":<unix ms>,"attachments":[],"work":[WorkItem],"work_dropped":<n>}`, where each attachment is `{"id":"<32 hex>","name":"...","size":<bytes>}`. `work` and `work_dropped` are present only on assistant entries that did something (see Work log); otherwise both are absent.
+- WorkItem: `{"id":"<32 hex>","kind":"command|read|edit|agent|mcp|web|other","title":"...","description"?:"...","at":<unix ms>,"ok"?:true|false,"text_offset":<n>,"path"?:"...","added"?:<n>,"removed"?:<n>,"hidden":false}` (see Work log)
 - Done: `{"ok":true,"text":"...","stopped":false,"error":null|"<English>","model":null,"effort":null,"thinking":null,"context":null,"window":null}`
 
 ## Routes
@@ -32,6 +33,7 @@ not_found 404, busy 409, invalid 400, unsupported 400, too_large 413, full 429, 
 | GET /v1/conversations/{id}?after=<seq> | | `{"info":Conversation,"entries":[Entry],"partial":"","status":null,"cursor":<n>}` |
 | PATCH /v1/conversations/{id} | `{"title"?,"archived"?}` (at least one; a blank title is 400) | Conversation (as the server now sees it) |
 | POST /v1/conversations/{id}/messages | `{"text"?:"...","attachments"?:["<id>",...]}` (text or attachments required) | `{"ok":true}` (sending while running adds to the running turn) |
+| GET /v1/conversations/{id}/work/{item} | | Detail of one work item, see Work log. `Cache-Control: no-store`. 404 `not_found` for an unknown conversation or item, a hidden item, or detail dropped to keep the budget |
 | POST /v1/conversations/{id}/compact | | `{"ok":true}`. 409 while working; 400 `unsupported` for codex and grok |
 | POST /v1/conversations/{id}/fork | `{"title"?:"..."}` (`{}` if none) | 201 Conversation (the new one). 400 `unsupported` when the engine cannot split here (see Forks and side questions). Never 409 for claude and codex |
 | POST /v1/conversations/{id}/btw | `{"text":"...","history"?:[{"question":"...","answer":"..."}]}` | `{"answer":"..."}`. Side question, see Forks and side questions. `history` up to 20 pairs (400 `invalid` beyond, or a blank question), 64,000 characters in all (413 `too_large` beyond); 409 `busy` when there is no finished turn to ask from while it is working; 429 `full` when two are already running; 400 `unsupported` for codex and grok; 504 `timeout` after 5 minutes (502 `engine` when the CLI fails) |
@@ -81,6 +83,62 @@ The server appends this block to the message for the CLI. It is model-only text,
   - The list remembers up to the last 50 agents.
   - Codex and grok subagents are not visible in the CLI output, so the list is always empty (`[]`).
 
+## Work log
+
+What the agent did during a reply: commands run, files read or edited, sub-agents, MCP and web calls, and other tools. The apps can use it to draw lines such as "Ran 3 commands" or "Report from subagent X". It is additive: the entry's `text` is unchanged, and old clients ignore `work`.
+
+**Items.** A WorkItem is one unit, in the order it happened. `kind`:
+- `command`: a shell command. `title` is the CLI's one-line description if it gave one, otherwise the command itself (shell wrappers such as `/bin/bash -lc '...'` are removed).
+- `read`: reading or searching files. `path` is the file (or the tool name if there is no path).
+- `edit`: a file change. `title` and `path` are the file path. `added` and `removed` are the number of lines. One item per changed file.
+- `agent`: a sub-agent (Claude's `Agent`/`Task` tool). `title` is its description. Its final report is in the detail (`report`).
+- `mcp`: an MCP tool. `title` is `server: tool`.
+- `web`: a web fetch or search.
+- `other`: any other tool, with the tool name as `title`.
+
+`title` is one line, at most 120 characters, and redacted. `ok` is `true` or `false` when the result is known, and absent while the item runs or when the CLI does not report a result. `text_offset` is the number of characters of the reply's `text` that came before the item, so the apps can interleave the text and the items (text segments and items in order). Characters are counted as in the `text` events.
+
+**Limits.** At most 200 items per reply. When there are more, the oldest are dropped and `work_dropped` in the entry says how many. Live `work` events are not capped, so a long reply can send more than 200 of them; the entry is the final list.
+
+**Detail.** The large parts are read with `GET /v1/conversations/{id}/work/{item}` (`id` from the WorkItem):
+
+```json
+{"id":"...","kind":"command","title":"Say hi","path":null,"hidden":false,
+ "command":{"text":"echo hi","truncated":false},
+ "output":{"text":"hi\n","truncated":false},
+ "diff":null,
+ "report":null}
+```
+- `command`: the command line, up to 8 KB (head kept, `truncated` set when cut).
+- `output`: the result text, up to 32 KB: the first 16 KB and the last 16 KB, joined by a line `...` when cut.
+- `diff`: `{"lines":[{"op":"+"|"-"|" ","old":<line or null>,"new":<line or null>,"text":"..."}],"truncated":false}` for edits. `+` is added (has `new`), `-` removed (has `old`), space is context (both). A new file is all `+`. Up to 64 KB of line text.
+- `report`: a sub-agent's final report (Markdown text), up to 32 KB. The CLI's hand-back frame and usage lines are removed.
+- A part that does not apply is `null`. `path` is the file, if any.
+
+A detail is written when the item starts (the command) and again when the result arrives (output, diff, report). It is available while the reply runs.
+
+**Hidden items.** A file that looks like a secret is `hidden: true`: `.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `.netrc`, `auth.json`, `credentials*`, `account.json`, `hosts.json`, and anything under `/etc/airis`. A command that names such a file is hidden too. A hidden item keeps its `title`, `path`, `ok`, and `text_offset`. It has no `added`/`removed` and no detail (the detail route returns 404).
+
+**Redaction.** Every title, command, output, diff line, and report passes through the same redaction before it is kept: `key=value` and `--password value` when the key names a password, token, secret, API key, access key, private key, or credential; `Authorization:` headers (the value and the scheme, such as `Bearer`); token shapes such as `ghp_…`, `github_pat_…`, `glpat-…`, `xox…`, `AKIA…`, `AIza…`, `sk-…` and JWTs; and private key blocks (replaced by `[private key removed]`). This is pattern matching. It can miss a secret that has none of these shapes.
+
+**Storage.** Detail is kept outside the conversation file, in `<state folder>/work/<conversation number>/<item id>.json` (0600). Each conversation keeps at most about 8 MB of detail. When a reply ends and that is exceeded, the detail of the oldest items is deleted first (their summaries stay, and the detail route returns 404). Files no entry refers to are deleted then too. Deleting the conversation deletes its folder.
+
+**While a reply runs.** Its items arrive only as `work` events. `GET /v1/conversations/{id}` includes them in the reply's entry once the reply ends. Reloading the conversation during a reply does not show items that already started; they appear in the entry when it ends.
+
+**What each CLI reports.** Checked against the installed CLIs with one small prompt each (Claude 2.1.358 via stream-json, Codex via `app-server`, Grok via ACP), unless marked otherwise.
+
+| Kind | Claude | Codex | Grok |
+|---|---|---|---|
+| command (command, output, result) | yes (`Bash`, confirmed) | yes (`commandExecution`: command, aggregated output, exit code, status; confirmed) | yes (`execute`; confirmed) |
+| read | yes (`Read`, `Ls`, `Glob`, `Grep`; output is the file text; confirmed `Read`) | no separate item: reads run as commands and appear under `command` | yes (`read`, `search`, `list`; confirmed `read`) |
+| edit (path, counts, diff) | yes (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`; from the old/new text; confirmed `Edit`) | yes (`fileChange`: one item per file, diff from the CLI; confirmed) | yes (`edit`, `delete`, `move`; diff from the CLI; confirmed `edit`) |
+| agent (title, report) | yes (`Agent`, the CLI's name for `Task`; report from the result, confirmed) | not confirmed (`collabAgentToolCall`, title from its tool name; no report) | no sub-agents in the stream |
+| mcp | yes (`mcp__server__tool`; result text; not confirmed with a real MCP server) | yes (`mcpToolCall`; result or error text; not confirmed) | no |
+| web | yes (`WebFetch`, `WebSearch`; title only, no output stored; not confirmed) | yes (`webSearch`; title `Search: <query>`; not confirmed) | yes (`fetch`; output text; not confirmed) |
+| other | yes (any other tool, by name) | yes (`dynamicToolCall`; not confirmed) | yes (any other kind) |
+
+Claude's sub-agents: calls made inside a sub-agent are not work items of the reply; they belong to that sub-agent (see `agents`). Only the top-level `Agent` call is an item.
+
 ## Forks and side questions
 
 `POST /v1/conversations/{id}/fork` splits the current conversation and creates a new one. The new conversation's history is copied only up to the last completed normal turn, and the new conversation's CLI context is split at that same point. This works even while the original is answering; a turn still in progress is not included. Messages added to the original after the fork are not included in the fork, and the fork keeps working even if the original is deleted. The new conversation's title is `title` if one was given; otherwise it is `<original title> (fork)`, .
@@ -119,9 +177,12 @@ Each SSE message is one `data:` line of JSON: `{"n":<global seq>,"id":<conversat
 | status | `text` (short activity description in English) |
 | done | `done`: Done |
 | changed | `info`: Conversation (sent when compaction, subagents, name, or archive status changes) |
+| work | `index`: number (the item's position in the reply, from 0), `item`: WorkItem (the summary only). Sent when the item starts and again, with the same `index` and `id`, when its result arrives (`ok`, and `path`/`added`/`removed` may then be filled in) |
 | message | `entry`: Entry |
 | deleted | |
 | reset | the client lagged behind; reload lists and the open conversation (`n` and `id` are 0) |
+
+Clients ignore unknown `type` values (the current Airis apps do). The `work` event is new; no existing event changed.
 
 Limits: at most 8 event streams; opening a ninth ends the oldest one (reconnect with backoff).
 A body over 256 KiB gets 413 `invalid`. At most 4 `/apk` downloads at once (429 `full`). A connection
