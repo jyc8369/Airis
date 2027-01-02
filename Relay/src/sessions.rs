@@ -92,6 +92,7 @@ pub enum Engine {
 
 #[derive(Debug, Clone)]
 pub struct Options {
+    pub relay_url: Option<String>,
     /// Where one `<id>.json` is kept per conversation.
     pub dir: PathBuf,
     /// The CLI's working folder.
@@ -123,6 +124,7 @@ impl Options {
     pub fn new(dir: impl Into<PathBuf>, cwd: impl Into<PathBuf>) -> Self {
         let dir = dir.into();
         Options {
+            relay_url: None,
             attachments: dir.join("attachments"),
             dir,
             cwd: cwd.into(),
@@ -374,6 +376,7 @@ enum Request {
     Create(Engine, Option<String>, Option<String>, Option<String>, Reply<Result<Info, Error>>),
     List(Reply<Vec<Info>>),
     Send(Id, String, Vec<Stored>, bool, Reply<Result<Option<String>, Error>>),
+    AgentFile(String, String, Vec<u8>, Reply<Result<Attached, Error>>),
     QueueAction(Id, String, bool, Reply<Result<(), Error>>),
     Update(Id, Option<String>, Option<bool>, Reply<Result<Info, Error>>),
     Compact(Id, Reply<Result<(), Error>>),
@@ -475,6 +478,10 @@ impl Manager {
         }
         let files = self.resolve(attachments).await?;
         self.ask(|r| Request::Send(id, text, files, queue, r)).await?
+    }
+
+    pub async fn agent_file(&self, token: String, name: String, data: Vec<u8>) -> Result<Attached, Error> {
+        self.ask(|r| Request::AgentFile(token, name, data, r)).await?
     }
 
     pub async fn queue_action(&self, id: Id, qid: String, send: bool) -> Result<(), Error> {
@@ -744,6 +751,7 @@ struct Conversation {
     live: Option<u64>,
     retried: bool,
     partial: String,
+    reply_files: Vec<Attached>,
     status: Option<String>,
     /// The last status that was reported.
     announced: State,
@@ -777,6 +785,7 @@ impl Conversation {
             live: None,
             retried: false,
             partial: String::new(),
+            reply_files: Vec::new(),
             status: None,
             announced: State::Idle,
             work: VecDeque::new(),
@@ -969,6 +978,7 @@ impl Conversation {
 
 /// An adapter that is starting, running, or closing. It takes up the limit until it is gone.
 struct Slot {
+    send_token: Option<String>,
     conversation: Id,
     engine: Engine,
     task: JoinHandle<()>,
@@ -1098,6 +1108,9 @@ impl Core {
             }
             Request::Send(id, text, files, queue, reply) => {
                 let _ = reply.send(self.send(id, text, files, queue, None));
+            }
+            Request::AgentFile(token, name, data, reply) => {
+                let _ = reply.send(self.agent_file(&token, &name, &data));
             }
             Request::QueueAction(id, qid, send, reply) => {
                 let _ = reply.send(self.queue_action(id, &qid, send));
@@ -1540,6 +1553,7 @@ impl Core {
             return Err(Error::Busy);
         }
         let config = Config {
+            send: None,
             bin: self.options.bin(s.engine),
             cwd: self.options.cwd.clone(),
             session_id: session,
@@ -1795,7 +1809,8 @@ impl Core {
             error: error.clone(),
         });
         let work = (c.work.drain(..).collect(), std::mem::take(&mut c.work_dropped));
-        let entry = c.add_entry(Role::Assistant, done.text.clone(), (done.ok, done.stopped, error), Vec::new(), work);
+        let files = std::mem::take(&mut c.reply_files);
+        let entry = c.add_entry(Role::Assistant, done.text.clone(), (done.ok, done.stopped, error), files, work);
         if let Err(e) = prune_work(&self.options.dir, self.options.work_budget, id, &c.saved.history) {
             eprintln!("대화 {id} 작업 기록 정리 실패: {}", e.kind());
         }
@@ -1870,6 +1885,27 @@ impl Core {
         }
     }
 
+    fn agent_file(&mut self, token: &str, name: &str, data: &[u8]) -> Result<Attached, Error> {
+        let (epoch, slot) = self.slots.iter().find(|(_, slot)| slot.send_token.as_deref() == Some(token))
+            .ok_or(Error::Invalid)?;
+        let c = self.conversations.get_mut(&slot.conversation).ok_or(Error::NotFound)?;
+        if c.live != Some(*epoch) || !matches!(c.turn, Turn::Running { .. } | Turn::Sent { .. }) || slot.closing.is_some() {
+            return Err(Error::Busy);
+        }
+        if c.reply_files.len() >= MAX_FILES {
+            return Err(Error::TooMany);
+        }
+        if data.is_empty() {
+            return Err(Error::Invalid);
+        }
+        if data.len() > MAX_BYTES {
+            return Err(Error::TooLarge);
+        }
+        let file = self.store.put(name, data).map_err(|_| Error::Storage)?;
+        c.reply_files.push(file.clone());
+        Ok(file)
+    }
+
     fn start(&mut self, id: Id) {
         let Some(c) = self.conversations.get_mut(&id) else {
             return;
@@ -1881,7 +1917,22 @@ impl Core {
             (None, Some(source)) => (Some(source.session.clone()), true, Some(source.at.clone())),
             (None, None) => (None, false, None),
         };
+        let send = self.options.relay_url.as_ref().and_then(|url| {
+            Some(crate::adapter::SendContext {
+                url: url.clone(),
+                token: attachments::random_id().ok()?,
+                state: std::path::absolute(&self.options.dir).ok()?,
+                attachments: std::path::absolute(&self.options.attachments).ok()?,
+            })
+        });
+        let send_token = send.as_ref().map(|s| s.token.clone());
+        let prompt = if send.is_some() {
+            Some(format!("{}\n{}", self.options.prompt.as_deref().unwrap_or(""), crate::adapter::SEND_GUIDANCE).into())
+        } else {
+            self.options.prompt.clone()
+        };
         let config = Config {
+            send,
             bin: self.options.bin(engine),
             cwd: self.options.cwd.clone(),
             session_id,
@@ -1890,7 +1941,7 @@ impl Core {
             ephemeral: false,
             model: c.saved.model.clone(),
             effort: c.saved.effort.clone(),
-            prompt: self.options.prompt.clone(),
+            prompt,
         };
         self.epoch += 1;
         let epoch = self.epoch;
@@ -1908,6 +1959,7 @@ impl Core {
         self.slots.insert(
             epoch,
             Slot {
+                send_token,
                 conversation: id,
                 engine,
                 task,

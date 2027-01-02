@@ -181,6 +181,7 @@ pub fn router(config: Config) -> Router {
         .route("/v1/conversations/{id}/fork", post(fork))
         .route("/v1/conversations/{id}/btw", post(btw))
         .route("/v1/attachments", post(upload))
+        .route("/v1/agent-attachments", post(agent_upload))
         .route("/v1/attachments/{id}", get(download))
         .route("/v1/events", get(events))
         .route("/v1/models", get(models))
@@ -203,7 +204,7 @@ async fn guard(State(app): Shared, request: Request, next: Next) -> Response {
     if !peer.is_some_and(access::allowed_address) {
         return problem(StatusCode::FORBIDDEN, "forbidden", "Requests from this address are not accepted.");
     }
-    let binary = request.method() == Method::POST && request.uri().path() == "/v1/attachments";
+    let binary = request.method() == Method::POST && matches!(request.uri().path(), "/v1/attachments" | "/v1/agent-attachments");
     match access::browser_refusal(request.headers(), app.bind, binary) {
         None => next.run(request).await,
         Some(Refusal::Media) => {
@@ -417,6 +418,14 @@ async fn compact(State(app): Shared, UrlPath(raw): UrlPath<String>) -> Answer {
 }
 
 /// The body is the raw file (`application/octet-stream`). The name comes in the query `name`.
+async fn agent_upload(State(app): Shared, RawQuery(query): RawQuery, request: Request) -> Answer {
+    let token = request.headers().get("x-airis-send-token").and_then(|v| v.to_str().ok())
+        .ok_or(Error::Invalid)?.to_owned();
+    let name = query_value(query.as_deref(), "name").ok_or(Error::Invalid)?;
+    let data = to_bytes(request.into_body(), MAX_UPLOAD).await.map_err(|_| Failed::from(Error::TooLarge))?;
+    Ok(Json(json!(app.manager.agent_file(token, name, data.to_vec()).await?)))
+}
+
 async fn upload(State(app): Shared, RawQuery(query): RawQuery, request: Request) -> Answer {
     let name = query_value(query.as_deref(), "name").unwrap_or_else(|| "file".into());
     // The file size limit is applied here. The body limit outside (256KiB) does not apply to this address.

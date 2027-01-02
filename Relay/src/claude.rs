@@ -73,6 +73,9 @@ pub async fn start(config: Config) -> Result<Handle, Failure> {
     }
     let marker = proc::new_marker();
     proc::prepare(&mut cmd, &marker);
+    if let Some(send) = &config.send {
+        send.environment(&mut cmd);
+    }
     cmd.current_dir(&config.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
