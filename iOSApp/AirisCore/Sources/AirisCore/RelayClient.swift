@@ -36,7 +36,13 @@ public protocol RelayAPI: PushAPI {
     func history(_ id: Int) async throws -> Snapshot
     func create(engine: Engine, model: String?, effort: String?) async throws -> Conversation
     /// `attachments` are ids from `upload`.
-    func send(_ id: Int, text: String, attachments: [String]) async throws
+    /// `queue` holds the message until the running turn ends.
+    func send(_ id: Int, text: String, attachments: [String], queue: Bool) async throws
+    /// Sends a held message now, or removes it.
+    func queueAction(_ id: Int, message: String, send: Bool) async throws
+    func workDetail(_ id: Int, item: String) async throws -> WorkDetail
+    func dashboards() async throws -> [DashboardSummary]
+    func dashboard(_ id: String) async throws -> Dashboard
     func interrupt(_ id: Int) async throws
     /// Changes the title and/or archive flag. Answers with the conversation, as the server sees it now.
     func update(_ id: Int, title: String?, archived: Bool?) async throws -> Conversation
@@ -59,6 +65,10 @@ public protocol RelayAPI: PushAPI {
 
 public extension RelayAPI {
     func delegateJobs() async throws -> [DelegateJob] { [] }
+    func queueAction(_ id: Int, message: String, send: Bool) async throws {}
+    func workDetail(_ id: Int, item: String) async throws -> WorkDetail { throw APIError(status: 404, message: "Detail unavailable") }
+    func dashboards() async throws -> [DashboardSummary] { [] }
+    func dashboard(_ id: String) async throws -> Dashboard { throw APIError(status: 404, message: "No dashboard") }
 }
 
 /// Turns any request error into a sentence for the user.
@@ -191,6 +201,7 @@ public struct RelayClient: RelayAPI {
     private struct SendBody: Encodable {
         var text: String
         var attachments: [String]?
+        var queue: Bool?
     }
 
     private struct UpdateBody: Encodable {
@@ -260,8 +271,25 @@ public struct RelayClient: RelayAPI {
         try await decode(Conversation.self, request("POST", "/v1/conversations", body: engineBody(engine, model, effort)))
     }
 
-    public func send(_ id: Int, text: String, attachments: [String]) async throws {
-        let body = SendBody(text: text, attachments: attachments.isEmpty ? nil : attachments)
+    public func queueAction(_ id: Int, message: String, send: Bool) async throws {
+        let path = "/v1/conversations/\(id)/queue/\(attachmentQueryName(message))"
+        try await call(request(send ? "POST" : "DELETE", send ? path + "/send" : path))
+    }
+
+    public func workDetail(_ id: Int, item: String) async throws -> WorkDetail {
+        try await decode(WorkDetail.self, request("GET", "/v1/conversations/\(id)/work/\(attachmentQueryName(item))"))
+    }
+
+    public func dashboards() async throws -> [DashboardSummary] {
+        try await decode(Lossy<DashboardSummary>.self, request("GET", "/v1/dashboards")).values
+    }
+
+    public func dashboard(_ id: String) async throws -> Dashboard {
+        try await decode(Dashboard.self, request("GET", "/v1/dashboards/\(attachmentQueryName(id))"))
+    }
+
+    public func send(_ id: Int, text: String, attachments: [String], queue: Bool) async throws {
+        let body = SendBody(text: text, attachments: attachments.isEmpty ? nil : attachments, queue: queue ? true : nil)
         try await call(json("POST", "/v1/conversations/\(id)/messages", body))
     }
 

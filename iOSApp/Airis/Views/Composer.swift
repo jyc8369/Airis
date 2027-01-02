@@ -20,7 +20,10 @@ struct Composer: View {
     var body: some View {
         let draft = model.drafts[chat.id] ?? ""
         let files = model.attachments[chat.id] ?? []
-        let blank = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty
+        let quotes = model.quotes[chat.id] ?? []
+        let blank = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty && quotes.isEmpty
+        let suggestions = files.isEmpty && quotes.isEmpty
+            ? slashSuggestions(draft, engine: chat.info?.engine, running: chat.running) : []
         // Running with nothing typed: the button stops. Typing turns it back into send.
         let stop = chat.running && blank
 
@@ -31,6 +34,20 @@ struct Composer: View {
                     .padding(.horizontal, 4)
             }
             VStack(alignment: .leading, spacing: 4) {
+                ForEach(quotes) { QuoteChip(conversation: chat.id, quote: $0) }
+                if !suggestions.isEmpty {
+                    HStack(spacing: 8) {
+                        ForEach(suggestions, id: \.self) { name in
+                            Button("/\(name)") { model.drafts[chat.id] = "/\(name) " }
+                                .font(.footnote.monospaced())
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 32)
+                                .background(Color.white.opacity(0.12), in: Capsule())
+                                .accessibilityIdentifier("slash-\(name)")
+                        }
+                    }
+                    .padding(.top, 4)
+                }
                 if !files.isEmpty {
                     ScrollView(.horizontal) {
                         HStack(alignment: .top, spacing: 10) {
@@ -48,7 +65,7 @@ struct Composer: View {
                 }
                 ZStack(alignment: .topLeading) {
                     if draft.isEmpty {
-                        Text(chat.running ? "Add to the running task" : "Message Airis")
+                        Text(chat.running ? "Queue a message" : "Message Airis")
                             .foregroundStyle(Style.muted)
                             .padding(.top, 8)
                             .allowsHitTesting(false)
@@ -196,6 +213,43 @@ struct Composer: View {
 
     private static func capitalized(_ word: String) -> String {
         word.prefix(1).uppercased() + word.dropFirst()
+    }
+}
+
+/// A passage picked with "Add to chat", with room for a comment.
+private struct QuoteChip: View {
+    let conversation: Int
+    let quote: ChatQuote
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .top) {
+                Text(quote.source.isEmpty ? quote.text : "\(quote.text) — \(quote.source)")
+                    .font(.footnote)
+                    .foregroundStyle(Style.secondary)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button {
+                    model.quotes[conversation]?.removeAll { $0.id == quote.id }
+                } label: {
+                    Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).frame(width: 30, height: 30)
+                }
+                .accessibilityLabel("Remove quote")
+            }
+            TextField("Optional comment", text: Binding(
+                get: { model.quotes[conversation]?.first { $0.id == quote.id }?.comment ?? "" },
+                set: { value in
+                    guard let i = model.quotes[conversation]?.firstIndex(where: { $0.id == quote.id }) else { return }
+                    model.quotes[conversation]?[i].comment = value
+                }
+            ), axis: .vertical)
+            .font(.footnote)
+            .lineLimit(1...3)
+        }
+        .padding(8)
+        .background(Style.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityIdentifier("quote-chip")
     }
 }
 

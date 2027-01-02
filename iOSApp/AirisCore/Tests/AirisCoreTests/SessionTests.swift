@@ -22,7 +22,9 @@ private final class FakeAPI: RelayAPI, @unchecked Sendable {
     func models() async throws -> ModelCatalog { [:] }
     func history(_ id: Int) async throws -> Snapshot { snapshot }
     func create(engine: Engine, model: String?, effort: String?) async throws -> Conversation { conversations[0] }
-    func send(_ id: Int, text: String, attachments: [String]) async throws {
+    var sentQueue: [Bool] = []
+    func send(_ id: Int, text: String, attachments: [String], queue: Bool) async throws {
+        sentQueue.append(queue)
         sentAttachments.append(attachments)
         if let sendError { throw sendError }
     }
@@ -67,6 +69,14 @@ final class SessionTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTFail("timed out: \(what)")
+    }
+
+    func testSendWhileRunningIsQueued() async throws {
+        let api = FakeAPI()
+        api.conversations = [Conversation(id: 1, engine: .claude, state: .running)]
+        let session = try await start(api)
+        session.send(1, "later")
+        try await wait("sent") { api.sentQueue == [true] }
     }
 
     private func start(_ api: FakeAPI) async throws -> RelaySession {

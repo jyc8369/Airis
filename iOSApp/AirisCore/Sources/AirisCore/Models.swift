@@ -24,6 +24,26 @@ public enum RunState: String, Codable, Sendable {
     }
 }
 
+/// A message waiting in the queue until the running turn ends.
+public struct HeldMessage: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var text: String
+    public var attachments: [Attachment]
+
+    public init(id: String, text: String = "", attachments: [Attachment] = []) {
+        self.id = id
+        self.text = text
+        self.attachments = attachments
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        attachments = try c.decodeIfPresent([Attachment].self, forKey: .attachments) ?? []
+    }
+}
+
 public struct Conversation: Codable, Equatable, Identifiable, Sendable {
     public var id: Int
     public var title: String
@@ -38,10 +58,18 @@ public struct Conversation: Codable, Equatable, Identifiable, Sendable {
     public var context: ContextUsage?
     /// Sub-agents of this conversation. Empty on servers that do not report them.
     public var agents: [Agent]
+    /// Held messages, in delivery order.
+    public var queued: [HeldMessage]
+    public var queuePaused: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, engine, model, effort, state, updated, archived, context, agents, queued
+        case queuePaused = "queue_paused"
+    }
 
     public init(id: Int, title: String = "", engine: Engine, model: String? = nil, effort: String? = nil,
                 state: RunState = .idle, updated: Int64 = 0, archived: Bool = false, context: ContextUsage? = nil,
-                agents: [Agent] = []) {
+                agents: [Agent] = [], queued: [HeldMessage] = [], queuePaused: Bool = false) {
         self.id = id
         self.title = title
         self.engine = engine
@@ -52,6 +80,8 @@ public struct Conversation: Codable, Equatable, Identifiable, Sendable {
         self.archived = archived
         self.context = context
         self.agents = agents
+        self.queued = queued
+        self.queuePaused = queuePaused
     }
 
     public init(from decoder: Decoder) throws {
@@ -66,6 +96,8 @@ public struct Conversation: Codable, Equatable, Identifiable, Sendable {
         archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
         context = try c.decodeIfPresent(ContextUsage.self, forKey: .context)
         agents = try c.decodeIfPresent([Agent].self, forKey: .agents) ?? []
+        queued = try c.decodeIfPresent(Lossy<HeldMessage>.self, forKey: .queued)?.values ?? []
+        queuePaused = try c.decodeIfPresent(Bool.self, forKey: .queuePaused) ?? false
     }
 
     /// How many sub-agents are working now.
@@ -226,6 +258,83 @@ public enum ContextLevel: Equatable, Sendable {
     }
 }
 
+/// One thing the agent did during a reply (Relay/API.md "Work log").
+public struct WorkItem: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var kind: String
+    public var title: String
+    public var added: Int?
+    public var removed: Int?
+    public var hidden: Bool
+    public var ok: Bool?
+
+    public init(id: String, kind: String, title: String, added: Int? = nil, removed: Int? = nil,
+                hidden: Bool = false, ok: Bool? = nil) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.added = added
+        self.removed = removed
+        self.hidden = hidden
+        self.ok = ok
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "other"
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        added = try c.decodeIfPresent(Int.self, forKey: .added)
+        removed = try c.decodeIfPresent(Int.self, forKey: .removed)
+        hidden = try c.decodeIfPresent(Bool.self, forKey: .hidden) ?? false
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok)
+    }
+
+    /// The line shown for this item.
+    public var line: String {
+        switch kind {
+        case "agent": "Report from subagent: \(title)"
+        case "edit": added == nil && removed == nil ? title : "\(title) +\(added ?? 0) −\(removed ?? 0)"
+        default: title
+        }
+    }
+}
+
+/// "Ran 3 commands · 5 activities".
+public func workSummary(_ items: [WorkItem], dropped: Int = 0) -> String {
+    let commands = items.filter { $0.kind == "command" }.count
+    let total = items.count + dropped
+    let activities = total == 1 ? "1 activity" : "\(total) activities"
+    if commands == 0 { return activities }
+    return (commands == 1 ? "Ran 1 command" : "Ran \(commands) commands") + " · " + activities
+}
+
+public struct WorkDetail: Codable, Equatable, Sendable {
+    public struct Text: Codable, Equatable, Sendable {
+        public var text: String
+        public var truncated: Bool?
+    }
+    public struct Line: Codable, Equatable, Sendable {
+        public var op: String
+        public var text: String
+    }
+    public struct Diff: Codable, Equatable, Sendable {
+        public var lines: [Line]
+        public var truncated: Bool?
+    }
+    public var command: Text?
+    public var output: Text?
+    public var diff: Diff?
+    public var report: Text?
+
+    public init(command: Text? = nil, output: Text? = nil, diff: Diff? = nil, report: Text? = nil) {
+        self.command = command
+        self.output = output
+        self.diff = diff
+        self.report = report
+    }
+}
+
 public struct Entry: Codable, Equatable, Identifiable, Sendable {
     public var seq: Int
     public var role: Role
@@ -236,11 +345,19 @@ public struct Entry: Codable, Equatable, Identifiable, Sendable {
     public var error: String?
     public var time: Int64
     public var attachments: [Attachment]
+    public var work: [WorkItem]
+    public var workDropped: Int
 
     public var id: Int { seq }
 
+    private enum CodingKeys: String, CodingKey {
+        case seq, role, engine, text, ok, stopped, error, time, attachments, work
+        case workDropped = "work_dropped"
+    }
+
     public init(seq: Int, role: Role, engine: Engine, text: String = "", ok: Bool = true,
-                stopped: Bool = false, error: String? = nil, time: Int64 = 0, attachments: [Attachment] = []) {
+                stopped: Bool = false, error: String? = nil, time: Int64 = 0, attachments: [Attachment] = [],
+                work: [WorkItem] = [], workDropped: Int = 0) {
         self.seq = seq
         self.role = role
         self.engine = engine
@@ -250,6 +367,8 @@ public struct Entry: Codable, Equatable, Identifiable, Sendable {
         self.error = error
         self.time = time
         self.attachments = attachments
+        self.work = work
+        self.workDropped = workDropped
     }
 
     public init(from decoder: Decoder) throws {
@@ -263,6 +382,8 @@ public struct Entry: Codable, Equatable, Identifiable, Sendable {
         error = try c.decodeIfPresent(String.self, forKey: .error)
         time = try c.decodeIfPresent(Int64.self, forKey: .time) ?? 0
         attachments = try c.decodeIfPresent([Attachment].self, forKey: .attachments) ?? []
+        work = try c.decodeIfPresent(Lossy<WorkItem>.self, forKey: .work)?.values ?? []
+        workDropped = try c.decodeIfPresent(Int.self, forKey: .workDropped) ?? 0
     }
 }
 
@@ -310,6 +431,7 @@ public struct ServerEvent: Equatable, Sendable {
         case turnStarted
         case text(String)
         case status(String)
+        case work(index: Int, item: WorkItem)
         case done(Done)
         case changed(Conversation)
         case message(Entry)

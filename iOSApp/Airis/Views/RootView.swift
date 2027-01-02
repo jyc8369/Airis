@@ -29,6 +29,12 @@ struct RootView: View {
                         DocsScreen(config: model.settings.config(), showTabs: true)
                             .toolbar(.hidden, for: .tabBar)
                     }
+                    Tab(AppTab.agents.title, systemImage: AppTab.agents.icon, value: AppTab.agents) {
+                        AgentsTabView().toolbar(.hidden, for: .tabBar)
+                    }
+                    Tab(AppTab.dashboard.title, systemImage: AppTab.dashboard.icon, value: AppTab.dashboard) {
+                        DashboardView().toolbar(.hidden, for: .tabBar)
+                    }
                 }
                 .toolbar(.hidden, for: .tabBar)
             }

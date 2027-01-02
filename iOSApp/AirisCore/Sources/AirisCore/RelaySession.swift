@@ -293,6 +293,8 @@ public final class RelaySession {
     public func send(_ id: Int, _ text: String, files: [OutgoingFile] = [], result: @escaping (Bool) -> Void = { _ in }) {
         if client == nil || blocked { return result(false) }
         let previous = conversations.first { $0.id == id }?.state
+        // While a turn runs, the message waits its turn in the server's queue.
+        let queue = previous?.isActive == true
         // Marked before the request so that leaving the app right away still keeps watching.
         if let previous, !previous.isActive { setState(id, .queued) }
         request(onFailure: {
@@ -303,7 +305,7 @@ public final class RelaySession {
             for file in files {
                 ids.append(try await api.upload(name: file.name, data: file.data).id)
             }
-            try await api.send(id, text: text, attachments: ids)
+            try await api.send(id, text: text, attachments: ids, queue: queue)
             result(true)
             if current(), self.link != .online { self.reload() }
         }
@@ -361,6 +363,33 @@ public final class RelaySession {
     public func delegateJobs() async throws -> [DelegateJob] {
         guard !blocked, let client else { return [] }
         return try await client.delegateJobs()
+    }
+
+    /// Sends a held message now, or removes it.
+    public func queueAction(_ id: Int, message: String, send: Bool) {
+        request { api, current in
+            try await api.queueAction(id, message: message, send: send)
+            if current() { self.reload() }
+        }
+    }
+
+    public func workDetail(_ id: Int, item: String) async throws -> WorkDetail {
+        guard !blocked, let client else { throw APIError(status: 0, message: "The server is unavailable.") }
+        return try await client.workDetail(id, item: item)
+    }
+
+    /// Every dashboard. One whose revision did not change is taken from `previous` instead of being read again.
+    public func dashboards(previous: [Dashboard]) async throws -> [Dashboard] {
+        guard !blocked, let client else { throw APIError(status: 0, message: "The server is unavailable.") }
+        var out: [Dashboard] = []
+        for summary in try await client.dashboards() {
+            if let same = previous.first(where: { $0.id == summary.id && $0.rev == summary.rev }) {
+                out.append(same)
+            } else {
+                out.append(try await client.dashboard(summary.id))
+            }
+        }
+        return out
     }
 
     /// Bytes of a file in a message. Throws instead of showing a notice: the caller shows a plain card.

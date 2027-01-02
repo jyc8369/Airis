@@ -4,6 +4,8 @@ import UIKit
 
 struct MarkdownView: View {
     let source: String
+    /// Set for a finished reply: its text can then be added to the chat as a quote.
+    var quotable = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -19,27 +21,51 @@ struct MarkdownView: View {
     @ViewBuilder private func view(_ block: Block) -> some View {
         switch block {
         case .paragraph(let text):
-            Text(inline(text)).lineSpacing(4).textSelection(.enabled)
-        case .heading(let level, let text):
-            Text(inline(text))
-                .font(level == 1 ? .title2.weight(.bold) : level == 2 ? .title3.weight(.bold) : .headline.weight(.bold))
-                .foregroundStyle(Style.emphasis)
-                .padding(.top, 4)
-                .accessibilityAddTraits(.isHeader)
-        case .item(let marker, let depth, let text):
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(marker).foregroundStyle(Style.secondary).monospacedDigit()
+            if quotable {
+                SelectableText(text: richText(text))
+            } else {
                 Text(inline(text)).lineSpacing(4).textSelection(.enabled)
+            }
+        case .heading(let level, let text):
+            Group {
+                if quotable {
+                    SelectableText(text: richText(text, style: level == 1 ? .title2 : level == 2 ? .title3 : .headline,
+                                                  weight: .bold, color: Style.emphasis, lineSpacing: 0))
+                } else {
+                    Text(inline(text))
+                        .font(level == 1 ? .title2.weight(.bold) : level == 2 ? .title3.weight(.bold) : .headline.weight(.bold))
+                        .foregroundStyle(Style.emphasis)
+                }
+            }
+            .padding(.top, 4)
+            .accessibilityAddTraits(.isHeader)
+        case .item(let marker, let depth, let text):
+            HStack(alignment: quotable ? .top : .firstTextBaseline, spacing: 8) {
+                Text(marker).foregroundStyle(Style.secondary).monospacedDigit()
+                if quotable {
+                    SelectableText(text: richText(text))
+                } else {
+                    Text(inline(text)).lineSpacing(4).textSelection(.enabled)
+                }
             }
             .padding(.leading, CGFloat(depth) * 18)
         case .quote(let text):
-            Text(inline(text))
-                .foregroundStyle(Style.secondary)
-                .textSelection(.enabled)
+            Group {
+                if quotable {
+                    SelectableText(text: richText(text, color: Style.secondary, lineSpacing: 0))
+                } else {
+                    Text(inline(text)).foregroundStyle(Style.secondary).textSelection(.enabled)
+                }
+            }
                 .padding(.leading, 12)
                 .overlay(alignment: .leading) { Rectangle().fill(Style.separator).frame(width: 3) }
         case .code(let language, let code):
-            CodeBlock(language: language, code: code)
+            // A diagram waits until the reply is finished: half a source cannot be drawn.
+            if quotable && language.lowercased() == "mermaid" {
+                MermaidView(source: code)
+            } else {
+                CodeBlock(language: language, code: code, quotable: quotable)
+            }
         case .table(let header, let rows):
             TableBlock(rows: [header] + rows)
         case .rule:
@@ -75,6 +101,7 @@ func inline(_ text: String) -> AttributedString {
 private struct CodeBlock: View {
     let language: String
     let code: String
+    let quotable: Bool
     @State private var copied = false
 
     var body: some View {
@@ -103,11 +130,17 @@ private struct CodeBlock: View {
             .padding(.horizontal, 12)
             Hairline()
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(code)
-                    .font(.system(.footnote, design: .monospaced))
-                    .lineSpacing(3)
-                    .textSelection(.enabled)
-                    .padding(12)
+                Group {
+                    if quotable {
+                        SelectableText(text: codeText(code)).fixedSize()
+                    } else {
+                        Text(code)
+                            .font(.system(.footnote, design: .monospaced))
+                            .lineSpacing(3)
+                            .textSelection(.enabled)
+                    }
+                }
+                .padding(12)
             }
         }
         .background(Style.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))

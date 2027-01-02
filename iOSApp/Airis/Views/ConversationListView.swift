@@ -18,7 +18,6 @@ struct ConversationListView: View {
 
         VStack(spacing: 0) {
             TitleBar(title: "Airis") {
-                MainTabs()
                 Button {
                     usageOpen = true
                 } label: {
@@ -34,6 +33,9 @@ struct ConversationListView: View {
                 .accessibilityLabel("Settings")
                 .accessibilityIdentifier("settings")
             }
+            HStack { MainTabs(); Spacer() }
+                .padding(.horizontal, 12)
+                .padding(.top, 4)
             if let message = session.link.message {
                 Button {
                     session.reconnect()

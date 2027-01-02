@@ -18,6 +18,8 @@ public struct ChatState: Equatable, Sendable {
     public var model: String?
     public var effort: String?
     public var context: Int64?
+    /// Work items of the running reply by position. The saved entry carries them once the reply ends.
+    public var work: [Int: WorkItem] = [:]
 
     public init(id: Int, info: Conversation? = nil) {
         self.id = id
@@ -44,6 +46,7 @@ public struct ChatState: Equatable, Sendable {
         }
         // Always replaced, even by a smaller one: the numbers restart with the server.
         cursor = s.cursor
+        if !s.info.state.isActive { work = [:] }
         loaded = true
         model = s.info.model ?? model
         effort = s.info.effort ?? effort
@@ -63,7 +66,10 @@ public struct ChatState: Equatable, Sendable {
         case .turnStarted:
             partial = ""
             statuses = []
+            work = [:]
             runningSince = runningSince ?? now
+        case .work(let index, let item):
+            work[index] = item
         case .text(let text):
             partial += text
         case .status(let text):
@@ -76,10 +82,12 @@ public struct ChatState: Equatable, Sendable {
             if entry.role == .assistant {
                 partial = ""
                 statuses = []
+                work = [:]
             }
         case .done(let done):
             partial = ""
             statuses = []
+            work = [:]
             runningSince = nil
             model = done.model ?? model
             effort = done.effort ?? effort
