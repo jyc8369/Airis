@@ -664,6 +664,37 @@ async fn running_subagents_end_with_a_failed_turn() {
 }
 
 #[tokio::test]
+async fn background_agents_keep_the_conversation_busy_after_the_turn() {
+    let mut r = rig_at(temp(), |o| o.idle = Duration::from_millis(100));
+    let (id, mut f) = r.running().await;
+    let start = || Event::Agent(AgentUpdate::Started { id: "b".into(), title: "조사".into(), parent: None, model: None });
+    f.emit(start());
+    f.emit(Event::Agent(AgentUpdate::Detached { id: "b".into() }));
+    f.done("launched");
+    r.done(id).await;
+    assert_eq!(r.state(id).await, State::Idle);
+    assert_eq!(r.manager.busy().await.unwrap(), 1);
+    // The adapter is not closed as idle while the agent runs.
+    sleep(Duration::from_millis(300)).await;
+    f.quiet().await;
+    // The turn the CLI starts on its own keeps the running agent.
+    f.emit(Event::TurnStarted);
+    f.done("still waiting");
+    r.done(id).await;
+    assert_eq!(r.manager.history(id, 0).await.unwrap().info.agents[0].state, AgentState::Running);
+    f.emit(Event::Agent(AgentUpdate::Ended { id: "b".into(), ok: true }));
+    r.info_until(id, |i| i.agents[0].state == AgentState::Done).await;
+    assert_eq!(r.manager.busy().await.unwrap(), 0);
+    // A resumed agent runs again, and dies with its process.
+    f.emit(start());
+    r.info_until(id, |i| i.agents[0].state == AgentState::Running).await;
+    assert_eq!(r.manager.busy().await.unwrap(), 1);
+    drop(f);
+    r.info_until(id, |i| i.agents[0].state == AgentState::Failed).await;
+    assert_eq!(r.manager.busy().await.unwrap(), 0);
+}
+
+#[tokio::test]
 async fn names_archive_and_usage_survive_a_restart() {
     let mut r = rig();
     let id = r.new_conversation().await;

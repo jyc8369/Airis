@@ -195,6 +195,9 @@ pub struct AgentInfo {
     pub parent: Option<String>,
     /// 도구 입력에 준 모델 이름. 없으면 None.
     pub model: Option<String>,
+    /// Runs in the background, so the end of a turn does not end it. A restart ends it anyway.
+    #[serde(skip)]
+    pub detached: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -592,11 +595,16 @@ impl Conversation {
         let agents = &mut self.saved.agents;
         match update {
             AgentUpdate::Started { id, title, parent, model } => {
-                if agents.iter().any(|a| a.id == id) {
+                if let Some(a) = agents.iter_mut().find(|a| a.id == id) {
+                    // A finished background agent that was resumed.
+                    if a.state != AgentState::Running {
+                        (a.state, a.ended, a.status) = (AgentState::Running, None, None);
+                    }
                     return;
                 }
                 if agents.len() >= MAX_AGENTS {
-                    agents.remove(0);
+                    let oldest = agents.iter().position(|a| a.state != AgentState::Running);
+                    agents.remove(oldest.unwrap_or(0));
                 }
                 let started = now_ms();
                 agents.push(AgentInfo {
@@ -608,7 +616,13 @@ impl Conversation {
                     status: None,
                     parent,
                     model,
+                    detached: false,
                 });
+            }
+            AgentUpdate::Detached { id } => {
+                if let Some(a) = agents.iter_mut().find(|a| a.id == id) {
+                    a.detached = true;
+                }
             }
             AgentUpdate::Status { id, text } => {
                 if let Some(a) = agents.iter_mut().find(|a| a.id == id && a.state == AgentState::Running) {
@@ -622,6 +636,11 @@ impl Conversation {
                 }
             }
         }
+    }
+
+    /// Background agents keep the conversation at work after its turn has ended.
+    fn has_agents(&self) -> bool {
+        self.saved.agents.iter().any(|a| a.state == AgentState::Running)
     }
 
     fn waiting(&self) -> usize {
@@ -777,7 +796,7 @@ impl Core {
                 let _ = reply.send(self.create(engine, title, model, effort));
             }
             Request::Busy(reply) => {
-                let count = self.conversations.values().filter(|c| matches!(c.state(), State::Running | State::Queued));
+                let count = self.conversations.values().filter(|c| matches!(c.state(), State::Running | State::Queued) || c.has_agents());
                 let _ = reply.send(count.count());
             }
             Request::List(reply) => {
@@ -1106,8 +1125,8 @@ impl Core {
                 c.partial.clear();
                 c.status = None;
                 // 지난 작업의 하위 에이전트 목록은 새 작업이 시작될 때 비운다.
-                let cleared = (!c.saved.agents.is_empty()).then(|| {
-                    c.saved.agents.clear();
+                let cleared = c.saved.agents.iter().any(|a| a.state != AgentState::Running).then(|| {
+                    c.saved.agents.retain(|a| a.state == AgentState::Running);
                     c.info()
                 });
                 self.persist(id);
@@ -1174,6 +1193,14 @@ impl Core {
         c.live = None;
         let turn = std::mem::replace(&mut c.turn, Turn::None);
         let stopping = c.stopping.take().is_some();
+        // The process is gone, so its background agents are too.
+        let orphaned = c.has_agents().then(|| {
+            let now = now_ms();
+            for agent in c.saved.agents.iter_mut().filter(|a| a.state == AgentState::Running) {
+                (agent.state, agent.ended) = (AgentState::Failed, Some(now));
+            }
+            c.info()
+        });
         let done = match turn {
             Turn::Sent { .. } | Turn::Running { .. } if stopping => Some(stopped()),
             Turn::Sent { pending, .. } if !c.retried => {
@@ -1195,6 +1222,10 @@ impl Core {
         };
         if let Some(done) = done {
             self.finish(id, done, !stopping);
+        }
+        if let Some(info) = orphaned {
+            self.persist(id);
+            self.notify(id, Update::Changed(info));
         }
         self.changed(id);
     }
@@ -1220,7 +1251,7 @@ impl Core {
         c.retried = false;
         // 작업이 끝나면 남은 하위 에이전트도 끝난 것이다. 목록은 다음 작업이 시작될 때까지 남긴다.
         let now = now_ms();
-        for agent in c.saved.agents.iter_mut().filter(|a| a.state == AgentState::Running) {
+        for agent in c.saved.agents.iter_mut().filter(|a| a.state == AgentState::Running && !a.detached) {
             agent.state = if done.ok { AgentState::Done } else { AgentState::Failed };
             agent.ended = Some(now);
         }
@@ -1370,7 +1401,7 @@ impl Core {
             && self
                 .conversations
                 .get(&slot.conversation)
-                .is_some_and(|c| c.queue.is_empty() && matches!(c.turn, Turn::None))
+                .is_some_and(|c| c.queue.is_empty() && matches!(c.turn, Turn::None) && !c.has_agents())
     }
 
     fn least_recent_idle(&self) -> Option<u64> {

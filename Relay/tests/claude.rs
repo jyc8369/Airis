@@ -95,6 +95,26 @@ for raw in sys.stdin:
             out({'type': 'user', 'session_id': sid, 'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'toolu_p', 'content': 'done'}]}})
             text('ok')
             result('ok')
+        elif t == 'background':
+            # The order the real CLI (2.1.358) writes a background agent in, and then its resume.
+            def sys_(sub, **k):
+                out(dict({'type': 'system', 'subtype': sub, 'session_id': sid}, **k))
+            def launch(tool, name, inp):
+                init()
+                say({'type': 'tool_use', 'id': tool, 'name': name, 'input': inp})
+                sys_('background_tasks_changed', tasks=[{'task_id': 'k1'}])
+                sys_('task_started', task_id='k1', tool_use_id=tool, task_type='local_agent', is_backgrounded=True, description='background work')
+                out({'type': 'user', 'session_id': sid, 'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': tool, 'content': 'launched'}]}})
+                text('ok'); result('ok')
+            def finish(tool):
+                say({'type': 'tool_use', 'id': 'toolu_r', 'name': 'Read', 'input': {}}, parent_tool_use_id='toolu_bg')
+                sys_('task_notification', task_id='k1', tool_use_id=tool, status='completed')
+                sys_('background_tasks_changed', tasks=[])
+                init(); text('report'); result('report')
+            launch('toolu_bg', 'Agent', {'description': 'background work'})
+            finish('toolu_bg')
+            launch('toolu_send', 'SendMessage', {'to': 'k1'})
+            finish('toolu_send')
         elif t == '/compact':
             out({'type': 'system', 'subtype': 'compact_boundary', 'session_id': sid, 'compact_metadata': {'trigger': 'manual', 'pre_tokens': 900}})
             result('')
@@ -589,4 +609,25 @@ async fn failed_start_answers_a_queued_compaction() {
     h.commands.send(Command::Compact).unwrap();
     let (_, done) = turn(&mut h).await;
     assert_eq!(done.error, Some(Failure::NoSession));
+}
+#[tokio::test]
+async fn a_background_agent_ends_by_its_notification_not_by_its_launch() {
+    let mut h = fake(&dir("background"), None).await;
+    send(&h, "background");
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        let (events, _) = turn(&mut h).await;
+        seen.push(events.into_iter().filter_map(|e| match e {
+            Event::Agent(AgentUpdate::Started { id, .. }) => Some(format!("start {id}")),
+            Event::Agent(AgentUpdate::Detached { id }) => Some(format!("detach {id}")),
+            Event::Agent(AgentUpdate::Ended { id, ok }) => Some(format!("end {id} {ok}")),
+            _ => None,
+        }).collect::<Vec<_>>());
+    }
+    // Launch turn: still running. Report turn: ended. The resume keeps the first number.
+    assert_eq!(seen[0], ["start toolu_bg", "detach toolu_bg"]);
+    assert_eq!(seen[1], ["end toolu_bg true"]);
+    assert_eq!(seen[2], ["start toolu_bg", "detach toolu_bg"]);
+    assert_eq!(seen[3], ["end toolu_bg true"]);
+    close(h).await;
 }

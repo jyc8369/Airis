@@ -162,7 +162,7 @@ curl http://100.64.0.1:8788/v1/usage
 | GET /v1/status | `{"version":1,"state":"idle\|working\|unknown","since":<unix ms>,"time":<unix ms>,"sources":[{"name":"app","state":"idle\|working\|unknown","active":<n>}]}` |
 | GET /v1/status/events | Server-Sent Events. 연결하면 지금 상태를, 상태나 흐름 수가 바뀔 때마다 전체를 보낸다 |
 
-- `app`: 작업 중이거나 밀린 말이 있는 대화가 하나라도 있으면 `working`. `active`는 그런 대화의 수다. 관리자가 응답하지 않으면 `unknown`.
+- `app`: 작업 중이거나 밀린 말이 있는 대화가 하나라도 있으면 `working`. 턴이 끝난 뒤에도 백그라운드 하위 에이전트가 도는 대화도 `working`이다(이때 대화의 `state`는 `idle`). `active`는 그런 대화의 수다. 관리자가 응답하지 않으면 `unknown`.
 - `state`: 하나라도 `working`이면 `working`, 아니고 `unknown`이 있으면 `unknown`, 모두 `idle`이면 `idle`.
 - `since`: 전체 `state`가 마지막으로 바뀐 때. 서버를 켠 때부터 센다.
 - 제목이나 내용은 없다. 응답은 `Cache-Control: no-store`다.
