@@ -746,6 +746,17 @@ impl Adapter {
             return Next::Go;
         };
         let ok = line["is_error"] == Value::Bool(false) && line["subtype"] == "success";
+        // Resuming a session with a pending background notice makes the CLI report an empty result for it first.
+        // That is not the answer to the message just sent, so the task stays open.
+        if ok
+            && line["origin"]["kind"] == "task-notification"
+            && line["num_turns"] == 0
+            && line["result"].as_str().unwrap_or("").is_empty()
+            && turn.text.is_empty()
+        {
+            self.turn = Some(turn);
+            return Next::Go;
+        }
         self.succeeded |= ok;
         self.known.retain(|id| self.detached.contains(id));
         let stopped = !ok && self.stopping.is_some();

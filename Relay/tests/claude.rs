@@ -130,6 +130,9 @@ for raw in sys.stdin:
             finish('toolu_bg')
             launch('toolu_send', 'SendMessage', {'to': 'k1'})
             finish('toolu_send')
+        elif t == 'replay':
+            out({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': '', 'num_turns': 0, 'origin': {'kind': 'task-notification'}, 'session_id': sid, 'usage': {}})
+            time.sleep(0.1); init(); text('real'); result('real')
         elif t == '/compact':
             out({'type': 'system', 'subtype': 'compact_boundary', 'session_id': sid, 'compact_metadata': {'trigger': 'manual', 'pre_tokens': 900}})
             result('')
@@ -709,4 +712,12 @@ async fn a_background_agent_ends_by_its_notification_not_by_its_launch() {
     assert_eq!(seen[2], ["start toolu_bg", "detach toolu_bg"]);
     assert_eq!(seen[3], ["end toolu_bg true"]);
     close(h).await;
+}
+
+#[tokio::test]
+async fn a_replayed_task_notice_is_not_the_answer() {
+    let mut handle = fake(&dir("replay"), None).await;
+    send(&handle, "replay");
+    let (_, done) = turn(&mut handle).await;
+    assert_eq!(done.text, "real");
 }
