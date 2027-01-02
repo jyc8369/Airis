@@ -355,7 +355,7 @@ dialog { width: 460px; max-width: calc(100vw - 32px); }
 #quicklook .sheet { height: 100%; }
 #quicklook-title { overflow-wrap: anywhere; }
 .docs-image-open { padding: 0; border: 0; background: transparent; max-width: 100%; cursor: zoom-in; }
-.queue-row { flex-wrap: wrap; }
+.queue-row { flex-wrap: wrap; flex-shrink: 0; }
 .queue-row .msg-files { flex-basis: 100%; max-width: 100%; margin: 0 0 4px; justify-content: flex-start; }
 .queue-row .msg-image img { max-width: 96px; max-height: 64px; }
 .agents-line .l { display: flex; align-items: center; min-width: 0; }

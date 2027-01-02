@@ -268,7 +268,7 @@ try:
          " && document.getElementById('tab-chat').getAttribute('aria-selected') === 'true'", "Linux: OS title bar kept, bar shows only the tabs, Chat selected")
     shot("tabs-native")
     # Update: downloads and verifies the new version 9.9.9; the restart button is in Settings. On Linux the files are not actually replaced, so a notice appears.
-    wait("document.getElementById('update-current').textContent === '0.1.25'", "Settings shows current version 0.1.25")
+    wait("document.getElementById('update-current').textContent === '0.1.26'", "Settings shows current version 0.1.26")
     wait("document.getElementById('open-settings').classList.contains('has-update')", "a dot on the Settings button")
     js("document.getElementById('open-settings').click()")
     wait("document.getElementById('settings').open && !document.getElementById('update-apply').hidden && document.getElementById('update-apply').textContent === 'Restart to update to 9.9.9'", "Settings: restart button for the new version")
@@ -833,6 +833,10 @@ try:
     wait("[...document.querySelectorAll('#queue-rows .queue-text')].map(x => x.textContent).join('|') === '큐 하나|큐 둘|메모.txt, queue.png|큐 셋|큐 넷|큐 다섯'", "rows keep the order they were sent in")
     # Many rows scroll inside the panel (at most 30% of the window height); at 640x440 the composer still fits
     wait("document.getElementById('queue-rows').clientHeight <= innerHeight * 0.3 + 1", "the rows take at most 30% of the window height")
+    wait("(() => { const rows = [...document.querySelectorAll('#queue-rows .queue-row')];"
+         " const files = rows[2].querySelector('.msg-files').getBoundingClientRect();"
+         " return files.bottom <= rows[2].getBoundingClientRect().bottom && files.bottom <= rows[3].getBoundingClientRect().top; })()",
+         "queued attachments fit their row without overlapping the next row")
     shot("queue")
     wd("POST", f"/session/{sid}/window/rect", {"width": 640, "height": 440})
     wait("(r => r.bottom <= innerHeight && r.top >= 0)(document.getElementById('composer').getBoundingClientRect()) && document.getElementById('input').getBoundingClientRect().bottom <= innerHeight"
