@@ -21,6 +21,7 @@ struct SelectableText: UIViewRepresentable {
         view.delegate = context.coordinator
         view.isEditable = false
         view.isScrollEnabled = false
+        view.adjustsFontForContentSizeCategory = true
         view.backgroundColor = .clear
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
@@ -77,7 +78,7 @@ struct SelectableText: UIViewRepresentable {
 func richText(_ source: String, style: UIFont.TextStyle = .callout, weight: UIFont.Weight = .regular,
               color: Color = Style.bodyText, lineSpacing: CGFloat = 4) -> NSAttributedString {
     let out = NSMutableAttributedString()
-    let size = UIFont.preferredFont(forTextStyle: style).pointSize
+    let size = defaultPointSize(style)
     let paragraph = NSMutableParagraphStyle()
     paragraph.lineSpacing = lineSpacing
     for span in parseInline(source) {
@@ -87,6 +88,7 @@ func richText(_ source: String, style: UIFont.TextStyle = .callout, weight: UIFo
             font.fontDescriptor.symbolicTraits.union(.traitItalic)) {
             font = UIFont(descriptor: italic, size: size)
         }
+        font = UIFontMetrics(forTextStyle: style).scaledFont(for: font)
         var attributes: [NSAttributedString.Key: Any] = [
             .font: font, .paragraphStyle: paragraph,
             .foregroundColor: UIColor(span.bold ? Style.emphasis : color),
@@ -104,7 +106,14 @@ func codeText(_ code: String) -> NSAttributedString {
     let paragraph = NSMutableParagraphStyle()
     paragraph.lineSpacing = 3
     return NSAttributedString(string: code, attributes: [
-        .font: UIFont.monospacedSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .footnote).pointSize, weight: .regular),
+        .font: UIFontMetrics(forTextStyle: .footnote)
+            .scaledFont(for: .monospacedSystemFont(ofSize: defaultPointSize(.footnote), weight: .regular)),
         .foregroundColor: UIColor(Style.bodyText), .paragraphStyle: paragraph,
     ])
+}
+
+/// The size of a text style before the user's text size setting scales it.
+private func defaultPointSize(_ style: UIFont.TextStyle) -> CGFloat {
+    UIFont.preferredFont(forTextStyle: style,
+                         compatibleWith: UITraitCollection(preferredContentSizeCategory: .large)).pointSize
 }

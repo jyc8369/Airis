@@ -4,7 +4,7 @@ import Observation
 import UIKit
 
 /// The top-level tabs. They keep their state while the other is shown.
-enum AppTab: Hashable, CaseIterable {
+enum AppTab: String, CaseIterable {
     case chat, docs, agents, dashboard
 
     var title: String { rawValue.capitalized }
