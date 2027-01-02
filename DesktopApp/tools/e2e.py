@@ -52,6 +52,33 @@ def menu_click(text):
     js("[...document.querySelectorAll('#menu button')].find(b => b.textContent === arguments[0]).click()", text)
 
 
+# Selects text in the last finished reply, from the first text to the end of the last one (the text may span several
+# elements, as bold and code do), then sends the mouseup a mouse selection would send.
+SELECT_REPLY = """
+const body = [...document.querySelectorAll('#entries .md.assistant[data-seq]')].pop();
+const nodes = [];
+const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n);
+const a = nodes.findIndex(n => n.data.includes(arguments[0]));
+const b = nodes.findIndex((n, i) => i >= a && n.data.includes(arguments[1]));
+const startOff = nodes[a].data.indexOf(arguments[0]);
+const endOff = (a === b && arguments[1] === arguments[0]) ? startOff + arguments[0].length
+  : nodes[b].data.indexOf(arguments[1]) + arguments[1].length;
+const range = document.createRange();
+range.setStart(nodes[a], startOff);
+range.setEnd(nodes[b], endOff);
+const sel = window.getSelection();
+sel.removeAllRanges();
+sel.addRange(range);
+document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+return sel.toString();
+"""
+
+
+def select_reply(first, last=None):
+    return js(SELECT_REPLY, first, last or first)
+
+
 def png_bytes():
     import struct, zlib
     raw = b"".join(b"\x00" + b"\xff\x44\x44" * 8 for _ in range(8))
@@ -224,7 +251,7 @@ try:
          " && document.getElementById('tab-chat').getAttribute('aria-selected') === 'true'", "Linux: OS title bar kept, bar shows only the tabs, Chat selected")
     shot("tabs-native")
     # Update: downloads and verifies the new version 9.9.9; the restart button is in Settings. On Linux the files are not actually replaced, so a notice appears.
-    wait("document.getElementById('update-current').textContent === '0.1.23'", "Settings shows current version 0.1.23")
+    wait("document.getElementById('update-current').textContent === '0.1.24'", "Settings shows current version 0.1.24")
     wait("document.getElementById('open-settings').classList.contains('has-update')", "a dot on the Settings button")
     js("document.getElementById('open-settings').click()")
     wait("document.getElementById('settings').open && !document.getElementById('update-apply').hidden && document.getElementById('update-apply').textContent === 'Restart to update to 9.9.9'", "Settings: restart button for the new version")
@@ -564,6 +591,115 @@ try:
     menu_click("Fork")
     wait("document.getElementById('title').textContent === '분기 원본 (fork) (fork)' && document.querySelectorAll('.user').length === 2", "fork from the conversation menu")
     print("ok   side questions and fork checked")
+
+    # Quotes: select text in a finished reply, Add to chat (comment box, marker, chip), Esc keeps a quote without a comment,
+    # tab and conversation switches keep the highlights, Ask in side chat puts a blockquote in its input, sending
+    # composes the quotes and draws them as quotes in the bubble. A new conversation keeps the other flows clean.
+    js("document.getElementById('new-chat').click()")
+    say("인용 대상")
+    wait("document.querySelectorAll('#entries .md.assistant[data-seq]').length === 1 && document.querySelector('#entries .reply-footer')", "quotes: a finished reply to quote")
+    select_reply("Bold", "code")
+    wait("!document.getElementById('quote-bar').hidden && (r => r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && r.width > 0)(document.getElementById('quote-bar').getBoundingClientRect())", "a selection in a reply shows the bar inside the window")
+    shot("quote-bar")
+    # The bar goes on Esc, when the selection clears, on scroll; it never appears for a user message
+    key("Escape", key="Escape")
+    wait("document.getElementById('quote-bar').hidden", "Esc hides the quote bar")
+    select_reply("Bold", "code")
+    wait("!document.getElementById('quote-bar').hidden", "the bar comes back for a new selection")
+    js("window.getSelection().removeAllRanges()")
+    wait("document.getElementById('quote-bar').hidden", "a cleared selection hides the bar")
+    select_reply("Bold", "code")
+    wait("!document.getElementById('quote-bar').hidden", "the bar is shown again")
+    js("document.getElementById('scroll').dispatchEvent(new Event('scroll'))")
+    wait("document.getElementById('quote-bar').hidden", "scrolling hides the bar")
+    js("const n = document.querySelector('#entries .user'); const r = document.createRange(); r.selectNodeContents(n); const s = window.getSelection(); s.removeAllRanges(); s.addRange(r); document.dispatchEvent(new MouseEvent('mouseup', {bubbles: true}));")
+    wait("document.getElementById('quote-bar').hidden && !document.querySelector('#quotes').textContent.includes('인용 대상')", "a user message cannot be quoted")
+    select_reply("Bold", "code")
+    wait("!document.getElementById('quote-bar').hidden", "the bar is shown for the reply again")
+    js("document.getElementById('quote-add').click()")
+    wait("!document.getElementById('quote-box').hidden && document.activeElement.id === 'quote-input' && document.querySelectorAll('#entries mark.quote-hl').length >= 2 && document.querySelector('#entries .quote-marker').dataset.n === '1'", "Add to chat: highlight, marker 1, and the comment box is open")
+    wait("document.getElementById('quote-bar').hidden && (r => r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight)(document.getElementById('quote-box').getBoundingClientRect())", "the box opens inside the window and the bar is gone")
+    js("const i = document.getElementById('quote-input'); i.value = 'dddd'; i.dispatchEvent(new Event('input', {bubbles: true}))")
+    shot("quote-comment")
+    js("document.getElementById('quote-input').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', keyCode: 13, bubbles: true, cancelable: true}))")
+    wait("document.getElementById('quote-box').hidden && document.querySelector('#quotes .quote-chip .quote-comment').textContent === 'dddd' && document.querySelector('#quotes .quote-excerpt').textContent === '\u201cBold and code\u201d'", "Enter saves the comment; the chip shows it in bold over the quote")
+    select_reply("Details")
+    js("document.getElementById('quote-add').click()")
+    wait("!document.getElementById('quote-box').hidden && document.querySelectorAll('#quotes .quote-chip').length === 2 && document.querySelector('#entries .quote-marker[data-n=\"2\"]')", "a second quote gets marker 2")
+    js("const i = document.getElementById('quote-input'); i.value = 'typed but dropped'; i.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}))")
+    wait("document.getElementById('quote-box').hidden && document.querySelectorAll('#quotes .quote-chip .quote-comment').length === 1 && document.querySelectorAll('#quotes .quote-chip').length === 2", "Esc keeps the second quote without a comment")
+    # Clicking marker 2 reopens its box; Cancel keeps it as it was
+    js("document.querySelector('#entries .quote-marker[data-n=\"2\"]').click()")
+    wait("!document.getElementById('quote-box').hidden && document.getElementById('quote-input').value === ''", "clicking a marker reopens its box")
+    js("document.getElementById('quote-cancel').click()")
+    wait("document.getElementById('quote-box').hidden && document.querySelectorAll('#quotes .quote-chip').length === 2", "Cancel keeps both quotes")
+    # The trash button in the box removes the quote and its highlight; the one left keeps its comment and number
+    js("document.querySelector('#entries .quote-marker[data-n=\"2\"]').click()")
+    js("document.getElementById('quote-delete').click()")
+    wait("document.getElementById('quote-box').hidden && document.querySelectorAll('#quotes .quote-chip').length === 1 && document.querySelector('#quotes .quote-comment').textContent === 'dddd' && ![...document.querySelectorAll('#entries mark.quote-hl')].some(m => m.textContent === 'Details')", "the trash button removes the quote and its highlight")
+    select_reply("Details")
+    js("document.getElementById('quote-add').click()")
+    js("document.getElementById('quote-input').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}))")
+    wait("document.querySelectorAll('#quotes .quote-chip').length === 2 && document.getElementById('quote-box').hidden", "the quote is added again without a comment")
+    # The highlights and the chips survive a tab switch and a conversation switch (the transcript is drawn again)
+    js("document.getElementById('tab-docs').click()")
+    js("document.getElementById('tab-chat').click()")
+    wait("document.querySelectorAll('#quotes .quote-chip').length === 2 && document.querySelectorAll('#entries mark.quote-hl').length >= 2", "switching Docs and back keeps the quotes")
+    js("document.getElementById('new-chat').click()")
+    js("[...document.querySelectorAll('#sessions .open')].find(b => b.textContent.includes('인용 대상')).click()")
+    wait("document.querySelectorAll('#quotes .quote-chip').length === 2 && [...document.querySelectorAll('#entries mark.quote-hl')].some(m => m.textContent === 'Details') && document.querySelector('#entries .quote-marker[data-n=\"2\"]')", "coming back to the conversation re-draws the highlights and markers")
+    # Ask in side chat: the quote goes into the side chat input as a blockquote (cursor after it); nothing is sent
+    select_reply("Bold", "code")
+    js("document.getElementById('quote-ask').click()")
+    wait("!document.getElementById('side').hidden && document.getElementById('side-input').value === '> Bold and code\\n\\n' && document.activeElement.id === 'side-input' && document.querySelectorAll('#side-list .side-q').length === 0", "Ask in side chat: a blockquote in the side input, not sent")
+    shot("quote-side")
+    js("document.getElementById('side-input').value = ''; document.getElementById('side-close').click()")
+    # The remove button drops a quote; the marker of the one left is renumbered
+    js("[...document.querySelectorAll('#quotes .quote-chip .quote-x')][1].click()")
+    wait("document.querySelectorAll('#quotes .quote-chip').length === 1 && document.querySelector('#entries .quote-marker').dataset.n === '1'", "remove button drops the quote; the marker stays 1")
+    select_reply("Details")
+    js("document.getElementById('quote-add').click()")
+    js("document.getElementById('quote-cancel').click()")
+    wait("document.querySelectorAll('#quotes .quote-chip').length === 2 && document.getElementById('quote-box').hidden", "a quote is added and cancelled")
+    # A slash command takes no quotes: they stay pending and are not put into the command
+    say("/btw 인용 질문")
+    wait("document.getElementById('side-list').textContent.includes('Side answer') && document.querySelectorAll('#quotes .quote-chip').length === 2 && document.getElementById('input').value === ''", "/btw keeps the pending quotes pending")
+    js("document.getElementById('side-close').click()")
+    # Eight chips in the smallest window: the composer stays on screen and the chip row scrolls
+    for _ in range(6):
+        select_reply("Details")
+        js("document.getElementById('quote-add').click()")
+        js("document.getElementById('quote-cancel').click()")
+    wait("document.querySelectorAll('#quotes .quote-chip').length === 8", "eight quotes pending")
+    qwin = wd("GET", f"/session/{sid}/window/rect")
+    wd("POST", f"/session/{sid}/window/rect", {"width": 640, "height": 440})
+    wait("(r => r.bottom <= innerHeight && r.top >= 0)(document.getElementById('composer').getBoundingClientRect()) && document.getElementById('input').getBoundingClientRect().bottom <= innerHeight"
+         " && document.getElementById('quotes').getBoundingClientRect().height <= 90 && document.getElementById('quotes').scrollHeight > document.getElementById('quotes').clientHeight",
+         "640x440 with eight chips: the composer fits and the chips scroll")
+    shot("quote-chips-narrow")
+    wd("POST", f"/session/{sid}/window/rect", {"width": qwin["width"], "height": qwin["height"]})
+    # Over the relay's limit (200,000 characters) the message is not sent: the error says so and the text stays
+    js("const i = document.getElementById('input'); i.value = 'a'.repeat(200001); i.dispatchEvent(new Event('input', {bubbles: true}))")
+    js("document.getElementById('input').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', keyCode: 13, bubbles: true, cancelable: true}))")
+    wait("document.getElementById('error').textContent.includes('too long') && document.getElementById('error').textContent.includes('limit is 200,000') && document.getElementById('input').value.length === 200001 && document.querySelectorAll('#quotes .quote-chip').length === 8", "too long: a clear error, nothing sent, quotes kept")
+    js("const i = document.getElementById('input'); i.value = ''; i.dispatchEvent(new Event('input', {bubbles: true}))")
+    # Send: the quotes go first as blockquotes (with their comments), then the typed text; the bubble draws them as quotes
+    say("이것도 봐 줘")
+    wait("document.getElementById('quotes').hidden && document.getElementById('input').value === ''", "sending clears the quotes")
+    wait("[...document.querySelectorAll('#entries .user')].some(u => u.querySelectorAll('.user-quote').length === 8 && u.querySelector('.user-quote').textContent === 'Bold and code' && u.textContent.includes('dddd') && u.textContent.includes('이것도 봐 줘'))",
+         "the sent bubble draws the quotes as quote blocks, comment and typed text included")
+    shot("quote-sent")
+    wait("[...document.querySelectorAll('#entries .md.assistant[data-seq]')].pop().textContent.includes('Details')", "the last reply is drawn")
+    select_reply("Details")
+    js("document.getElementById('quote-add').click()")
+    js("document.getElementById('quote-input').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}))")
+    wait("document.querySelectorAll('#quotes .quote-chip').length === 1", "one quote pending again")
+    js("document.getElementById('send').click()")
+    wait("document.getElementById('quotes').hidden && [...document.querySelectorAll('#entries .user')].some(u => u.querySelectorAll('.user-quote').length === 1 && u.textContent === 'Details')", "sending only quotes is allowed")
+    # Back in the fork the later Docs and tab checks were written for (its draft is typed there)
+    js("[...document.querySelectorAll('#sessions .open')].find(b => b.textContent.includes('(fork) (fork)')).click()")
+    wait("document.getElementById('title').textContent === '분기 원본 (fork) (fork)' && document.getElementById('input').value === ''", "back in the fork conversation")
+    print("ok   quotes checked")
 
     # Documents: sidebar tree, tabs in the right pane, wikilinks, graph, alternation with the side conversation,
     # usage screen, narrow window (fake_relay's vault copy)

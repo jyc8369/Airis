@@ -21,6 +21,9 @@
   let draft = { engine: "claude", model: "", effort: "" }; // settings for a new conversation
   const drafts = new Map(); // text being written and attachments per conversation { text, files }
   let files = []; // attachments in the current compose box { name, size, id, error, uploading, url }
+  let quotes = []; // pending quotes of the current conversation (see Airis.quoteAdd)
+  let quoteOpen = null; // id of the quote whose comment box is open
+  let quoteSel = null; // the selection the floating quote bar was shown for
   let catalog = {}; // model list per engine (/v1/models)
   let tab = "claude"; // engine being viewed in the model picker (only pressing it does not apply it)
   let sending = false;
@@ -120,6 +123,7 @@
     if (target.ticket !== ticket) return;
     const bottom = atBottom();
     target.replaceChildren(...nodes.map(build));
+    if (target.dataset.seq) paintQuotes(target); // a reply in the conversation: its quotes are drawn again
     if (bottom) toBottom();
   }
 
@@ -287,11 +291,14 @@
   function entryNode(entry) {
     const wrap = el("div", "entry");
     if (entry.role === "user") {
-      if (entry.text) wrap.append(el("div", "user", entry.text));
+      if (entry.text) wrap.append(userBubble(entry.text));
       if (entry.attachments && entry.attachments.length) wrap.append(attachmentList(entry.attachments));
       return wrap;
     }
     const body = el("div", "md assistant");
+    // Quotes are found again in this reply's text (see paintQuotes); the conversation keeps them apart.
+    body.dataset.seq = String(entry.seq);
+    body.dataset.conv = String(store.open ? store.open.id : 0);
     wrap.append(body);
     renderMarkdown(body, entry.text);
     if (entry.stopped) wrap.append(el("div", "row", "■ Stopped"));
@@ -529,7 +536,7 @@
   // The send button. Running with nothing to send it stops (white ■), as before. Running with text or files it sends,
   // and the message waits for the running reply (as Enter does); a separate Stop button then stays beside it.
   function hasComposerContent() {
-    return $("input").value.trim() !== "" || files.length > 0;
+    return $("input").value.trim() !== "" || files.length > 0 || quotes.length > 0;
   }
 
   function renderSend() {
@@ -814,12 +821,16 @@
 
   // Keeps the draft text and attachments of the compose box separate per conversation.
   function switchDraft(toId) {
-    drafts.set(store.open ? store.open.id : 0, { text: $("input").value, files });
-    const next = drafts.get(toId) || { text: "", files: [] };
+    closeQuoteBox(true);
+    hideQuoteBar();
+    drafts.set(store.open ? store.open.id : 0, { text: $("input").value, files, quotes });
+    const next = drafts.get(toId) || { text: "", files: [], quotes: [] };
     files = next.files;
+    quotes = next.quotes;
     $("input").value = next.text;
     grow();
     renderFiles();
+    renderQuotes();
   }
 
   async function openConversation(id) {
@@ -854,11 +865,16 @@
     if (slash) return runSlash(slash, message);
     if (files.some((f) => f.uploading)) return showError("Send after all files finish uploading.");
     if (files.some((f) => f.error)) return showError("Remove the files that failed to upload, then send.");
-    if (!message.trim() && !files.length) return;
-    sending = true;
-    showError("");
+    // Pending quotes go first, each as a blockquote with its comment; the typed text follows. Slash commands never get here.
+    const text = Airis.composeMessage(quotes, message);
+    if (!text.trim() && !files.length) return;
     const bucket = files; // even if the conversation changes during sending, removes from this attachment list
     const sent = files.filter((f) => f.id);
+    const problem = Airis.messageProblem(text, sent.map((f) => f.id));
+    if (problem) return showError(problem); // nothing is cleared: the draft and the quotes stay
+    const sentIds = new Set(quotes.map((q) => q.id));
+    sending = true;
+    showError("");
     try {
       let id = store.open && store.open.id;
       if (!id) {
@@ -868,7 +884,8 @@
         id = info.id;
         await load(id);
       }
-      await invoke("send_message", { id, message, attachments: sent.map((f) => f.id) });
+      await invoke("send_message", { id, message: text, attachments: sent.map((f) => f.id) });
+      dropQuotes(id, sentIds);
       for (const f of sent) {
         const i = bucket.indexOf(f);
         if (i >= 0) bucket.splice(i, 1);
@@ -892,6 +909,252 @@
   }
 
   // ---- "/" commands: /btw, /fork ----
+
+  // ---- Quotes: select text in one finished reply, then Add to chat or Ask in side chat. A quote is pending until the
+  // message is sent: it is highlighted in the reply with a numbered marker, and listed as a chip above the composer. ----
+  const quoteBar = $("quote-bar");
+
+  // The body of the finished reply that holds the node, or null. Streaming text and user messages do not count.
+  function replyBody(node) {
+    const base = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    const body = base && base.closest(".md.assistant[data-seq]");
+    return body && body.closest("#entries") ? body : null;
+  }
+
+  // The current selection as a quote, when it lies inside one finished reply and is not blank; otherwise null.
+  // `start` is the offset of the quote in the reply's text as drawn (the same text paintQuotes searches).
+  function selectionQuote() {
+    if (mainTab !== "chat" || usageOpen || dialogOpen()) return null;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
+    const range = sel.getRangeAt(0);
+    const body = replyBody(range.startContainer);
+    if (!body || body !== replyBody(range.endContainer)) return null;
+    const raw = range.toString();
+    const quote = raw.trim();
+    if (!quote) return null;
+    const before = document.createRange();
+    before.setStart(body, 0);
+    before.setEnd(range.startContainer, range.startOffset);
+    return {
+      seq: Number(body.dataset.seq),
+      conv: Number(body.dataset.conv),
+      start: before.toString().length + (raw.length - raw.trimStart().length),
+      quote,
+      rect: range.getBoundingClientRect(),
+    };
+  }
+
+  function hideQuoteBar() {
+    quoteBar.hidden = true;
+    quoteSel = null;
+  }
+
+  // Shows the bar above the selection (inside the window), or hides it when there is no quotable selection.
+  function showQuoteBar() {
+    if (quoteOpen !== null || dialogOpen()) return hideQuoteBar();
+    const q = selectionQuote();
+    quoteSel = q;
+    if (!q) return hideQuoteBar();
+    quoteBar.hidden = false;
+    const r = q.rect;
+    const pos = Airis.placeAt(
+      { left: r.left, top: r.top, width: r.width, height: r.height },
+      { w: quoteBar.offsetWidth, h: quoteBar.offsetHeight },
+      { w: innerWidth, h: innerHeight },
+    );
+    quoteBar.style.left = pos.left + "px";
+    quoteBar.style.top = pos.top + "px";
+  }
+
+  // Adds the selection as a pending quote, then opens its comment box at the new marker.
+  function addQuote(q) {
+    if (!store.open || q.conv !== store.open.id) return showError("Select the text again.");
+    const item = Airis.quoteAdd(quotes, q);
+    paintAll();
+    renderQuotes();
+    const marker = document.querySelector(`.quote-marker[data-id="${item.id}"]`);
+    openQuoteBox(item.id, marker);
+  }
+
+  // Puts the quoted text into the side chat input as a blockquote, with the cursor after it. Nothing is sent.
+  function askInSide(quote) {
+    const id = store.open && store.open.id;
+    if (!id) return showError("Start a conversation first.");
+    openSide();
+    if (!side.activeTab(id)) side.newTab(id);
+    renderSide();
+    const input = $("side-input");
+    const base = input.value;
+    const gap = base === "" || base.endsWith("\n\n") ? "" : base.endsWith("\n") ? "\n" : "\n\n";
+    input.value = base + gap + Airis.quoteBlock(quote) + "\n\n";
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    autoSize(input);
+  }
+
+  // Grows a text box with its text, up to its CSS max-height.
+  function autoSize(field) {
+    field.style.height = "auto";
+    field.style.height = field.scrollHeight + "px";
+  }
+
+  // Redraws the highlights and markers of every reply on screen from the pending quotes. Numbers follow the list.
+  function paintAll() {
+    for (const body of document.querySelectorAll("#entries .md.assistant[data-seq]")) paintQuotes(body);
+  }
+
+  // Draws the quotes of one reply. A quote whose text can no longer be found keeps its chip but gets no highlight.
+  function paintQuotes(body) {
+    clearMarks(body);
+    const open = store.open;
+    if (!open || Number(body.dataset.conv) !== open.id) return;
+    const seq = Number(body.dataset.seq);
+    const text = body.textContent;
+    quotes.forEach((q, i) => {
+      if (q.seq !== seq) return;
+      const at = Airis.quoteLocate(text, q.quote, q.start);
+      if (at >= 0) highlight(body, at, at + q.quote.length, q.id, i + 1);
+    });
+  }
+
+  // Removes the highlights and markers of a reply. The text itself is unchanged, so offsets stay valid.
+  function clearMarks(body) {
+    for (const marker of body.querySelectorAll(".quote-marker")) marker.remove();
+    for (const mark of body.querySelectorAll("mark.quote-hl")) mark.replaceWith(...mark.childNodes);
+    body.normalize();
+  }
+
+  // Wraps the text from offset `from` to `to` (counted in the body's text) in highlight marks, and puts the numbered
+  // marker after the last one. Only text nodes are split, so links, code and bold text keep their structure.
+  function highlight(body, from, to, id, number) {
+    const pieces = [];
+    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    let pos = 0;
+    for (let node = walker.nextNode(); node && pos < to; node = walker.nextNode()) {
+      const end = pos + node.data.length;
+      const a = Math.max(from, pos);
+      const b = Math.min(to, end);
+      if (a < b) pieces.push({ node, from: a - pos, to: b - pos });
+      pos = end;
+    }
+    let last = null;
+    // From the last piece back, so that splitting a text node does not move the pieces before it.
+    for (let i = pieces.length - 1; i >= 0; i--) {
+      const piece = pieces[i];
+      let text = piece.node;
+      if (piece.to < text.data.length) text.splitText(piece.to);
+      if (piece.from > 0) text = text.splitText(piece.from);
+      const mark = document.createElement("mark");
+      mark.className = "quote-hl";
+      mark.dataset.id = String(id);
+      text.before(mark);
+      mark.append(text);
+      if (!last) last = mark;
+    }
+    if (!last) return;
+    const marker = el("span", "quote-marker");
+    marker.dataset.id = String(id);
+    marker.dataset.n = String(number);
+    marker.setAttribute("role", "button");
+    marker.setAttribute("tabindex", "0");
+    marker.setAttribute("aria-label", `Quote ${number}: edit comment`);
+    last.after(marker);
+  }
+
+  // Chips above the composer: one per pending quote, with its comment in bold and the quoted text dim.
+  function renderQuotes() {
+    const box = $("quotes");
+    box.replaceChildren();
+    box.hidden = quotes.length === 0;
+    for (const q of quotes) {
+      const chip = el("div", "quote-chip");
+      chip.tabIndex = 0;
+      chip.title = "Edit comment";
+      const text = el("span", "quote-chip-text");
+      if (q.comment) text.append(el("span", "quote-comment", q.comment));
+      text.append(el("span", "quote-excerpt", "\u201C" + Airis.quoteExcerpt(q.quote) + "\u201D"));
+      const x = el("button", "quote-x", "✕");
+      x.type = "button";
+      x.setAttribute("aria-label", "Remove quote");
+      x.addEventListener("click", (e) => {
+        e.stopPropagation();
+        removeQuote(q.id);
+      });
+      chip.append(text, x);
+      chip.addEventListener("click", () => openQuoteBox(q.id, chip));
+      chip.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && e.target === chip) {
+          e.preventDefault();
+          openQuoteBox(q.id, chip);
+        }
+      });
+      box.append(chip);
+    }
+    renderSend();
+  }
+
+  // A sent message. Its quote blocks (lines starting with ">") are drawn as quotes, the rest as plain text.
+  function userBubble(text) {
+    const bubble = el("div", "user");
+    for (const part of Airis.splitQuotes(text)) {
+      bubble.append(part.quote ? el("blockquote", "user-quote", part.text) : el("div", "user-text", part.text));
+    }
+    return bubble;
+  }
+
+  function removeQuote(id) {
+    if (quoteOpen === id) closeQuoteBox(false);
+    Airis.quoteRemove(quotes, id);
+    paintAll();
+    renderQuotes();
+  }
+
+  // After a send, the quotes that were sent leave the pending list of the conversation they went to.
+  function dropQuotes(id, ids) {
+    if (store.open && store.open.id === id) {
+      quotes = quotes.filter((q) => !ids.has(q.id));
+      paintAll();
+      renderQuotes();
+    } else if (drafts.has(id)) {
+      const draft = drafts.get(id);
+      draft.quotes = draft.quotes.filter((q) => !ids.has(q.id));
+    }
+  }
+
+  // Opens the comment box of a quote next to its anchor (the marker or the chip). Cancel and Esc keep the comment as it was.
+  function openQuoteBox(id, anchor) {
+    const q = Airis.quoteFind(quotes, id);
+    if (!q) return;
+    if (quoteOpen !== null && quoteOpen !== id) closeQuoteBox(true);
+    hideQuoteBar();
+    quoteOpen = id;
+    const input = $("quote-input");
+    input.value = q.comment;
+    const box = $("quote-box");
+    box.hidden = false;
+    autoSize(input);
+    const rect = (anchor || $("composer")).getBoundingClientRect();
+    const pos = Airis.placeAt(
+      { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+      { w: box.offsetWidth, h: box.offsetHeight },
+      { w: innerWidth, h: innerHeight },
+    );
+    box.style.left = pos.left + "px";
+    box.style.top = pos.top + "px";
+    box.style.maxWidth = pos.maxWidth + "px";
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  }
+
+  // Closes the comment box. With save, the typed comment becomes the quote's comment; without, it is dropped.
+  function closeQuoteBox(save) {
+    if (quoteOpen === null) return;
+    if (save) Airis.quoteSetComment(quotes, quoteOpen, $("quote-input").value);
+    quoteOpen = null;
+    $("quote-box").hidden = true;
+    renderQuotes();
+  }
 
   // ---- Side panel: on the right, side by side with the main conversation (question and answer per tab) ----
   function sideWidth() {
@@ -991,6 +1254,8 @@
       closePicker();
       closeContext();
       closeMenu();
+      hideQuoteBar();
+      closeQuoteBox(true);
     }
     mainTab = next;
     root.dataset.tab = next;
@@ -1557,6 +1822,10 @@
 
   document.addEventListener("keydown", (e) => {
     if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Escape" && !quoteBar.hidden) {
+      hideQuoteBar(); // Esc closes the quote bar first; it does not stop a running reply
+      return;
+    }
     if (e.key === "Escape" && !$("menu").hidden) {
       closeMenu();
       return;
@@ -1578,6 +1847,71 @@
       else if (!$("context-pop").hidden) closeContext(true);
       else if (mainTab === "chat") stop();
     }
+  });
+
+  // ---- Quotes: listeners ----
+  quoteBar.addEventListener("mousedown", (e) => e.preventDefault()); // a press on the bar keeps the selection
+  $("quote-add").addEventListener("click", () => {
+    const q = quoteSel;
+    hideQuoteBar();
+    window.getSelection().removeAllRanges();
+    if (q) addQuote(q);
+  });
+  $("quote-ask").addEventListener("click", () => {
+    const q = quoteSel;
+    hideQuoteBar();
+    window.getSelection().removeAllRanges();
+    if (q) askInSide(q.quote);
+  });
+  // The bar appears when a selection ends (mouse or keyboard) and goes when the selection is no longer quotable.
+  document.addEventListener("mouseup", (e) => {
+    if (!e.target.closest || !e.target.closest("#quote-bar, #quote-box")) showQuoteBar();
+  });
+  document.addEventListener("keyup", () => showQuoteBar());
+  document.addEventListener("selectionchange", () => {
+    if (!quoteBar.hidden && !selectionQuote()) hideQuoteBar();
+  });
+  $("scroll").addEventListener("scroll", hideQuoteBar);
+  window.addEventListener("resize", hideQuoteBar);
+  // A press outside the comment box saves what was typed. Chips and markers open their own box.
+  document.addEventListener("pointerdown", (e) => {
+    if (quoteOpen !== null && !(e.target.closest && e.target.closest("#quote-box, .quote-marker, .quote-chip"))) closeQuoteBox(true);
+  });
+  $("entries").addEventListener("click", (e) => {
+    const marker = e.target.closest(".quote-marker");
+    if (marker) openQuoteBox(Number(marker.dataset.id), marker);
+  });
+  $("entries").addEventListener("keydown", (e) => {
+    const marker = e.target.closest && e.target.closest(".quote-marker");
+    if (marker && (e.key === "Enter" || e.key === " ")) {
+      e.preventDefault();
+      openQuoteBox(Number(marker.dataset.id), marker);
+    }
+  });
+  $("quote-input").addEventListener("input", () => autoSize($("quote-input")));
+  $("quote-input").addEventListener("keydown", (e) => {
+    if (Airis.isSendKey(e)) {
+      e.preventDefault();
+      closeQuoteBox(true);
+      $("input").focus();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation(); // Esc closes the box only; it does not stop a running reply
+      closeQuoteBox(false);
+      $("input").focus();
+    }
+  });
+  $("quote-save").addEventListener("click", () => {
+    closeQuoteBox(true);
+    $("input").focus();
+  });
+  $("quote-cancel").addEventListener("click", () => {
+    closeQuoteBox(false);
+    $("input").focus();
+  });
+  $("quote-delete").addEventListener("click", () => {
+    if (quoteOpen !== null) removeQuote(quoteOpen);
+    $("input").focus();
   });
 
   // ---- Model picker ----

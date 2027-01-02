@@ -610,8 +610,124 @@
     };
   }
 
+  // ---- Quotes: text selected in a finished reply, with an optional comment. They stay pending until the message is sent. ----
+  // A quote is { id, seq, start, quote, comment }: `seq` is the reply's entry number, `start` the offset of the quote in the
+  // reply's text, `quote` the selected text and `comment` the note ("" when there is none). Its number is its place in the
+  // list (1, 2, ...), so the numbers stay in order when one is removed.
+  const MAX_MESSAGE_CHARS = 200000; // the relay's limit for one message, counted in characters (code points)
+  const MAX_BODY_BYTES = 256 * 1024; // the relay's limit for the whole request body
+
+  // Adds a quote to the end of the list and returns it. Ids are not reused while the list lives.
+  function quoteAdd(list, info) {
+    const id = list.reduce((max, q) => Math.max(max, q.id), 0) + 1;
+    const item = { id, seq: info.seq, start: info.start, quote: info.quote, comment: "" };
+    list.push(item);
+    return item;
+  }
+
+  function quoteFind(list, id) {
+    return list.find((q) => q.id === id) || null;
+  }
+
+  // Removes a quote from the list (in place). Returns whether it was there.
+  function quoteRemove(list, id) {
+    const i = list.findIndex((q) => q.id === id);
+    if (i >= 0) list.splice(i, 1);
+    return i >= 0;
+  }
+
+  // The number shown on the marker and the chip order: 1 for the first quote. 0 when the id is not in the list.
+  function quoteNumber(list, id) {
+    const i = list.findIndex((q) => q.id === id);
+    return i + 1;
+  }
+
+  // Saves the comment, trimmed. An empty comment means the quote has none.
+  function quoteSetComment(list, id, comment) {
+    const q = quoteFind(list, id);
+    if (q) q.comment = String(comment || "").trim();
+    return q;
+  }
+
+  // A markdown blockquote of the text: every line starts with "> " (a blank line gets a bare ">").
+  function quoteBlock(text) {
+    return String(text || "").replace(/\r\n?/g, "\n").trim().split("\n").map((line) => (line ? "> " + line : ">")).join("\n");
+  }
+
+  // The message as sent: each quote as a blockquote followed by its comment (when it has one), in number order,
+  // then the typed message. With no quotes the typed text is returned unchanged.
+  function composeMessage(list, typed) {
+    const text = String(typed || "");
+    if (!list.length) return text;
+    const parts = list.map((q) => (q.comment ? quoteBlock(q.quote) + "\n\n" + q.comment : quoteBlock(q.quote)));
+    const rest = text.trim();
+    if (rest) parts.push(rest);
+    return parts.join("\n\n");
+  }
+
+  // Why a message cannot be sent, as text for the user; null when it fits. The body holds the text and the attachment ids.
+  function messageProblem(text, attachments) {
+    const chars = [...text].length;
+    if (chars > MAX_MESSAGE_CHARS) {
+      return `The message is too long (${fmtNumber(chars)} characters; the limit is ${fmtNumber(MAX_MESSAGE_CHARS)}). Shorten it or remove some quotes.`;
+    }
+    const bytes = new TextEncoder().encode(JSON.stringify({ text, attachments: attachments || [] })).length;
+    if (bytes > MAX_BODY_BYTES) return "The message is too large to send. Shorten it or remove some quotes.";
+    return null;
+  }
+
+  // Splits a message into quote blocks (lines starting with ">") and plain text, for the chat bubble.
+  // Plain text keeps its own lines; blank lines next to a quote are dropped. A message without quotes stays as one text part.
+  function splitQuotes(text) {
+    const segments = [];
+    for (const line of String(text || "").split("\n")) {
+      const quoted = line.startsWith(">");
+      const last = segments[segments.length - 1];
+      if (last && last.quote === quoted) last.lines.push(line);
+      else segments.push({ quote: quoted, lines: [line] });
+    }
+    return segments.map((seg, i) => {
+      if (seg.quote) return { quote: true, text: seg.lines.map((l) => l.replace(/^> ?/, "")).join("\n") };
+      const lines = seg.lines.slice();
+      if (i > 0 && lines.length && lines[0] === "") lines.shift();
+      if (i < segments.length - 1 && lines.length && lines[lines.length - 1] === "") lines.pop();
+      return { quote: false, text: lines.join("\n") };
+    }).filter((seg) => seg.text !== "");
+  }
+
+  // Where the quote is in the reply's text: at its saved offset when the text still matches there, otherwise its first
+  // match. -1 when the text no longer has it (the quote stays in the list without a highlight).
+  function quoteLocate(text, quote, start) {
+    if (!quote) return -1;
+    if (text.substr(start, quote.length) === quote) return start;
+    return text.indexOf(quote);
+  }
+
+  // One line of the quote for a chip: whitespace is collapsed and long text is cut with an ellipsis.
+  function quoteExcerpt(quote, max) {
+    const limit = max || 160;
+    const one = String(quote || "").replace(/\s+/g, " ").trim();
+    return one.length > limit ? one.slice(0, limit) + "…" : one;
+  }
+
+  // Position of a box (size { w, h }) next to an anchor rect inside the window: above the anchor, or below when there is
+  // no room above. Horizontally centred on the anchor and kept inside the window with a margin.
+  function placeAt(anchor, size, view) {
+    const margin = 8;
+    const gap = 8;
+    const w = Math.min(size.w, view.w - 2 * margin);
+    const cx = anchor.left + anchor.width / 2;
+    let top = anchor.top - size.h - gap;
+    if (top < margin) top = anchor.top + anchor.height + gap;
+    top = Math.max(margin, Math.min(top, view.h - size.h - margin));
+    const left = Math.max(margin, Math.min(cx - w / 2, view.w - w - margin));
+    return { left: Math.round(left), top: Math.round(top), maxWidth: Math.round(w) };
+  }
+
   root.Airis = {
     createStore, isSendKey, choices, apiBlockText, parseSlash,
+    quoteAdd, quoteFind, quoteRemove, quoteNumber, quoteSetComment, quoteBlock, composeMessage, messageProblem,
+    splitQuotes, quoteLocate, quoteExcerpt, placeAt, MAX_MESSAGE_CHARS,
     createSide, clampSideWidth, defaultSideWidth, SIDE_NARROW,
     clampDocsWidth, defaultDocsWidth, rightSlot, parseView,
     docTabsFrom, docTabsSaved, docTabOpen, docTabClose, docTabNavigate, docTabBack, parseDocsSaved,

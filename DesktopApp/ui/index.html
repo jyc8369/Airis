@@ -85,6 +85,7 @@
     </div>
     <button id="agents-line" class="agents-line" type="button" hidden></button>
     <div id="composer">
+      <div id="quotes" class="quotes" role="list" aria-label="Quotes to send" hidden></div>
       <div id="files" class="files" hidden></div>
       <div id="drop-hint" class="drop-hint" hidden>Drop to attach</div>
       <textarea id="input" rows="1" placeholder="Message Airis" spellcheck="false"></textarea>
@@ -161,6 +162,25 @@
 </div>
 
 <div id="menu" class="menu" role="menu" hidden></div>
+
+<!-- Floating bar over a selection in a finished reply. Its buttons keep the selection (app.js cancels mousedown). -->
+<div id="quote-bar" class="quote-bar" role="toolbar" aria-label="Quote selection" hidden>
+  <button id="quote-add" type="button">Add to chat</button>
+  <button id="quote-ask" type="button">Ask in side chat</button>
+</div>
+
+<!-- Comment box of a quote: Enter or Save keeps the comment, Esc or Cancel keeps the quote as it was, the trash button removes it. -->
+<div id="quote-box" class="quote-box" role="dialog" aria-label="Comment on quote" hidden>
+  <textarea id="quote-input" rows="1" placeholder="Add a comment" spellcheck="false" aria-label="Comment on quote"></textarea>
+  <div class="quote-box-row">
+    <button id="quote-delete" class="quote-delete" type="button" aria-label="Delete quote" title="Delete quote">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/></svg>
+    </button>
+    <span class="spacer"></span>
+    <button id="quote-cancel" type="button">Cancel</button>
+    <button id="quote-save" class="primary" type="button">Save</button>
+  </div>
+</div>
 
 <dialog id="api-block" role="alertdialog" aria-labelledby="api-block-title">
   <h2 id="api-block-title" data-tauri-drag-region>Unavailable</h2>
