@@ -550,7 +550,7 @@
       const base = at && (at.nodeType === Node.ELEMENT_NODE ? at : at.parentElement);
       selecting = !!(base && base.closest && base.closest("#docs-pane, #docs-section"));
     }
-    return A.docsBusy({ selection: selecting, menuOpen: !$("menu").hidden, boxOpen: !$("quote-box").hidden });
+    return $("quicklook").open || A.docsBusy({ selection: selecting, menuOpen: !$("menu").hidden, boxOpen: !$("quote-box").hidden });
   }
 
   async function runSync(loud) {
@@ -712,7 +712,14 @@
     const img = el("img");
     img.alt = block.name;
     if (block.w) img.style.width = `${block.w}px`;
-    fig.append(img);
+    const button = el("button", "docs-image-open");
+    button.type = "button";
+    button.disabled = true;
+    button.setAttribute("aria-label", `View larger: ${block.name}`);
+    button.append(img);
+    fig.append(button);
+    img.addEventListener("load", () => { button.disabled = false; });
+    button.addEventListener("click", () => root.AirisQuicklook({ name: block.name, url: img.src, origin: button }));
     const ext = block.name.split(".").pop().toLowerCase();
     invoke("docs_image", { name: block.name })
       .then((buf) => {

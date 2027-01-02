@@ -281,19 +281,24 @@
   </div>
 </dialog>
 
-<dialog id="quicklook" aria-labelledby="quicklook-title">
+<div id="quicklook-backdrop" hidden></div>
+<dialog id="quicklook" aria-modal="true" aria-labelledby="quicklook-title">
   <div class="sheet">
     <div class="sheet-head">
       <h2 id="quicklook-title"></h2>
       <button type="button" id="quicklook-close" aria-label="Close">✕</button>
     </div>
-    <div class="quicklook-frame"><img id="quicklook-img" alt=""></div>
+    <div class="quicklook-frame" id="quicklook-frame"><img id="quicklook-img" alt=""></div>
     <div class="actions">
+      <button type="button" id="quicklook-out" aria-label="Zoom out">−</button>
+      <button type="button" id="quicklook-in" aria-label="Zoom in">+</button>
+      <button type="button" id="quicklook-fit">100%</button>
       <button type="button" id="quicklook-save">Download and save</button>
     </div>
   </div>
 </dialog>
 
+<script src="zoom.js"></script>
 <script src="state.js"></script>
 <script src="graph.js"></script>
 <script src="diagrams.js"></script>

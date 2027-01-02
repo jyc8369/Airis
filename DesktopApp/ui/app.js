@@ -238,7 +238,7 @@
       card.title = "This server can't send the file again.";
     } else if (Airis.attachmentKind(a.name) === "image") {
       card.title = "View larger";
-      card.addEventListener("click", () => quicklookServer(a));
+      card.addEventListener("click", (e) => quicklookServer(a, e.currentTarget));
     } else {
       card.title = "Download and open";
       card.addEventListener("click", () => saveAndOpen(a));
@@ -255,7 +255,7 @@
     const img = el("img");
     img.alt = a.name || "";
     button.append(img);
-    button.addEventListener("click", () => quicklookServer(a));
+    button.addEventListener("click", (e) => quicklookServer(a, e.currentTarget));
     const fallback = () => button.replaceWith(attachmentCard(a));
     img.addEventListener("error", fallback); // a format this window can't show
     loadThumb(a).then((url) => (img.src = url), fallback);
@@ -1138,6 +1138,7 @@
       ]);
     });
     node.append(queueIcon(["M2.5 4h6.5", "M2.5 8h6.5", "M2.5 12h3.5", "M11.5 9.5v3h2.5"], 16), text, steer, del, more);
+    if (row.held.attachments && row.held.attachments.length) node.append(attachmentList(row.held.attachments));
     queueNodes.set(row.id, node);
     return node;
   }
@@ -2041,37 +2042,109 @@
   }
 
   // Received attachments: images open in the large view; the rest are saved to the save folder, and only safe ones are opened.
-  async function quicklookServer(a) {
+  async function quicklookServer(a, origin) {
     showError("");
     try {
       const bytes = await invoke("attachment_bytes", { id: a.id });
       const ext = Airis.attachmentKind(a.name) === "image" ? (a.name.split(".").pop() || "").toLowerCase() : "";
       const url = URL.createObjectURL(new Blob([bytes], { type: MIME[ext] || "" }));
-      showQuicklook({ name: a.name, url, owned: true, id: a.id });
+      showQuicklook({ name: a.name, url, owned: true, id: a.id, origin });
     } catch (e) {
       showError(String(e));
     }
   }
 
-  function showQuicklook({ name, url, owned, id }) {
+  const frame = $("quicklook-frame");
+  const picture = $("quicklook-img");
+  const dialog = $("quicklook");
+  const Z = window.AirisZoom;
+  let position, fitting, drag;
+  const viewport = () => ({ w: frame.clientWidth, h: frame.clientHeight });
+  const dimensions = () => ({ w: picture.naturalWidth, h: picture.naturalHeight });
+  function paintQuicklook() {
+    if (!position || !picture.naturalWidth || !dialog.open) return;
+    const view = viewport(), image = dimensions();
+    position = fitting ? { scale: Z.fitScale(view, image), x: 0, y: 0 } : Z.constrain(view, image, position);
+    picture.style.transform = `translate(${position.x}px, ${position.y}px) scale(${position.scale})`;
+    $("quicklook-fit").textContent = fitting ? "100%" : "Fit";
+  }
+  function zoomQuicklook(factor, anchor) {
+    if (!position) return;
+    fitting = false;
+    position = Z.zoom(viewport(), dimensions(), position, position.scale * factor, anchor);
+    paintQuicklook();
+  }
+  function showQuicklook({ name, url, owned, id, origin }) {
     if (quick && quick.owned) URL.revokeObjectURL(quick.url);
-    quick = { name, url, owned, id };
+    quick = { name, url, owned, id, origin: origin || document.activeElement };
+    position = null;
+    fitting = true;
+    drag = null;
+    picture.style.transform = "scale(0)";
     $("quicklook-title").textContent = name;
-    $("quicklook-img").src = url;
     $("quicklook-save").hidden = !id;
-    if (!$("quicklook").open) $("quicklook").showModal();
+    if (!dialog.open) {
+      $("quicklook-backdrop").hidden = false;
+      $("app").inert = true;
+      $("tabs").inert = true;
+      dialog.show();
+      $("quicklook-close").focus();
+    }
+    picture.src = url;
+    if (picture.complete && picture.naturalWidth) resetQuicklook();
   }
-
-  function closeQuicklook() {
-    if ($("quicklook").open) $("quicklook").close();
+  window.AirisQuicklook = showQuicklook;
+  function resetQuicklook() {
+    position = { scale: 1, x: 0, y: 0 };
+    paintQuicklook();
   }
-
-  $("quicklook").addEventListener("close", () => {
-    $("quicklook-img").removeAttribute("src");
-    if (quick && quick.owned) URL.revokeObjectURL(quick.url);
-    quick = null;
+  picture.addEventListener("load", resetQuicklook);
+  new ResizeObserver(paintQuicklook).observe(frame);
+  $("quicklook-in").addEventListener("click", () => zoomQuicklook(1.25));
+  $("quicklook-out").addEventListener("click", () => zoomQuicklook(0.8));
+  $("quicklook-fit").addEventListener("click", () => {
+    fitting = !fitting;
+    resetQuicklook();
   });
-  $("quicklook-close").addEventListener("click", closeQuicklook);
+  frame.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const rect = frame.getBoundingClientRect();
+    const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? rect.height : 1);
+    zoomQuicklook(Math.exp(-delta * 0.002), { x: e.clientX - rect.left - rect.width / 2, y: e.clientY - rect.top - rect.height / 2 });
+  }, { passive: false });
+  frame.addEventListener("pointerdown", (e) => {
+    if (!position || e.button !== 0) return;
+    frame.setPointerCapture(e.pointerId);
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
+  });
+  frame.addEventListener("pointermove", (e) => {
+    if (!drag || drag.id !== e.pointerId) return;
+    position.x += e.clientX - drag.x;
+    position.y += e.clientY - drag.y;
+    drag.x = e.clientX;
+    drag.y = e.clientY;
+    paintQuicklook();
+  });
+  frame.addEventListener("lostpointercapture", () => { drag = null; });
+  $("quicklook-backdrop").addEventListener("click", () => dialog.close());
+  document.addEventListener("keydown", (e) => {
+    if (!dialog.open || e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    dialog.close();
+  }, true);
+  dialog.addEventListener("close", () => {
+    $("quicklook-backdrop").hidden = true;
+    $("app").inert = false;
+    $("tabs").inert = false;
+    picture.removeAttribute("src");
+    if (quick && quick.owned) URL.revokeObjectURL(quick.url);
+    if (quick && quick.origin && quick.origin.isConnected) quick.origin.focus();
+    quick = null;
+    position = null;
+    drag = null;
+  });
+  $("quicklook-close").addEventListener("click", () => dialog.close());
   $("quicklook-save").addEventListener("click", async () => {
     if (!quick || !quick.id) return;
     try {

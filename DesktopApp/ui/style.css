@@ -345,10 +345,18 @@ button.danger:hover { background: #f8717122; }
 .dot-s.s-root { background: var(--text); }
 .chip { font-size: 11px; padding: 2px 8px; border-radius: 99px; background: var(--hover); color: var(--dim); flex: none; }
 .state-line { color: var(--dim); font-size: 13px; text-align: center; padding: 16px 0; }
-.quicklook-frame { display: grid; place-items: center; min-height: 200px; max-height: 60vh; overflow: auto; background: var(--bg); border-radius: 12px; }
-.quicklook-frame img { max-width: 100%; max-height: 60vh; display: block; }
+.quicklook-frame { position: relative; display: grid; place-items: center; flex: 1; min-height: 0; overflow: hidden; background: var(--bg); border-radius: 12px; cursor: grab; touch-action: none; }
+.quicklook-frame:active { cursor: grabbing; }
+.quicklook-frame img { position: absolute; max-width: none; max-height: none; display: block; pointer-events: none; user-select: none; }
 dialog { width: 460px; max-width: calc(100vw - 32px); }
-#quicklook { width: 720px; }
+#quicklook { position: fixed; inset: var(--titlebar-h) 0 0; margin: auto; z-index: 101; box-sizing: border-box; width: min(960px, calc(100vw - 32px)); height: calc(100vh - var(--titlebar-h) - 32px); max-height: none; top: var(--titlebar-h); }
+#quicklook-backdrop { position: fixed; inset: var(--titlebar-h) 0 0; background: #000a; z-index: 100; }
+#quicklook .sheet { height: 100%; }
+#quicklook-title { overflow-wrap: anywhere; }
+.docs-image-open { padding: 0; border: 0; background: transparent; max-width: 100%; cursor: zoom-in; }
+.queue-row { flex-wrap: wrap; }
+.queue-row .msg-files { flex-basis: 100%; max-width: 100%; margin: 0 0 4px; justify-content: flex-start; }
+.queue-row .msg-image img { max-width: 96px; max-height: 64px; }
 .agents-line .l { display: flex; align-items: center; min-width: 0; }
 #open-settings.has-update::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--claude); vertical-align: middle; }
 .update-section { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 8px; }
