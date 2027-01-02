@@ -11,13 +11,13 @@ struct RootView: View {
             if session.link == .notConfigured {
                 SettingsView(onClose: nil)
             } else {
-                // Two top-level tabs. Each keeps its state while the other is shown: the chat's path and
-                // scroll, and the docs' folder path. The tab bar is hidden inside a chat (the Docs button is in its header).
+                // Keep both navigation stacks alive, with the app-owned switcher in their headers.
                 TabView(selection: $model.tab) {
                     Tab("Chat", systemImage: "bubble.left.and.bubble.right", value: AppTab.chat) {
                         NavigationStack(path: $model.path) {
                             ConversationListView()
                                 .toolbar(.hidden, for: .navigationBar)
+                                .toolbar(.hidden, for: .tabBar)
                                 .navigationDestination(for: Int.self) { id in
                                     ChatView(id: id)
                                         .toolbar(.hidden, for: .navigationBar)
@@ -26,9 +26,11 @@ struct RootView: View {
                         }
                     }
                     Tab("Docs", systemImage: "doc.text", value: AppTab.docs) {
-                        DocsScreen(config: model.settings.config())
+                        DocsScreen(config: model.settings.config(), showTabs: true)
+                            .toolbar(.hidden, for: .tabBar)
                     }
                 }
+                .toolbar(.hidden, for: .tabBar)
             }
         }
         .onAppear {

@@ -18,6 +18,7 @@ struct DocsScreen: View {
     @State private var path: [DocRoute] = DocsScreen.startPath
     @State private var notice: String?
     let onBack: (() -> Void)?
+    let showTabs: Bool
 
     /// For testing: AIRIS_TEST_DOCS=graph or note:<path> chooses the screen to open (DEBUG builds only).
     static var startPath: [DocRoute] {
@@ -30,8 +31,9 @@ struct DocsScreen: View {
         return []
     }
 
-    init(config: ServerConfig?, onBack: (() -> Void)? = nil) {
+    init(config: ServerConfig?, onBack: (() -> Void)? = nil, showTabs: Bool = false) {
         self.onBack = onBack
+        self.showTabs = showTabs
         _model = State(initialValue: DocsModel(config: config))
     }
 
@@ -51,6 +53,14 @@ struct DocsScreen: View {
                         DocGraphView(model: model, open: { path.append(.note($0)) })
                     }
                 }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if showTabs {
+                HStack { MainTabs(); Spacer() }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Style.background)
+            }
         }
         .background(Style.background)
         .task { await model.sync() }

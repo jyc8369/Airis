@@ -4,7 +4,7 @@ import Observation
 import UIKit
 
 /// The two top-level tabs. Both keep their state while the other is shown.
-enum AppTab: Hashable {
+enum AppTab: Hashable, CaseIterable {
     case chat, docs
 }
 

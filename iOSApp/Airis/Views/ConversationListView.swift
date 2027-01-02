@@ -18,6 +18,7 @@ struct ConversationListView: View {
 
         VStack(spacing: 0) {
             TitleBar(title: "Airis") {
+                MainTabs()
                 Button {
                     usageOpen = true
                 } label: {
