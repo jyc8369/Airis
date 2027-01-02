@@ -19,7 +19,7 @@ jobs:
         run: |
           cargo test -p airis-core
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node --test tests/state.test.js
+          node --test tests/state.test.js tests/worklog.test.js
       - name: Browser host
         working-directory: Browser
         run: |

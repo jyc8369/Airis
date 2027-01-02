@@ -72,7 +72,7 @@ def now_ms():
 
 # GET /v1/agents (Relay/API.md, Delegate jobs). Times are relative to now. "tabs-board" finishes six seconds after the app
 # activates jobs, so the 3-second refresh can be seen. AGENT_HITS counts the asks (the e2e test reads them).
-AGENT_HITS = {"n": 0, "first": None, "active": False}
+AGENT_HITS = {"n": 0, "first": None, "active": False, "delay": 0.0}
 
 
 def agents_body():
@@ -175,9 +175,11 @@ def notify(cid, kind, **extra):
             q.put(event)
 
 
-def add(c, role, text, stopped=False, attachments=None):
+def add(c, role, text, stopped=False, attachments=None, work=None):
     entry = {"seq": len(c["entries"]) + 1, "role": role, "engine": c["info"]["engine"], "text": text,
              "ok": True, "stopped": stopped, "error": None, "time": now(), "attachments": attachments or []}
+    if work:
+        entry["work"] = work
     c["entries"].append(entry)
     c["info"]["updated"] = entry["time"]
     notify(c["info"]["id"], "message", entry=entry)
@@ -244,6 +246,58 @@ def queue_route(cid, path, method):
     return 404, {"error": "not_found", "message": "No such route."}
 
 
+def work_turn(cid, slow):
+    """The trigger "work log": text with work items between it (Relay/API.md, Work log), and their detail."""
+    c = convs[cid]
+    c["details"] = c.get("details", {})
+    items = []
+
+    def say(piece):
+        with lock:
+            c["partial"] += piece
+            notify(cid, "text", text=piece)
+
+    def work(kind, title, ok=True, detail=None, **extra):
+        item = {"id": secrets.token_hex(16), "kind": kind, "title": title, "at": now(), "text_offset": len(c["partial"]),
+                "hidden": False, **extra}
+        with lock:
+            notify(cid, "work", index=len(items), item=dict(item))
+            item["ok"] = ok
+            if not item["hidden"]:
+                c["details"][item["id"]] = {"id": item["id"], "kind": kind, "title": title, "path": item.get("path"),
+                                            "hidden": False, "command": None, "output": None, "diff": None,
+                                            "report": None, **(detail or {})}
+            notify(cid, "work", index=len(items), item=dict(item))
+            items.append(item)
+
+    def clip(text, truncated=False):
+        return {"text": text, "truncated": truncated}
+
+    say("I will look at the code first 🙂.")
+    work("command", "List the sources", detail={"command": clip("ls src"), "output": clip("main.rs\n<img src=x onerror=alert(1)>\n")})
+    work("command", "Run the tests", ok=False, detail={"command": clip("cargo test"), "output": clip("error: 1 test failed\n", True)})
+    work("command", "git status", detail={"command": clip("git status"), "output": clip("clean\n")})
+    if slow:
+        c["stop"].wait(6)
+    say("\n\nNow the **edit**.")
+    lines = [{"op": " ", "old": 1, "new": 1, "text": "fn main() {"}, {"op": "-", "old": 2, "new": None, "text": "    old();"},
+             {"op": "+", "old": None, "new": 2, "text": "    new(\"<b>\");"}]
+    work("edit", "src/main.rs", path="src/main.rs", added=70, removed=2, detail={"diff": {"lines": lines, "truncated": False}})
+    work("edit", "/work/.env", path="/work/.env", hidden=True)
+    work("agent", "Review the change", detail={"report": clip("## Findings\n\nAll **good**. <script>alert(1)</script>")})
+    work("read", "Read", path="src/lib.rs", detail={"output": clip("pub fn new() {}\n")})
+    work("read", "Read", path="src/api.rs", detail={"output": clip("pub struct Api;\n")})
+    say("\n\nDone with the work.")
+    with lock:
+        text = c["partial"]
+        c["partial"], c["status"] = "", None
+        add(c, "assistant", text, work=items)
+        notify(cid, "done", done={"ok": True, "text": text, "stopped": False, "error": None,
+                                  "model": "fake-model", "effort": "high", "thinking": None, "context": 12345})
+        c["info"]["state"] = "idle"
+        notify(cid, "changed", info=dict(c["info"]))
+
+
 def turn(cid):
     c = convs[cid]
     info = c["info"]
@@ -253,6 +307,8 @@ def turn(cid):
     c["status"] = "Thinking"
     notify(cid, "status", text="Thinking")
     last = c["entries"][-1]["text"] if c["entries"] else ""
+    if last.startswith("work log"):
+        return work_turn(cid, last.endswith("slow"))
     agents = "에이전트" in last and info["engine"] == "claude"
     if agents:
         # A tree: a1 -> a3 -> a4 (three levels), a2 at the top, and a5 whose parent is unknown (it goes under the conversation)
@@ -401,6 +457,9 @@ class Handler(BaseHTTPRequestHandler):
             AGENT_HITS["active"] = "off" not in self.path
             AGENT_HITS["first"] = now_ms()
             return self.reply(200, {"active": AGENT_HITS["active"]})
+        if path == ["__fake", "agents-delay"] and self.command == "POST":
+            AGENT_HITS["delay"] = float(self.path.split("s=", 1)[1]) if "s=" in self.path else 0.0
+            return self.reply(200, {})
         if path == ["__fake", "agents-hits"] and self.command == "GET":
             return self.reply(200, {"count": AGENT_HITS["n"]})
         if path == ["v1", "agents"] and self.command == "GET":
@@ -408,9 +467,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(404, {"error": "not_found", "message": "Not found."})
             with lock:
                 AGENT_HITS["n"] += 1
+            answer = agents_body()
+            time.sleep(AGENT_HITS["delay"])
             if args.agents_down:
                 return self.reply(200, {"available": False, "jobs": []})
-            return self.reply(200, agents_body())
+            return self.reply(200, answer)
         if path == ["v1", "models"]:
             if args.no_models:
                 return self.reply(404, {"error": "not_found", "message": "Not found."})
@@ -435,6 +496,12 @@ class Handler(BaseHTTPRequestHandler):
             status, value = branch(int(path[2]), path[3], body)
             return self.reply(status, value)
         cid = int(path[2])
+        if len(path) == 5 and path[3] == "work" and self.command == "GET":
+            with lock:
+                detail = convs.get(cid, {}).get("details", {}).get(path[4])
+            if detail is None:
+                return self.reply(404, {"error": "not_found", "message": "Not found."})
+            return self.reply(200, detail)
         with lock:
             c = convs.get(cid)
             if not c:

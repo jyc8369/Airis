@@ -123,7 +123,8 @@
     if (target.ticket !== ticket) return;
     const bottom = atBottom();
     target.replaceChildren(...nodes.map(build));
-    if (target.dataset.seq) paintQuotes(target); // a reply in the conversation: its quotes are drawn again
+    const reply = target.closest("[data-seq]"); // the whole reply, or one text part of it
+    if (reply && reply.classList.contains("assistant")) paintQuotes(reply); // its quotes are drawn again
     if (bottom) toBottom();
   }
 
@@ -304,7 +305,9 @@
     body.dataset.seq = String(entry.seq);
     body.dataset.conv = String(store.open ? store.open.id : 0);
     wrap.append(body);
-    renderMarkdown(body, entry.text);
+    if (entry.work && entry.work.length) {
+      AirisWork.renderReply(body, entry.text, entry.work, { live: false, conv: Number(body.dataset.conv), dropped: entry.work_dropped });
+    } else renderMarkdown(body, entry.text);
     if (entry.attachments && entry.attachments.length) wrap.append(attachmentList(entry.attachments));
     if (entry.stopped) wrap.append(el("div", "row", "■ Stopped"));
     if (!entry.ok && !entry.stopped) wrap.append(el("div", "row bad", "✕ " + (entry.error || "The task failed.")));
@@ -320,7 +323,6 @@
       drawn.clear();
       $("entries").replaceChildren();
       $("streaming").replaceChildren();
-      $("streaming").source = "";
       drawnId = id;
     }
     const entries = open ? open.entries : [];
@@ -349,11 +351,12 @@
     }
     streamLater();
     const running = !!open && store.isRunning(open.id);
-    const status = open && (open.status || (running && !open.partial ? "Preparing" : null));
+    const working = !!open && store.liveWork(open.id).length > 0;
+    const status = open && (open.status || (running && !open.partial && !working ? "Preparing" : null));
     $("status").hidden = !status && !running;
     $("status-text").textContent = status || "";
     $("status-time").textContent = running ? Airis.runningText(store.runningSince(open.id), Date.now()) : "";
-    $("empty").hidden = !!open && (entries.length > 0 || !!open.partial || open.loading);
+    $("empty").hidden = !!open && (entries.length > 0 || !!open.partial || working || open.loading);
     if (bottom) toBottom();
   }
 
@@ -364,15 +367,18 @@
     streamTimer = setTimeout(() => {
       streamTimer = null;
       const target = $("streaming");
-      const source = store.open ? store.open.partial : "";
-      target.hidden = !source;
-      if (target.source === source) return;
-      target.source = source;
-      if (source) renderMarkdown(target, source);
-      else {
-        target.ticket = (target.ticket || 0) + 1;
+      const open = store.open;
+      const source = open ? open.partial : "";
+      const items = open ? store.liveWork(open.id) : [];
+      target.hidden = !source && !items.length;
+      const bottom = atBottom();
+      // A conversation switch starts over; otherwise unchanged parts keep their nodes.
+      if (target.conv !== (open && open.id)) {
         target.replaceChildren();
+        target.conv = open && open.id;
       }
+      AirisWork.renderReply(target, source, items, { live: true, conv: open ? open.id : 0 });
+      if (bottom) toBottom();
     }, 100);
   }
 
@@ -783,6 +789,16 @@
   let boardFetched = 0; // when the last request started (ms)
   let boardInFlight = false;
   let boardTimer = null;
+  let boardGeneration = 0; // changes with the server; answers of the previous one are dropped
+
+  function resetBoard() {
+    boardGeneration += 1;
+    boardView = null;
+    boardFetched = 0;
+    boardInFlight = false;
+    renderBoard();
+    renderDelegateJobs();
+  }
 
   function boardOnScreen() {
     return Airis.boardShown(mainTab, document.hidden);
@@ -809,11 +825,15 @@
   async function loadBoard() {
     boardInFlight = true;
     boardFetched = Date.now();
+    const generation = boardGeneration;
+    let view;
     try {
-      boardView = await invoke("agent_jobs");
+      view = await invoke("agent_jobs");
     } catch (e) {
-      boardView = { status: "error", message: String(e), jobs: [] };
+      view = { status: "error", message: String(e), jobs: [] };
     }
+    if (generation !== boardGeneration) return;
+    boardView = view;
     boardInFlight = false;
     renderBoard();
     renderDelegateJobs();
@@ -1278,6 +1298,21 @@
     return body && body.closest("#entries") ? body : null;
   }
 
+  // Work rows between the text parts are not the reply's text, so quotes skip them.
+  function inWork(node) {
+    return !!(node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest(".work, .work-note");
+  }
+
+  function proseText(range) {
+    const copy = range.cloneContents();
+    for (const work of copy.querySelectorAll(".work, .work-note")) work.remove();
+    return copy.textContent;
+  }
+
+  function proseNodes(body) {
+    return document.createTreeWalker(body, NodeFilter.SHOW_TEXT, (n) => (inWork(n) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT));
+  }
+
   // The current selection as a quote, when it lies inside one finished reply and is not blank; otherwise null.
   // `start` is the offset of the quote in the reply's text as drawn (the same text paintQuotes searches).
   function selectionQuote() {
@@ -1287,7 +1322,8 @@
     const range = sel.getRangeAt(0);
     const body = replyBody(range.startContainer);
     if (!body || body !== replyBody(range.endContainer)) return null;
-    const raw = range.toString();
+    if (inWork(range.startContainer) || inWork(range.endContainer)) return null;
+    const raw = proseText(range);
     const quote = raw.trim();
     if (!quote) return null;
     const before = document.createRange();
@@ -1296,7 +1332,7 @@
     return {
       seq: Number(body.dataset.seq),
       conv: Number(body.dataset.conv),
-      start: before.toString().length + (raw.length - raw.trimStart().length),
+      start: proseText(before).length + (raw.length - raw.trimStart().length),
       quote,
       rect: range.getBoundingClientRect(),
     };
@@ -1367,7 +1403,9 @@
     const open = store.open;
     if (!open || Number(body.dataset.conv) !== open.id) return;
     const seq = Number(body.dataset.seq);
-    const text = body.textContent;
+    let text = "";
+    const walker = proseNodes(body);
+    while (walker.nextNode()) text += walker.currentNode.data;
     quotes.forEach((q, i) => {
       if (q.seq !== seq) return;
       const at = Airis.quoteLocate(text, q.quote, q.start);
@@ -1386,7 +1424,7 @@
   // marker after the last one. Only text nodes are split, so links, code and bold text keep their structure.
   function highlight(body, from, to, id, number) {
     const pieces = [];
-    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    const walker = proseNodes(body);
     let pos = 0;
     for (let node = walker.nextNode(); node && pos < to; node = walker.nextNode()) {
       const end = pos + node.data.length;
@@ -1877,6 +1915,7 @@
       if (connected) {
         hideApiBlock();
         showError("");
+        store.forgetWork();
         if (store.open) load(store.open.id);
         refreshList();
         loadModels();
@@ -1886,6 +1925,7 @@
     }
     const ev = payload.event;
     if (ev.type === "reset") {
+      store.forgetWork();
       if (store.open) load(store.open.id);
       refreshList();
       return;
@@ -1895,10 +1935,8 @@
       loadUsageLine();
       AirisDocs.refresh(); // an agent may have edited the vault during the turn
     }
-    // The apps do not show work items yet, so a work event changes nothing on screen.
-    if (ev.type === "work") return;
-    // Text fragments redraw only part of the screen.
-    if (ev.type === "text") {
+    // Text fragments and work items redraw only part of the screen.
+    if (ev.type === "text" || ev.type === "work") {
       if (store.open && store.open.id === ev.id) renderChat();
     } else render();
   }
@@ -2767,6 +2805,8 @@
     $("settings").close();
     store.reset();
     AirisDashboard.reset();
+    AirisWork.reset();
+    resetBoard();
     drafts.clear();
     files = [];
     catalog = {};
@@ -2778,6 +2818,7 @@
   });
 
   async function start() {
+    AirisWork.init(renderMarkdown);
     await listen("relay", onRelay);
     AirisDashboard.init({ confirm: confirmDialog, ready: () => hasServer });
     applyTab(savedTab());

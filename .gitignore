@@ -15,6 +15,7 @@ target/
 dist/
 build/
 node_modules/
+__pycache__/
 local/
 local.properties
 *.apk

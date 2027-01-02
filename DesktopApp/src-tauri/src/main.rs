@@ -230,6 +230,11 @@ async fn get_conversation(app: AppHandle, id: u64) -> Result<Value, String> {
 }
 
 #[tauri::command]
+async fn work_detail(app: AppHandle, id: u64, item: String) -> Result<Value, String> {
+    text(api(&app)?.work(id, &item).await)
+}
+
+#[tauri::command]
 async fn send_message(
     app: AppHandle,
     id: u64,
@@ -694,6 +699,7 @@ fn main() {
             list_models,
             create_conversation,
             get_conversation,
+            work_detail,
             send_message,
             delete_queued,
             send_queued,

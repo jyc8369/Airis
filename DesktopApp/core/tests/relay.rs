@@ -255,3 +255,17 @@ async fn message_queue_round_trip() {
     assert!(old_api.history(old_id).await.unwrap()["info"].get("queued").is_none());
     old_api.interrupt(old_id).await.unwrap();
 }
+
+#[tokio::test]
+async fn work_detail_or_missing() {
+    let server = fake(&[]);
+    let api = Api::new(&server.1).unwrap();
+    let id = api.create("claude", None, None).await.unwrap()["id"].as_u64().unwrap();
+    api.send(id, "work log", &[]).await.unwrap();
+    settle(&api, id).await;
+    let history = api.history(id).await.unwrap();
+    let item = history["entries"][1]["work"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(api.work(id, &item).await.unwrap()["command"]["text"], "ls src");
+    assert!(matches!(api.work(id, &"0".repeat(32)).await, Err(Error::Refused(m)) if m.contains("no longer")));
+    assert!(matches!(api.work(id, "../x").await, Err(Error::Refused(_))));
+}

@@ -9,6 +9,7 @@
     const convs = new Map();
     const deleted = new Set();
     const meta = new Map(); // id -> model, effort, context seen in the last job
+    const work = new Map(); // id -> Map(index -> item) of the reply that is running; the entry carries them once it ends
     const since = new Map(); // id -> time (ms) the conversation was first seen busy; drives the running timer
     let open = null; // { id, loading, buffer, entries, partial, status, cursor }
 
@@ -62,6 +63,8 @@
       const buffered = open.buffer;
       open.loading = false;
       open.buffer = null;
+      // A finished reply's items are in its entry.
+      if (snapshot && snapshot.info.state !== "running") work.delete(open.id);
       if (snapshot) {
         putInfo(snapshot.info);
         open.entries = snapshot.entries.slice();
@@ -87,7 +90,17 @@
       }
     }
 
+    function applyWork(ev) {
+      if (ev.type === "work") {
+        if (!ev.item || !Number.isInteger(ev.index)) return;
+        if (!work.has(ev.id)) work.set(ev.id, new Map());
+        work.get(ev.id).set(ev.index, ev.item);
+      } else if (ev.type === "turn_started" || ev.type === "done" || ev.type === "deleted"
+        || (ev.type === "message" && ev.entry.role === "assistant")) work.delete(ev.id);
+    }
+
     function apply(ev) {
+      applyWork(ev);
       if (ev.type === "changed") putInfo(ev.info);
       else if (ev.type === "deleted") {
         deleted.add(ev.id);
@@ -107,9 +120,15 @@
 
     return {
       convs, meta, apply, setList, putInfo, beginLoad, finishLoad,
+      // The running reply's work items, in order.
+      liveWork(id) {
+        return [...(work.get(id) || [])].sort((a, b) => a[0] - b[0]).map(([, item]) => item);
+      },
+      // Events were missed (reconnect), so the collected items may belong to an older reply.
+      forgetWork() { work.clear(); },
       get open() { return open; },
       close() { open = null; },
-      reset() { convs.clear(); deleted.clear(); meta.clear(); since.clear(); open = null; },
+      reset() { convs.clear(); deleted.clear(); meta.clear(); since.clear(); work.clear(); open = null; },
       // When the conversation was first seen busy (ms), or null when it is idle.
       runningSince(id) {
         return since.has(id) ? since.get(id) : null;

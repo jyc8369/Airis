@@ -30,6 +30,10 @@ On first launch, enter the relay server address in the settings window (for exam
 
 When a task finishes while the window is not in front, an OS notification appears.
 
+## Work log
+
+A reply shows what the agent did between its text parts (`work` in `Relay/API.md`): grouped rows such as "Ran 3 commands", one row per edited file with its line counts, and "Report from subagent". A row opens to the command and output, a numbered diff, or the report; the detail is read from the relay only when opened. Hidden items (files that look like secrets) show their name only. Everything is drawn as untrusted text.
+
 ## Dashboard tab
 
 The fourth top tab draws the dashboards the relay serves (`/v1/dashboards`, see `Relay/API.md`): number, progress, line chart, table and text blocks on a grid of 12 columns. Agents create dashboards and blocks; the owner drags a block by its header to move it, drags its corner to resize it (or uses the arrow keys and Shift+arrows on a focused block), and deletes it with ✕ after a confirmation. The relay is asked every 2 seconds while the tab is on screen. Blocks show when they are stale, failed or still without data, and when the server is unreachable the last data stays with editing off. Block content is untrusted and is only ever drawn as plain text; charts are drawn by the app itself, with no library.

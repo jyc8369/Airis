@@ -274,6 +274,28 @@ impl Api {
             .await
     }
 
+    /// The detail of one work item (GET /v1/conversations/{id}/work/{item}). A 404 means it was hidden or dropped.
+    pub async fn work(&self, id: u64, item: &str) -> Result<Value, Error> {
+        if item.len() != 32 || !item.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Error::Refused("Invalid work item id.".into()));
+        }
+        let response = self
+            .http
+            .get(format!("{}/v1/conversations/{id}/work/{item}", self.base))
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(|_| Error::Offline)?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Err(Error::Refused("Details are no longer available.".into()));
+        }
+        check(response)
+            .await?
+            .json()
+            .await
+            .map_err(|_| Error::Refused("Can't read the server's reply.".into()))
+    }
+
     /// Sends the message text and attachments (the numbers the uploads returned). If the text is empty, only attachments are sent.
     pub async fn send(&self, id: u64, text: &str, attachments: &[String]) -> Result<Value, Error> {
         self.send_queued(id, text, attachments, false).await

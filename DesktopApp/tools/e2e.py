@@ -295,7 +295,7 @@ try:
          " && document.getElementById('tab-chat').getAttribute('aria-selected') === 'true'", "Linux: OS title bar kept, bar shows only the tabs, Chat selected")
     shot("tabs-native")
     # Update: downloads and verifies the new version 9.9.9; the restart button is in Settings. On Linux the files are not actually replaced, so a notice appears.
-    wait("document.getElementById('update-current').textContent === '0.1.29'", "Settings shows current version 0.1.29")
+    wait("document.getElementById('update-current').textContent === '0.1.30'", "Settings shows current version 0.1.30")
     wait("document.getElementById('open-settings').classList.contains('has-update')", "a dot on the Settings button")
     js("document.getElementById('open-settings').click()")
     wait("document.getElementById('settings').open && !document.getElementById('update-apply').hidden && document.getElementById('update-apply').textContent === 'Restart to update to 9.9.9'", "Settings: restart button for the new version")
@@ -1402,6 +1402,97 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
     js("document.getElementById('tab-chat').click()")
     wait("document.documentElement.dataset.tab === 'chat'", "Agents: back to Chat")
     print("ok   agents tab checked")
+
+    # ---- Work log: rows between the text parts, live and after the reply, detail read on demand ----
+    def heads(where):
+        return js("return [...document.querySelectorAll(arguments[0] + ' .work-head')].map(h => h.textContent)", where)
+
+    def press(where, label):
+        js("[...document.querySelectorAll(arguments[0] + ' .work-head')].find(h => h.querySelector('.work-label').textContent === arguments[1]).click()",
+           where, label)
+
+    ENTRY = "#entries > .entry:last-child"
+    delegate_active(False)
+    wait("document.getElementById('delegate-jobs').hidden", "work log: no delegate line in the way")
+    wwin = wd("GET", f"/session/{sid}/window/rect")
+    wd("POST", f"/session/{sid}/window/rect", {"width": 820, "height": 1100})
+    js("document.getElementById('new-chat').click()")
+    say("work log slow")
+    wait("document.querySelector('#streaming .work-head') && document.querySelector('#streaming .work-label').textContent === 'Ran 3 commands'"
+         " && !document.getElementById('streaming').hidden", "work log: rows show while the reply runs")
+    press("#streaming", "Ran 3 commands")
+    press("#streaming", "List the sources")
+    wait("document.querySelector('#streaming .work-text') && document.querySelector('#streaming .work-diff') === null"
+         " && document.querySelector('#streaming').textContent.includes('ls src')", "work log: a running reply's command opens")
+    wait("document.querySelector('#entries .work-label') && document.querySelector('#streaming').hidden", "work log: the finished reply keeps its rows", 30)
+    wait("document.querySelector('#entries').textContent.includes('ls src')", "work log: opened rows stay open when the reply finishes")
+    want = ["Ran 3 commandsfailed⌄", "main.rs+70\u22122›", ".envhidden", "Report from subagent · Review the change›", "Read 2 files›"]
+    got = heads(ENTRY)
+    check([g for g in got if g in want] == want, f"work log: grouped rows in order {got}")
+    check(js("return [...document.querySelector(arguments[0] + ' .md.assistant').children].map(n => n.className).join()", ENTRY) == "seg,work,seg,work,seg",
+          "work log: rows sit between the text parts")
+    check(js("return [...document.querySelectorAll('#entries .seg')].map(s => s.textContent.trim()).join('|')")
+          == "I will look at the code first 🙂.|Now the edit.|Done with the work.", "work log: text is cut at the right characters")
+    check(js("return !document.querySelector('#entries .work img') && document.querySelector('#entries .work').textContent.includes('<img src=x')"),
+          "work log: output is plain text")
+    press(ENTRY, "main.rs")
+    wait("document.querySelectorAll('#entries .diff-line').length === 3 && document.querySelector('#entries .diff-line.add .diff-text').textContent.includes('<b>')"
+         " && !document.querySelector('#entries .work-diff b') && document.querySelector('#entries .diff-line.del .diff-no').textContent === '2'",
+         "work log: numbered diff, as plain text")
+    press(ENTRY, "Report from subagent · Review the change")
+    wait("document.querySelector('#entries .work-report h2') && !document.querySelector('#entries .work-report script')", "work log: sub-agent report")
+    check(js("return [...document.querySelectorAll('#entries .work-head')].find(h => h.textContent.startsWith('.env')).tagName") == "DIV",
+          "work log: a hidden file cannot be opened")
+    js("const t = document.getElementById('docs-toggle'); if (t.getAttribute('aria-pressed') === 'true') t.click(); document.getElementById('scroll').scrollTop = 0")
+    shot("work-log")
+    # Selecting reply text across work rows quotes only the reply's text
+    select_reply("look at the code", "Now the")
+    check(js("return !document.getElementById('quote-bar').hidden"), "work log: a selection across rows can be quoted")
+    js("window.getSelection().removeAllRanges(); document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))")
+    press(ENTRY, "main.rs")
+    wait("document.querySelector('#entries .work-diff').closest('.work-body').hidden", "work log: a row closes again")
+    # Switching away and back redraws from the history: rows are there, collapsed state is kept
+    js("document.getElementById('new-chat').click()")
+    js("[...document.querySelectorAll('#sessions .open')].find(b => b.textContent.includes('work log slow')).click()")
+    wait("document.querySelector('#entries .work-label') && document.querySelector('#entries .work-report h2')", "work log: rows and open report survive a conversation switch")
+    wd("POST", f"/session/{sid}/window/rect", {"width": wwin["width"], "height": wwin["height"]})
+    print("ok   work log checked")
+
+    # ---- Changing the server address: the delegate line must not show the previous server's jobs ----
+    other_relay = subprocess.Popen([sys.executable, str(ROOT / "tools/fake_relay.py"), "--port", "0"], stdout=subprocess.PIPE, text=True)
+    other = other_relay.stdout.readline().strip()
+
+    def fake_post(base, path):
+        urllib.request.urlopen(urllib.request.Request(base + path, method="POST"), timeout=10).close()
+
+    def use_server(address):
+        js("document.getElementById('open-settings').click()")
+        wait("document.getElementById('settings').open", "settings open")
+        js("document.getElementById('server').value=arguments[0]; document.getElementById('settings-form').requestSubmit()", address)
+        wait("!document.getElementById('settings').open", "server address saved")
+
+    try:
+        delegate_active(True)
+        wait("!document.getElementById('delegate-jobs').hidden", "server change: the first server's jobs show")
+        # A slow answer of the first server is still out when the address changes
+        fake_post(server, "/__fake/agents-delay?s=4")
+        n = hits()
+        end = time.time() + 10
+        while hits() == n and time.time() < end:
+            time.sleep(.1)
+        use_server(other)
+        # Watches every change of the line from now on, so a brief flash is caught
+        js("window.__seen = false; const box = document.getElementById('delegate-jobs'); window.__check = () => { if (!box.hidden) window.__seen = true; };"
+           "window.__check(); window.__timer = setInterval(window.__check, 50)")
+        time.sleep(6)
+        check(js("clearInterval(window.__timer); return !window.__seen"), "server change: the previous server's jobs never come back")
+        fake_post(server, "/__fake/agents-delay?s=0")
+        use_server(server)
+        wait("document.getElementById('conn').textContent.includes('Connected')", "server change: back on the first server")
+        delegate_active(False)
+    finally:
+        other_relay.kill()
+        other_relay.wait()
 
     # Older server (no queue): Enter while a reply runs adds the text to that reply as before, and no queue panel appears
     relay.kill(); relay.wait()
