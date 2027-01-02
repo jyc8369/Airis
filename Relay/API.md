@@ -16,7 +16,8 @@ Errors: `{"error":"<code>","message":"<English, from sessions::Error Display>"}`
 not_found 404, busy 409, invalid 400, unsupported 400, too_large 413, full 429, storage 500, closed 503, engine 502, timeout 504; plus forbidden 403 and unsupported_media 415 from the checks above.
 
 ## Types
-- Conversation: `{"id":1,"title":"...","engine":"claude|codex","model":null,"effort":null,"state":"idle|queued|running|interrupted","updated":<unix ms>,"archived":false,"context":null,"agents":[]}`
+- Conversation: `{"id":1,"title":"...","engine":"claude|codex","model":null,"effort":null,"state":"idle|queued|running|interrupted","updated":<unix ms>,"archived":false,"context":null,"agents":[],"queued"?:[Held],"queue_paused"?:true}` (`queued` and `queue_paused` are absent when nothing is held or the queue is not paused; see Message queue)
+- Held: `{"id":"<32 hex>","text":"...","attachments":[<attachment>],"created":<unix ms>}` (a message waiting in the queue, see Message queue)
 - Context: `{"used":<tokens>,"window":<tokens|null>,"model":null,"compactions":0,"updated":<unix ms>}` (`context`, see Context and subagents)
 - Agent: `{"id":"...","title":"...","state":"running|done|failed","started":<unix ms>,"ended":<unix ms|null>,"status":null,"parent":null,"model":null}` (`agents`, see Context and subagents)
 - Entry: `{"seq":1,"role":"user|assistant","engine":"claude","text":"...","ok":true,"stopped":false,"error":null,"time":<unix ms>,"attachments":[],"work":[WorkItem],"work_dropped":<n>}`, where each attachment is `{"id":"<32 hex>","name":"...","size":<bytes>}`. `work` and `work_dropped` are present only on assistant entries that did something (see Work log); otherwise both are absent.
@@ -32,15 +33,17 @@ not_found 404, busy 409, invalid 400, unsupported 400, too_large 413, full 429, 
 | POST /v1/conversations | `{"engine":"claude","title"?,"model"?,"effort"?}` | Conversation |
 | GET /v1/conversations/{id}?after=<seq> | | `{"info":Conversation,"entries":[Entry],"partial":"","status":null,"cursor":<n>}` |
 | PATCH /v1/conversations/{id} | `{"title"?,"archived"?}` (at least one; a blank title is 400) | Conversation (as the server now sees it) |
-| POST /v1/conversations/{id}/messages | `{"text"?:"...","attachments"?:["<id>",...]}` (text or attachments required) | `{"ok":true}` (sending while running adds to the running turn) |
+| POST /v1/conversations/{id}/messages | `{"text"?:"...","attachments"?:["<id>",...],"queue"?:bool}` (text or attachments required) | `{"ok":true}` when sent at once. `{"ok":true,"queued":"<id>"}` when held (`queue: true`, or any message while some are already held). Without `queue`, a message sent while a turn runs adds to that turn. 429 `full` beyond 20 held. See Message queue |
+| DELETE /v1/conversations/{id}/queue/{qid} | | `{"ok":true}`. Removes one held message. 404 `not_found` for an unknown conversation or message |
+| POST /v1/conversations/{id}/queue/{qid}/send | | `{"ok":true}`. Sends a held message now (into the running turn if one runs) and resumes a paused queue. 404 `not_found` as above |
 | GET /v1/conversations/{id}/work/{item} | | Detail of one work item, see Work log. `Cache-Control: no-store`. 404 `not_found` for an unknown conversation or item, a hidden item, or detail dropped to keep the budget |
-| POST /v1/conversations/{id}/compact | | `{"ok":true}`. 409 while working; 400 `unsupported` for codex |
+| POST /v1/conversations/{id}/compact | | `{"ok":true}`. 409 while working, while messages are queued, or while messages are held; 400 `unsupported` for codex |
 | POST /v1/conversations/{id}/fork | `{"title"?:"..."}` (`{}` if none) | 201 Conversation (the new one). 400 `unsupported` when the engine cannot split here (see Forks and side questions). Never 409 for claude and codex |
 | POST /v1/conversations/{id}/btw | `{"text":"...","history"?:[{"question":"...","answer":"..."}]}` | `{"answer":"..."}`. Side question, see Forks and side questions. `history` up to 20 pairs (400 `invalid` beyond, or a blank question), 64,000 characters in all (413 `too_large` beyond); 409 `busy` when there is no finished turn to ask from while it is working; 429 `full` when two are already running; 400 `unsupported` for codex; 504 `timeout` after 5 minutes (502 `engine` when the CLI fails) |
 | POST /v1/attachments?name=<percent-encoded> | raw file bytes, `Content-Type: application/octet-stream` | `{"id":"<32 hex>","name":"...","size":<bytes>}` |
 | GET /v1/attachments/{id} | | the file, `application/octet-stream`, `Content-Disposition: attachment; filename*=UTF-8''<name>`, 404 if unknown |
-| POST /v1/conversations/{id}/interrupt | | `{"ok":true}` |
-| POST /v1/conversations/{id}/engine | `{"engine":"codex","model"?,"effort"?}` | Conversation |
+| POST /v1/conversations/{id}/interrupt | | `{"ok":true}`. Stops the running turn. Held messages are kept and the queue pauses (see Message queue) |
+| POST /v1/conversations/{id}/engine | `{"engine":"codex","model"?,"effort"?}` | Conversation. 409 `busy` while working, while messages are queued, or while messages are held |
 | DELETE /v1/conversations/{id} | | `{"ok":true}` |
 | GET /v1/events?ping=<seconds> | | Server-Sent Events, all conversations |
 | GET /v1/usage?refresh=1 | | `{"time","providers":[...]}`, Usage (below) |
@@ -139,6 +142,38 @@ A detail is written when the item starts (the command) and again when the result
 
 Claude's sub-agents: calls made inside a sub-agent are not work items of the reply; they belong to that sub-agent (see `agents`). Only the top-level `Agent` call is an item.
 
+## Message queue
+
+A message can be held until the running turn ends. Clients that do not send `queue` see no change.
+
+**Holding.** A message is held when `"queue": true` is sent and the conversation is not free (a turn is running or settling, or something is waiting to go to the CLI). A plain message is also held when messages are already held, so that the order is kept; it joins the end of the line. Otherwise a plain message is sent as before: while a turn runs, it is added to that turn.
+- A held message is not in `entries`, is not sent to the CLI, and is listed in the conversation's `queued`, in order.
+- The response is `{"ok":true,"queued":"<id>"}`. A message sent at once gets `{"ok":true}`.
+- `queue: true` on an idle conversation with nothing held is a normal send.
+
+**Delivery.** Held messages run one per turn, in order. The next one is delivered when the previous turn has ended (after the settle time, if the turn had steered messages) and the queue is not paused. Delivery makes it a normal user entry, announced with a `message` event, starts a new turn, and removes it from `queued`. Its attachments are given to the CLI the same way as for any message.
+
+**Pausing.** The queue pauses (`queue_paused: true`) when:
+- the user interrupts. The held messages stay;
+- a turn fails (not a stop). The same applies when the CLI cannot start for a held message;
+- the server restarts. A queue saved with held messages is loaded paused.
+
+While paused, nothing is delivered. The conversation is idle, not `queued`.
+It resumes when the user sends any new message (the held ones go first, then the new one) or calls `POST /v1/conversations/{id}/queue/{qid}/send` (which sends that message now, into the running turn if one runs).
+
+**Removing.** `DELETE /v1/conversations/{id}/queue/{qid}` removes one held message. Deleting the conversation drops all its held messages. Their attachment files are not deleted.
+
+**Limits.** At most 20 held messages per conversation. A 21st gets 429 `full`. The limit is on held messages only. Messages that have been delivered are not counted.
+
+**Saving.** Held messages (with their text, attachments, and creation time) are saved with the conversation, so they survive a restart. A file saved before this version has none and loads as before.
+
+**Status and push.** A held message that is not paused makes the conversation `queued` while no turn runs, and counts as working in `GET /v1/status`. A turn that ends while messages are still held to run sends no push notification. The push is sent when the queue drains (its last turn ends) or when a turn fails.
+
+**Other operations.**
+- Compaction and changing the engine are refused with 409 `busy` while messages are held, the same as while a turn or queued work is running. The held messages are not lost. Remove them or send them first.
+- Forking copies only the conversation's history and CLI position, so held messages are not in the fork.
+- Side questions (`btw`) do not read or change the queue.
+
 ## Forks and side questions
 
 `POST /v1/conversations/{id}/fork` splits the current conversation and creates a new one. The new conversation's history is copied only up to the last completed normal turn, and the new conversation's CLI context is split at that same point. This works even while the original is answering; a turn still in progress is not included. Messages added to the original after the fork are not included in the fork, and the fork keeps working even if the original is deleted. The new conversation's title is `title` if one was given; otherwise it is `<original title> (fork)`, .
@@ -156,7 +191,7 @@ At most 2 can run at once (429 `full` beyond that). The time limit for one is 5 
 ## Compaction
 
 `POST /v1/conversations/{id}/compact` works only with Claude. When the conversation is idle, it sends `/compact` to the CLI and records that turn's answer.
-If the answer is empty, it records `Conversation compacted.`. While working, or when messages are queued, it returns 409 `busy`. Codex returns 400 `unsupported`.
+If the answer is empty, it records `Conversation compacted.`. While working, or when messages are queued or held (see Message queue), it returns 409 `busy`. Codex returns 400 `unsupported`.
 Only automatic compaction by Codex is counted in `compactions`.
 
 ## Models
@@ -175,7 +210,7 @@ Each SSE message is one `data:` line of JSON: `{"n":<global seq>,"id":<conversat
 | text | `text` (append) |
 | status | `text` (short activity description in English) |
 | done | `done`: Done |
-| changed | `info`: Conversation (sent when compaction, subagents, name, or archive status changes) |
+| changed | `info`: Conversation (sent when compaction, subagents, name, archive status, or the held messages or their pause change) |
 | work | `index`: number (the item's position in the reply, from 0), `item`: WorkItem (the summary only). Sent when the item starts and again, with the same `index` and `id`, when its result arrives (`ok`, and `path`/`added`/`removed` may then be filled in) |
 | message | `entry`: Entry |
 | deleted | |
@@ -231,7 +266,7 @@ For other programs to see whether Airis is working. There is no token; only the 
 | GET /v1/status | `{"version":1,"state":"idle\|working\|unknown","since":<unix ms>,"time":<unix ms>,"sources":[{"name":"app","state":"idle\|working\|unknown","active":<n>}]}` |
 | GET /v1/status/events | Server-Sent Events. On connect, sends the current state; sends the whole state again whenever the state or the number of streams changes |
 
-- `app`: `working` if at least one conversation is working, has queued messages, or has a sub-agent still running in the background after its turn ended (its conversation `state` is then `idle`). `active` is the number of agents at work: one for each conversation that is working or has queued messages, plus every sub-agent still running (nested ones too). A finished turn with two background sub-agents counts 2; a working turn with two counts 3. `unknown` if the manager does not respond.
+- `app`: `working` if at least one conversation is working, has queued messages (including held messages that are not paused, see Message queue), or has a sub-agent still running in the background after its turn ended (its conversation `state` is then `idle`). `active` is the number of agents at work: one for each conversation that is working or has queued messages, plus every sub-agent still running (nested ones too). A finished turn with two background sub-agents counts 2; a working turn with two counts 3. `unknown` if the manager does not respond.
 - `state`: `working` if any source is `working`; otherwise `unknown` if any source is `unknown`; otherwise `idle` when all are `idle`.
 - `since`: when the overall `state` last changed. Counted from when the server started.
 - No titles or contents are included. The response has `Cache-Control: no-store`.
@@ -243,7 +278,7 @@ curl http://100.64.0.1:8788/v1/status
 
 ## Push notifications
 
-When a conversation's turn ends, a notification is sent to the registered devices. Both success and failure send one; a turn the owner stopped does not. Sending does not make the turn wait, and a failed send does not change how the turn ends.
+When a conversation's turn ends, a notification is sent to the registered devices. Both success and failure send one; a turn the owner stopped does not. A turn that ends while held messages are still to run sends none; the notification comes when the queue drains or the turn fails (see Message queue). Sending does not make the turn wait, and a failed send does not change how the turn ends.
 
 - Up to 20 devices. When exceeded, the longest-registered one is dropped first. If the token shape is wrong, 400 `invalid`.
   - `fcm`: 32 to 4096 characters, letters and digits plus `:`, `_`, `-`.

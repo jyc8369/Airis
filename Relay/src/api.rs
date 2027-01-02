@@ -18,7 +18,7 @@ use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use futures_util::{StreamExt, stream};
 use serde::Deserialize;
@@ -162,6 +162,8 @@ pub fn router(config: Config) -> Router {
         .route("/v1/conversations", get(list).post(create))
         .route("/v1/conversations/{id}", get(history).patch(rename).delete(remove))
         .route("/v1/conversations/{id}/messages", post(send))
+        .route("/v1/conversations/{id}/queue/{qid}", delete(unqueue))
+        .route("/v1/conversations/{id}/queue/{qid}/send", post(send_queued))
         .route("/v1/conversations/{id}/work/{item}", get(work_detail))
         .route("/v1/conversations/{id}/interrupt", post(interrupt))
         .route("/v1/conversations/{id}/engine", post(switch))
@@ -284,6 +286,9 @@ struct Message {
     /// Numbers given by `POST /v1/attachments`.
     #[serde(default)]
     attachments: Vec<String>,
+    /// Hold the message until the running turn ends, instead of adding it to that turn.
+    #[serde(default)]
+    queue: bool,
 }
 
 #[derive(Deserialize)]
@@ -354,7 +359,21 @@ async fn work_detail(State(app): Shared, UrlPath((raw, item)): UrlPath<(String, 
 
 async fn send(State(app): Shared, UrlPath(raw): UrlPath<String>, message: Result<Bytes, BytesRejection>) -> Answer {
     let m: Message = body(message)?;
-    app.manager.send_with_files(id(&raw)?, m.text, m.attachments).await?;
+    match app.manager.send_message(id(&raw)?, m.text, m.attachments, m.queue).await? {
+        Some(qid) => Ok(Json(json!({"ok": true, "queued": qid}))),
+        None => Ok(ok()),
+    }
+}
+
+/// Removes a held message. 404 for an unknown conversation or message.
+async fn unqueue(State(app): Shared, UrlPath((raw, qid)): UrlPath<(String, String)>) -> Answer {
+    app.manager.queue_action(id(&raw)?, qid, false).await?;
+    Ok(ok())
+}
+
+/// Sends a held message now. If a turn is running, it goes into that turn.
+async fn send_queued(State(app): Shared, UrlPath((raw, qid)): UrlPath<(String, String)>) -> Answer {
+    app.manager.queue_action(id(&raw)?, qid, true).await?;
     Ok(ok())
 }
 
