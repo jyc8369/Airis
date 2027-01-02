@@ -36,7 +36,7 @@ async fn main() {
     let m = Manager::open(Options::new(&dir, cwd), adapters()).expect("open");
     let mut rx = m.subscribe().expect("subscribe");
     let mut ids = Vec::new();
-    for (i, engine) in [Engine::Claude, Engine::Codex, Engine::Grok].into_iter().enumerate() {
+    for (i, engine) in [Engine::Claude, Engine::Codex].into_iter().enumerate() {
         let id = m.create(engine, None, None, None).await.expect("create").id;
         ids.push(id);
         m.send(id, "1+1? 숫자만").await.expect("send");

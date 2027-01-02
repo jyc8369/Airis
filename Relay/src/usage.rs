@@ -1,4 +1,4 @@
-//! Usage-limit lookup. Asks only the Claude, Codex, and Grok CLIs for their limits and builds the answer for `GET /v1/usage`.
+//! Usage-limit lookup. Asks only the Claude and Codex CLIs for their limits and builds the answer for `GET /v1/usage`.
 //! It does not call a model. It reads only the fields needed for the limits from the output; the raw text is included neither in the response nor in the logs.
 //! The answer is remembered briefly (`Timing::cache`), and when requests overlap, the CLI runs only once.
 
@@ -155,14 +155,13 @@ impl Usage {
     async fn fetch(&self) -> Report {
         let s = &self.sources;
         let t = s.usage_timeout;
-        let (claude, codex, grok) = tokio::join!(
+        let (claude, codex) = tokio::join!(
             bounded(t, claude(&s.claude_bin)),
             bounded(t, codex(&s.codex_bin)),
-            bounded(t, grok(&s.grok_bin)),
         );
         Report {
             time: now_ms(),
-            providers: vec![provider("claude", claude), provider("codex", codex), provider("grok", grok)],
+            providers: vec![provider("claude", claude), provider("codex", codex)],
         }
     }
 }
@@ -241,12 +240,6 @@ async fn codex(bin: &Path) -> Result<Snapshot, Failure> {
     let result = read_codex(&mut child).await;
     let _ = child.kill().await;
     parse_codex(&result?)
-}
-
-async fn grok(bin: &Path) -> Result<Snapshot, Failure> {
-    let (mut child, _reaper) = spawn(bin, &["usage", "--json"], Stdio::null())?;
-    let out = read_stdout(&mut child).await?;
-    parse_grok(&String::from_utf8_lossy(&out))
 }
 
 /// JSON-RPC conversation: initialize(1), initialized, account/rateLimits/read(2). Notifications and other ids are skipped.
@@ -406,35 +399,6 @@ fn codex_window_name(minutes: Option<i64>) -> String {
     }
 }
 
-/// Reads only `{"status","plan","period","usedPercent","resetsAt"}` from `grok usage --json`.
-fn parse_grok(out: &str) -> Result<Snapshot, Failure> {
-    // A single multi-line indented JSON object arrives. Even if a notice line is prepended, it is read from the first `{`.
-    let start = out.find('{').ok_or(Failure::BadFormat)?;
-    let v = serde_json::Deserializer::from_str(&out[start..])
-        .into_iter::<Value>()
-        .next()
-        .and_then(Result::ok)
-        .ok_or(Failure::BadFormat)?;
-    if v["status"].as_str() != Some("ok") {
-        return Err(Failure::NotLoggedIn);
-    }
-    let used = v["usedPercent"].as_f64().ok_or(Failure::BadFormat)?;
-    let name = match v["period"].as_str() {
-        Some("daily") => "Daily",
-        Some("weekly") => "Weekly",
-        Some("monthly") => "Monthly",
-        _ => "Unknown period",
-    };
-    Ok(Snapshot {
-        plan: v["plan"].as_str().map(str::to_owned),
-        limits: vec![Limit {
-            name: name.into(),
-            used_percent: clamp(used),
-            resets_at: v["resetsAt"].as_str().and_then(parse_rfc3339_ms),
-        }],
-    })
-}
-
 fn clamp(used: f64) -> f64 {
     used.clamp(0.0, 100.0)
 }
@@ -549,16 +513,5 @@ mod tests {
         assert_eq!(snap.plan.as_deref(), Some("plus"));
         assert_eq!(snap.limits[0], Limit { name: "5-hour".into(), used_percent: 12.0, resets_at: Some(1_798_000_000_000) });
         assert_eq!(snap.limits[1], Limit { name: "Weekly · Spark".into(), used_percent: 40.0, resets_at: None });
-    }
-
-    #[test]
-    fn grok_needs_status_ok() {
-        let snap = parse_grok(r#"{"status":"ok","plan":"Premium","period":"weekly","usedPercent":61.3,"resetsAt":"2027-01-01T21:58:16Z","x":1}"#).unwrap();
-        assert_eq!(snap.plan.as_deref(), Some("Premium"));
-        assert_eq!(snap.limits[0].name, "Weekly");
-        assert!(matches!(parse_grok(r#"{"status":"error"}"#), Err(Failure::NotLoggedIn)));
-        assert!(matches!(parse_grok("noise"), Err(Failure::BadFormat)));
-        let pretty = "{\n  \"status\": \"ok\",\n  \"period\": \"weekly\",\n  \"usedPercent\": 61.3\n}\n";
-        assert_eq!(parse_grok(pretty).unwrap().limits[0].name, "Weekly");
     }
 }

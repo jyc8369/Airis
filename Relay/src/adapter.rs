@@ -37,7 +37,7 @@ pub struct Config {
     pub prompt: Option<Arc<str>>,
 }
 
-/// A guidance text prepended before the first message of a new conversation (codex, grok). `extra` is inserted in the middle.
+/// A guidance text prepended before the first message of a new conversation (codex). `extra` is inserted in the middle.
 pub fn preamble(extra: Option<&str>) -> String {
     let extra = extra.map(str::trim_end).filter(|e| !e.is_empty());
     let extra = extra.map_or_else(String::new, |e| format!("{e}\n"));

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use airis_relay::adapter::{Command, Config, Done, Event, Failure, Handle};
+use airis_relay::adapter::{Command, Config, Done, Event, Handle};
 use airis_relay::sessions::*;
 use tokio::sync::{Notify, mpsc};
 use tokio::time::{sleep, timeout};
@@ -43,14 +43,10 @@ fn prefix(world: &World, base: &str, cut: Option<&str>) -> Vec<String> {
 }
 
 fn starter(world: Shared) -> Starter {
-    Arc::new(move |engine, config| {
+    Arc::new(move |_engine, config| {
         let world = world.clone();
         Box::pin(async move {
             world.lock().unwrap().starts.push(config.clone());
-            // Grok does not support fork or side questions (same as the real adapter).
-            if engine == Engine::Grok && (config.fork || config.cut.is_some() || config.ephemeral) {
-                return Err(Failure::Unsupported);
-            }
             let (commands, mut command_rx) = mpsc::unbounded_channel();
             let (events_tx, events) = mpsc::unbounded_channel();
             // Decides which conversation number it attaches to. A fork moves the source, up to its position at fork time, to a new number.
@@ -83,7 +79,6 @@ fn starter(world: Shared) -> Starter {
                 let _ = events_tx.send(Event::Session(session.clone()));
             }
             let ephemeral = config.ephemeral;
-            let claude_like = engine != Engine::Grok;
             tokio::spawn(async move {
                 while let Some(command) = command_rx.recv().await {
                     match command {
@@ -110,7 +105,7 @@ fn starter(world: Shared) -> Starter {
                                     w.next += 1;
                                     let cursor = format!("c{}", w.next);
                                     w.sessions.entry(session.clone()).or_default().push((cursor.clone(), text));
-                                    (answer, claude_like.then_some(cursor))
+                                    (answer, Some(cursor))
                                 }
                             };
                             let _ = events_tx.send(Event::Done(Box::new(Done {
@@ -341,16 +336,6 @@ async fn btw_gives_up_after_the_limit() {
     say(m, a, "one").await;
     r.world.lock().unwrap().ask_hold = Some(Arc::new(Notify::new()));
     assert_eq!(m.btw(a, "slow").await, Err(Error::Timeout));
-}
-
-#[tokio::test]
-async fn unsupported_engines_refuse_fork_and_btw() {
-    let r = rig();
-    let m = &r.manager;
-    let g = m.create(Engine::Grok, None, None, None).await.unwrap().id;
-    say(m, g, "one").await;
-    assert_eq!(m.fork(g, None).await.err(), Some(Error::Unforkable));
-    assert_eq!(m.btw(g, "q").await, Err(Error::Unasked));
 }
 
 #[tokio::test]

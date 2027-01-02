@@ -89,7 +89,6 @@ fn rig_with(starter: Starter) -> Rig {
     let (stop, stopped) = watch::channel(false);
     let mut models = Sources::new(&dir);
     models.claude_bin = dir.join("claude");
-    models.grok_bin = dir.join("grok");
     models.codex_bin = dir.join("codex");
     models.usage_timeout = Duration::from_secs(2);
     models.codex_cache = dir.join("models_cache.json");
@@ -372,10 +371,14 @@ async fn errors() {
     let rig = rig();
     let id = rig.create().await;
     let messages = format!("/v1/conversations/{id}/messages");
+    let engine = format!("/v1/conversations/{id}/engine");
     for (method, path, body, status) in [
         ("POST", messages.as_str(), "{", StatusCode::BAD_REQUEST),
         ("POST", messages.as_str(), r#"{"text":" "}"#, StatusCode::BAD_REQUEST),
         ("POST", "/v1/conversations", r#"{"engine":"other"}"#, StatusCode::BAD_REQUEST),
+        // The removed engine is rejected like any unknown one, on create and on switch.
+        ("POST", "/v1/conversations", r#"{"engine":"grok"}"#, StatusCode::BAD_REQUEST),
+        ("POST", engine.as_str(), r#"{"engine":"grok"}"#, StatusCode::BAD_REQUEST),
         ("GET", "/v1/conversations/abc", "", StatusCode::NOT_FOUND),
         ("GET", "/v1/events?ping=x", "", StatusCode::BAD_REQUEST),
         ("POST", "/v1/conversations/7/interrupt", "", StatusCode::NOT_FOUND),
@@ -483,15 +486,6 @@ async fn models() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 
     script(rig.dir.join("claude"), "echo run >> claude-runs\necho '  --effort <level>   Effort level\n      (low, high)'");
-    let reply = json!({"jsonrpc": "2.0", "id": 1, "result": {"_meta": {"modelState": {"availableModels": [
-        {"modelId": "g2", "name": "G Two", "_meta": {"reasoningEfforts": [{"id": "low"}, {"id": "max"}]}},
-        {"modelId": "g1"},
-    ]}}}});
-    // A CLI that does not exit even after answering. Its child processes must be cleaned up too.
-    script(
-        rig.dir.join("grok"),
-        &format!("read line\necho noise\necho '{reply}'\nsleep 60 & echo $! > grok-child\nwait"),
-    );
     let cache = json!({"models": [
         {"slug": "b", "display_name": "B", "visibility": "list", "priority": 2, "supported_reasoning_levels": []},
         {"slug": "hidden", "display_name": "H", "visibility": "hide", "priority": 0},
@@ -509,18 +503,9 @@ async fn models() {
         got["codex"],
         json!([{"id": "a", "label": "A", "efforts": ["low"]}, {"id": "b", "label": "B", "efforts": []}])
     );
-    assert_eq!(
-        got["grok"],
-        json!([{"id": "g2", "label": "G Two", "efforts": ["low", "max"]}, {"id": "g1", "label": "g1", "efforts": []}])
-    );
     // Returns what was remembered.
     assert_eq!(rig.call("GET", "/v1/models", "").await.1, got);
     assert_eq!(std::fs::read_to_string(rig.dir.join("claude-runs")).unwrap(), "run\n");
-    if let Ok(pid) = std::fs::read_to_string(rig.dir.join("grok-child")) {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).unwrap_or_default();
-        assert!(stat.is_empty() || stat.contains(") Z "), "{stat}");
-    }
 }
 
 #[tokio::test]
@@ -531,7 +516,6 @@ async fn usage_route() {
 
     script(rig.dir.join("claude"), "exit 1");
     script(rig.dir.join("codex"), "exec sleep 60");
-    script(rig.dir.join("grok"), r#"echo '{"status":"ok","plan":null,"period":"weekly","usedPercent":150}'"#);
     let (status, headers, body) = rig.raw("GET", "/v1/usage?refresh=1", None, [127, 0, 0, 1], "").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["cache-control"], "no-store");
@@ -539,22 +523,18 @@ async fn usage_route() {
     assert!(got["time"].as_u64().is_some());
     let providers = got["providers"].as_array().unwrap();
     let engines: Vec<&str> = providers.iter().map(|p| p["engine"].as_str().unwrap()).collect();
-    assert_eq!(engines, ["claude", "codex", "grok"]);
+    assert_eq!(engines, ["claude", "codex"]);
     assert_eq!((providers[0]["ok"].clone(), providers[0]["limits"].clone()), (json!(false), json!([])));
     assert_eq!((providers[1]["ok"].clone(), providers[1]["error"].clone()), (json!(false), json!("Timed out.")));
-    assert_eq!(providers[2]["ok"], true);
-    assert_eq!(providers[2]["limits"][0]["used_percent"], 100.0);
-    assert_eq!(providers[2]["limits"][0]["resets_at"], Value::Null);
 }
 
 #[tokio::test]
 async fn models_unknown() {
     let rig = rig();
-    // claude is missing, grok does not answer, and the codex file is broken.
-    script(rig.dir.join("grok"), "exec sleep 60");
+    // claude is missing and the codex file is broken.
     std::fs::write(rig.dir.join("models_cache.json"), "{").unwrap();
     let (status, got) = rig.call("GET", "/v1/models", "").await;
-    assert_eq!((status, got), (StatusCode::OK, json!({"claude": [], "codex": [], "grok": []})));
+    assert_eq!((status, got), (StatusCode::OK, json!({"claude": [], "codex": []})));
 }
 
 #[tokio::test]

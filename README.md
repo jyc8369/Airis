@@ -1,10 +1,10 @@
 # Airis
 
-A personal app for talking to the AI coding CLIs (Claude Code, Codex, Grok) running on your own server, from your phone or PC. The docs are in English.
+A personal app for talking to the AI coding CLIs (Claude Code, Codex) running on your own server, from your phone or PC. The docs are in English.
 
 ## ⚠️ Read before use
 
-- The server runs the AI **without confirmation prompts and with full permissions** (Claude `bypassPermissions`, Codex `danger-full-access`, Grok `--always-approve`). Anyone who can send a message to the server can operate it however they like.
+- The server runs the AI **without confirmation prompts and with full permissions** (Claude `bypassPermissions`, Codex `danger-full-access`). Anyone who can send a message to the server can operate it however they like.
 - Use it only on an isolated computer (a dedicated VM or container) that you can afford to lose.
 - Open the server only on its [Tailscale](https://tailscale.com) address. Do not expose it directly to the internet. There is no token; access is limited by address. **Any device on the Tailscale network can fully control the server, so restrict device access with Tailscale ACLs.**
 - Installing, logging in to, paying for, and following the terms of each AI CLI is your responsibility.

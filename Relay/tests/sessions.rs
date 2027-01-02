@@ -435,17 +435,17 @@ async fn switch_keeps_a_session_per_engine() {
     let mut r = rig();
     let (id, mut f) = r.running().await;
     f.emit(Event::Session("claude-1".into()));
-    assert_eq!(r.manager.switch(id, Engine::Grok, None, None).await.err(), Some(Error::Busy));
+    assert_eq!(r.manager.switch(id, Engine::Codex, None, None).await.err(), Some(Error::Busy));
     f.done("ok");
     r.done(id).await;
-    r.manager.switch(id, Engine::Grok, None, None).await.unwrap();
+    r.manager.switch(id, Engine::Codex, None, None).await.unwrap();
     f.closed().await;
     drop(f);
     r.manager.send(id, "g").await.unwrap();
     let mut g = r.fake().await;
-    assert_eq!((g.engine, g.config.session_id.clone()), (Engine::Grok, None));
+    assert_eq!((g.engine, g.config.session_id.clone()), (Engine::Codex, None));
     g.sent().await;
-    g.emit(Event::Session("grok-1".into()));
+    g.emit(Event::Session("codex-1".into()));
     g.turn("ok");
     r.done(id).await;
     r.manager.switch(id, Engine::Claude, None, None).await.unwrap();
@@ -873,3 +873,66 @@ async fn a_saved_conversation_without_work_still_loads() {
     assert_eq!((snap.entries[0].text.as_str(), snap.entries[0].work.len()), ("old", 0));
 }
 
+
+/// A conversation file as an older relay wrote it, written by hand so that it can hold the removed `grok` engine.
+fn saved_file(id: u64, engine: &str, sessions: serde_json::Value, history: serde_json::Value) -> String {
+    serde_json::json!({
+        "id": id, "title": "t", "engine": engine, "model": null, "effort": null, "sessions": sessions,
+        "updated": 1, "next_seq": 3, "busy": true, "interrupted": false, "history": history,
+    })
+    .to_string()
+}
+
+fn entry(seq: u64, role: &str, engine: &str, text: &str) -> serde_json::Value {
+    serde_json::json!({"seq": seq, "role": role, "engine": engine, "text": text, "ok": true, "stopped": false,
+        "error": null, "time": 1})
+}
+
+#[tokio::test]
+async fn grok_files_are_left_alone_and_other_conversations_load() {
+    let dir = temp();
+    std::fs::create_dir_all(&dir).unwrap();
+    // Ids are Unix milliseconds, so this one is in the future and a new conversation would get a smaller number if the
+    // skipped files were not counted.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let (grok, grok_tmp, mixed) = (now + 3_600_000, now + 3_600_001, 42u64);
+    let grok_file = dir.join(format!("{grok}.json"));
+    let grok_tmp_file = dir.join(format!("{grok_tmp}.tmp"));
+    let mixed_file = dir.join(format!("{mixed}.json"));
+    std::fs::write(&grok_file, saved_file(grok, "grok", serde_json::json!({"grok": "g-1"}), serde_json::json!([entry(1, "user", "grok", "hi")]))).unwrap();
+    std::fs::write(&grok_tmp_file, saved_file(grok_tmp, "grok", serde_json::json!({}), serde_json::json!([]))).unwrap();
+    // Claude conversation that was switched from grok: its session for grok and its old grok message must not stop it loading.
+    let history = serde_json::json!([entry(1, "user", "claude", "a"), entry(2, "assistant", "grok", "old grok answer")]);
+    std::fs::write(&mixed_file, saved_file(mixed, "claude", serde_json::json!({"claude": "c-1", "grok": "g-1"}), history)).unwrap();
+    // A leftover of an interrupted save that is not grok is still removed, as before.
+    std::fs::write(dir.join("7.tmp"), "not json").unwrap();
+    let grok_before = std::fs::read(&grok_file).unwrap();
+    let tmp_before = std::fs::read(&grok_tmp_file).unwrap();
+
+    let mut r = rig_at(dir.clone(), |_| {});
+    assert_eq!(r.manager.list().await.unwrap().iter().map(|i| i.id).collect::<Vec<_>>(), [mixed]);
+    assert_eq!(r.manager.history(grok, 0).await.err(), Some(Error::NotFound));
+    let snapshot = r.manager.history(mixed, 0).await.unwrap();
+    assert_eq!(snapshot.info.engine, Engine::Claude);
+    assert_eq!(
+        snapshot.entries.iter().map(|e| (e.engine, e.text.as_str())).collect::<Vec<_>>(),
+        [(Engine::Claude, "a"), (Engine::Claude, "old grok answer")]
+    );
+    assert!(!dir.join("7.tmp").exists());
+
+    // The mixed conversation keeps its own session. Its new work saves it, and a new conversation takes a number past the grok ones.
+    r.manager.send(mixed, "next").await.unwrap();
+    assert_eq!(r.fake().await.config.session_id.as_deref(), Some("c-1"));
+    let new = r.new_conversation().await;
+    assert!(new > grok_tmp, "{new} reuses a number of a skipped grok file");
+    r.manager.delete(new).await.unwrap();
+    r.manager.shutdown().await;
+    assert!(!dir.join(format!("{new}.json")).exists());
+
+    // After a restart, the grok files are still there and unchanged, and still not loaded.
+    let r = rig_at(dir.clone(), |_| {});
+    assert_eq!(r.manager.list().await.unwrap().iter().map(|i| i.id).collect::<Vec<_>>(), [mixed]);
+    assert_eq!(std::fs::read(&grok_file).unwrap(), grok_before);
+    assert_eq!(std::fs::read(&grok_tmp_file).unwrap(), tmp_before);
+    assert!(std::fs::read_to_string(&mixed_file).unwrap().contains("\"engine\":\"claude\""));
+}

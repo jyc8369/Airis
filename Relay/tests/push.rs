@@ -281,7 +281,6 @@ fn app(dir: &Path, push: Push) -> (Router, Manager) {
     let (_stop, stopped) = watch::channel(false);
     let mut models = Sources::new(dir);
     models.claude_bin = dir.join("claude");
-    models.grok_bin = dir.join("grok");
     models.codex_bin = dir.join("codex");
     let config = Config {
         manager: manager.clone(),
@@ -565,7 +564,7 @@ async fn apns_uses_the_sandbox_host_per_device_and_drops_rejected_tokens() {
         push.register(device("apns", &token, sandboxed)).unwrap();
     }
 
-    finish(&push, 9, Engine::Grok, true);
+    finish(&push, 9, Engine::Codex, true);
     wait_for(&prod_log, "/3/device/", 3).await;
     wait_for(&sandbox_log, "/3/device/", 1).await;
     assert_eq!(count(&sandbox_log, &apns_token(0xcc)), 1);
@@ -588,7 +587,7 @@ async fn apns_uses_the_sandbox_host_per_device_and_drops_rejected_tokens() {
     assert_eq!(claims["iss"], "TEAMID1234");
     let payload: Value = serde_json::from_str(&good.body).unwrap();
     assert_eq!(payload["aps"]["alert"]["title"], "Airis");
-    assert_eq!(payload["aps"]["alert"]["body"], "Grok finished its work");
+    assert_eq!(payload["aps"]["alert"]["body"], "Codex finished its work");
     assert_eq!(payload["conversation"], "9");
 
     // The provider token is reused as-is for 20 minutes.

@@ -20,7 +20,6 @@ read initialized
 read request
 echo '{"id":2,"result":{"rateLimits":{"limitId":"codex","planType":"plus","primary":{"usedPercent":12,"windowDurationMins":300,"resetsAt":1798000000},"secondary":{"usedPercent":40,"windowDurationMins":10080,"resetsAt":1798600000}}}}'"#;
 
-const GROK_OK: &str = r#"echo '{"status":"ok","plan":"Premium","period":"weekly","usedPercent":61.3,"resetsAt":"2027-01-01T21:58:16Z"}'"#;
 
 fn temp() -> PathBuf {
     static N: AtomicU32 = AtomicU32::new(0);
@@ -39,12 +38,11 @@ fn script(path: &Path, body: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// Config that replaces the three CLIs with the fake scripts in this folder.
+/// Config that replaces the two CLIs with the fake scripts in this folder.
 fn sources(dir: &Path, timeout: Duration) -> Sources {
     let mut s = Sources::new(dir);
     s.claude_bin = dir.join("claude");
     s.codex_bin = dir.join("codex");
-    s.grok_bin = dir.join("grok");
     s.usage_timeout = timeout;
     s
 }
@@ -58,16 +56,15 @@ fn provider<'a>(report: &'a Value, engine: &str) -> &'a Value {
 }
 
 #[tokio::test]
-async fn all_three_providers_report_limits() {
+async fn both_providers_report_limits() {
     let dir = temp();
     script(&dir.join("claude"), CLAUDE_OK);
     script(&dir.join("codex"), CODEX_OK);
-    script(&dir.join("grok"), GROK_OK);
     let usage = Usage::new(sources(&dir, Duration::from_secs(10)));
 
     let report = usage.get(false).await.json();
     let names: Vec<&str> = report["providers"].as_array().unwrap().iter().map(|p| p["engine"].as_str().unwrap()).collect();
-    assert_eq!(names, ["claude", "codex", "grok"]);
+    assert_eq!(names, ["claude", "codex"]);
     assert!(report["time"].as_u64().is_some());
 
     let claude = provider(&report, "claude");
@@ -93,14 +90,6 @@ async fn all_three_providers_report_limits() {
             {"name": "Weekly", "used_percent": 40.0, "resets_at": 1_798_600_000_000u64},
         ])
     );
-
-    let grok = provider(&report, "grok");
-    assert_eq!(grok["ok"], true);
-    assert_eq!(grok["plan"], "Premium");
-    assert_eq!(
-        grok["limits"],
-        json!([{"name": "Weekly", "used_percent": 61.3, "resets_at": 1_798_840_696_000u64}])
-    );
 }
 
 #[tokio::test]
@@ -110,7 +99,6 @@ async fn failing_and_hanging_providers_do_not_break_the_others() {
     script(&dir.join("claude"), "echo SECRET-RAW-OUTPUT\nexit 3");
     // Codex does not answer. Its child processes must also be killed.
     script(&dir.join("codex"), "sleep 30 &\necho $! > @DIR@/codex-child\nwait");
-    script(&dir.join("grok"), GROK_OK);
     let usage = Usage::new(sources(&dir, Duration::from_secs(1)));
 
     let started = Instant::now();
@@ -127,7 +115,6 @@ async fn failing_and_hanging_providers_do_not_break_the_others() {
     assert_eq!((codex["ok"].as_bool(), codex["error"].as_str()), (Some(false), Some("Timed out.")));
     assert_eq!(codex["limits"], json!([]));
 
-    assert_eq!(provider(&report, "grok")["ok"], true);
     assert!(!report.to_string().contains("SECRET-RAW-OUTPUT"));
 
     if let Ok(pid) = std::fs::read_to_string(dir.join("codex-child")) {
@@ -141,14 +128,12 @@ async fn failing_and_hanging_providers_do_not_break_the_others() {
 async fn missing_binary_is_reported_without_paths() {
     let dir = temp();
     script(&dir.join("codex"), CODEX_OK);
-    script(&dir.join("grok"), GROK_OK);
     let usage = Usage::new(sources(&dir, Duration::from_secs(5)));
 
     let report = usage.get(false).await.json();
     let claude = provider(&report, "claude");
     assert_eq!((claude["ok"].as_bool(), claude["error"].as_str()), (Some(false), Some("The executable was not found.")));
     assert!(!report.to_string().contains(dir.to_str().unwrap()));
-    assert_eq!(provider(&report, "grok")["ok"], true);
 }
 
 #[tokio::test]
@@ -156,7 +141,6 @@ async fn answers_are_cached_and_refresh_is_limited() {
     let dir = temp();
     script(&dir.join("claude"), CLAUDE_OK);
     script(&dir.join("codex"), CODEX_OK);
-    script(&dir.join("grok"), GROK_OK);
     let usage = Usage::new(sources(&dir, Duration::from_secs(10)));
 
     let first = usage.get(false).await;
@@ -183,7 +167,6 @@ async fn overlapping_requests_share_one_round() {
     let dir = temp();
     script(&dir.join("claude"), &format!("sleep 0.3\n{CLAUDE_OK}"));
     script(&dir.join("codex"), CODEX_OK);
-    script(&dir.join("grok"), GROK_OK);
     let usage = Arc::new(Usage::new(sources(&dir, Duration::from_secs(10))));
 
     let calls: Vec<_> = (0..4)

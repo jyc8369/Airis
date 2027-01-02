@@ -7,8 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use tokio::time::{Instant, timeout};
@@ -36,13 +35,11 @@ pub struct Model {
 pub struct Catalog {
     pub claude: Vec<Model>,
     pub codex: Vec<Model>,
-    pub grok: Vec<Model>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Sources {
     pub claude_bin: PathBuf,
-    pub grok_bin: PathBuf,
     /// The Codex executable used for usage lookup. The model list reads `codex_cache`, so it does not start the CLI.
     pub codex_bin: PathBuf,
     /// The model list Codex has cached.
@@ -59,7 +56,6 @@ impl Sources {
     pub fn new(cwd: impl Into<PathBuf>) -> Self {
         Sources {
             claude_bin: "claude".into(),
-            grok_bin: "grok".into(),
             codex_bin: "codex".into(),
             codex_cache: crate::proc::home().join(".codex/models_cache.json"),
             cwd: cwd.into(),
@@ -88,18 +84,17 @@ impl Models {
             return catalog.clone();
         }
         let s = &self.sources;
-        let (claude, codex, grok) = tokio::join!(
+        let (claude, codex) = tokio::join!(
             timeout(s.timeout, claude(s)),
             timeout(s.timeout, codex(&s.codex_cache)),
-            timeout(s.timeout, grok(s)),
         );
-        let [claude, codex, grok] = [claude, codex, grok].map(|r| {
+        let [claude, codex] = [claude, codex].map(|r| {
             let mut models = r.ok().flatten().unwrap_or_default();
             models.truncate(MAX_MODELS);
             models
         });
-        let complete = !claude.is_empty() && !codex.is_empty() && !grok.is_empty();
-        let catalog = Arc::new(Catalog { claude, codex, grok });
+        let complete = !claude.is_empty() && !codex.is_empty();
+        let catalog = Arc::new(Catalog { claude, codex });
         *cache = Some((Instant::now() + if complete { KEEP } else { KEEP_PARTIAL }, catalog.clone()));
         catalog
     }
@@ -180,38 +175,4 @@ async fn codex(path: &Path) -> Option<Vec<Model>> {
         efforts: m.supported_reasoning_levels.into_iter().map(|l| l.effort).collect(),
     };
     Some(cache.models.into_iter().map(model).collect())
-}
-
-/// The ACP `initialize` reply includes the models and each model's effort levels. No conversation is created.
-async fn grok(s: &Sources) -> Option<Vec<Model>> {
-    let (_reaper, mut child) = spawn(&s.grok_bin, &["agent", "--no-leader", "stdio"], &s.cwd)?;
-    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-        "params": {"protocolVersion": 1, "clientCapabilities": {}}});
-    let mut input = child.stdin.take()?;
-    input.write_all(format!("{request}\n").as_bytes()).await.ok()?;
-    let mut lines = BufReader::new(child.stdout.take()?.take(MAX_OUTPUT)).split(b'\n');
-    while let Some(line) = lines.next_segment().await.ok()? {
-        let Ok(reply) = serde_json::from_slice::<Value>(&line) else {
-            continue;
-        };
-        if reply["id"] != 1 || reply.get("method").is_some() {
-            continue;
-        }
-        return grok_models(&reply["result"]["_meta"]["modelState"]);
-    }
-    None
-}
-
-fn grok_models(state: &Value) -> Option<Vec<Model>> {
-    let model = |m: &Value| {
-        let id = m["modelId"].as_str()?.to_string();
-        let efforts = m["_meta"]["reasoningEfforts"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|e| e["id"].as_str().map(str::to_string))
-            .collect();
-        Some(Model { label: m["name"].as_str().map_or_else(|| id.clone(), str::to_string), id, efforts })
-    };
-    Some(state["availableModels"].as_array()?.iter().filter_map(model).collect())
 }

@@ -1,6 +1,6 @@
 # Airis Relay
 
-A relay that keeps AI CLIs (Claude, Codex, Grok) running so you can talk to them. It has a core library and an HTTP server. The core (adapters, conversation manager) does not handle screens, networking, or notifications. Notifications connect only through a hook that the conversation manager calls at the end of a turn.
+A relay that keeps AI CLIs (Claude, Codex) running so you can talk to them. It has a core library and an HTTP server. The core (adapters, conversation manager) does not handle screens, networking, or notifications. Notifications connect only through a hook that the conversation manager calls at the end of a turn.
 
 ## Modules
 
@@ -9,8 +9,7 @@ A relay that keeps AI CLIs (Claude, Codex, Grok) running so you can talk to them
 | `src/adapter.rs` | Common contract for adapters. `start(Config) -> Handle`, commands (`Send`, `Interrupt`, `Close`), and events |
 | `src/claude.rs` | Claude Code CLI adapter |
 | `src/codex.rs` | Codex CLI adapter |
-| `src/grok.rs` | Grok CLI adapter |
-| `src/usage.rs` | Usage lookup (`GET /v1/usage`). Asks the three CLIs only for limits and remembers them for 60 seconds |
+| `src/usage.rs` | Usage lookup (`GET /v1/usage`). Asks the two CLIs only for limits and remembers them for 60 seconds |
 | `src/attachments.rs` | Attachment storage (`POST`/`GET /v1/attachments`). One file per numbered folder; paths are built from the number only |
 | `src/proc.rs` | Environment setup for CLI processes, and cleanup down to their child processes |
 | `src/sessions.rs` | Conversation manager |
@@ -28,6 +27,7 @@ Open it with `Manager::open(Options::new(dir, cwd), adapters())`. It provides cr
 - If an adapter dies before a turn has started, the message is sent again once. A turn that has already started is not sent again.
 - For each conversation, the messages sent and the final answers are saved in `<dir>/<id>.json` (0600) (up to 200 entries, 1MB). An answer still being written exists only in memory.
 - A conversation that was working when the server stopped becomes `Interrupted` when reopened. Queued messages are not sent again.
+- Grok was removed as an engine. A conversation saved with engine `grok` is not loaded, and its file (`<dir>/<id>.json`, with any leftover `<id>.tmp`) is left untouched, so it can be moved out by hand. Its number is still never reused. A conversation on another engine that still holds grok data loads as usual; its grok session is dropped and its old grok messages are shown with the conversation's engine.
 - A reconnecting client calls `history` after `subscribe`, and discards notifications where `n <= cursor`. On `Lagged`, it reads `history` again.
 
 ## Server
@@ -74,7 +74,7 @@ Access is limited by address.
 
 ### Extra instructions
 
-If you set `AIRIS_RELAY_PROMPT_FILE` to a text file, its contents are passed to the AI as instructions. For Codex and Grok, they go inside the default instruction text that is prepended to the first message of a new conversation; for Claude, they are passed with `--append-system-prompt`. If nothing is set, Codex and Grok get only the default instruction text, and nothing is added for Claude. The file is read once when the server starts; if the file you set cannot be read, the server does not start.
+If you set `AIRIS_RELAY_PROMPT_FILE` to a text file, its contents are passed to the AI as instructions. For Codex, they go inside the default instruction text that is prepended to the first message of a new conversation; for Claude, they are passed with `--append-system-prompt`. If nothing is set, Codex gets only the default instruction text, and nothing is added for Claude. The file is read once when the server starts; if the file you set cannot be read, the server does not start.
 
 ### Push notifications
 

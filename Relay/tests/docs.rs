@@ -56,7 +56,6 @@ fn rig(dir: &Path, vault: PathBuf) -> Router {
     let (_stop, stopped) = watch::channel(false);
     let mut models = Sources::new(dir);
     models.claude_bin = dir.join("claude");
-    models.grok_bin = dir.join("grok");
     models.codex_bin = dir.join("codex");
     models.usage_timeout = Duration::from_secs(2);
     models.codex_cache = dir.join("models_cache.json");

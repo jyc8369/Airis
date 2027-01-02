@@ -16,7 +16,7 @@ Errors: `{"error":"<code>","message":"<English, from sessions::Error Display>"}`
 not_found 404, busy 409, invalid 400, unsupported 400, too_large 413, full 429, storage 500, closed 503, engine 502, timeout 504; plus forbidden 403 and unsupported_media 415 from the checks above.
 
 ## Types
-- Conversation: `{"id":1,"title":"...","engine":"claude|codex|grok","model":null,"effort":null,"state":"idle|queued|running|interrupted","updated":<unix ms>,"archived":false,"context":null,"agents":[]}`
+- Conversation: `{"id":1,"title":"...","engine":"claude|codex","model":null,"effort":null,"state":"idle|queued|running|interrupted","updated":<unix ms>,"archived":false,"context":null,"agents":[]}`
 - Context: `{"used":<tokens>,"window":<tokens|null>,"model":null,"compactions":0,"updated":<unix ms>}` (`context`, see Context and subagents)
 - Agent: `{"id":"...","title":"...","state":"running|done|failed","started":<unix ms>,"ended":<unix ms|null>,"status":null,"parent":null,"model":null}` (`agents`, see Context and subagents)
 - Entry: `{"seq":1,"role":"user|assistant","engine":"claude","text":"...","ok":true,"stopped":false,"error":null,"time":<unix ms>,"attachments":[],"work":[WorkItem],"work_dropped":<n>}`, where each attachment is `{"id":"<32 hex>","name":"...","size":<bytes>}`. `work` and `work_dropped` are present only on assistant entries that did something (see Work log); otherwise both are absent.
@@ -34,9 +34,9 @@ not_found 404, busy 409, invalid 400, unsupported 400, too_large 413, full 429, 
 | PATCH /v1/conversations/{id} | `{"title"?,"archived"?}` (at least one; a blank title is 400) | Conversation (as the server now sees it) |
 | POST /v1/conversations/{id}/messages | `{"text"?:"...","attachments"?:["<id>",...]}` (text or attachments required) | `{"ok":true}` (sending while running adds to the running turn) |
 | GET /v1/conversations/{id}/work/{item} | | Detail of one work item, see Work log. `Cache-Control: no-store`. 404 `not_found` for an unknown conversation or item, a hidden item, or detail dropped to keep the budget |
-| POST /v1/conversations/{id}/compact | | `{"ok":true}`. 409 while working; 400 `unsupported` for codex and grok |
+| POST /v1/conversations/{id}/compact | | `{"ok":true}`. 409 while working; 400 `unsupported` for codex |
 | POST /v1/conversations/{id}/fork | `{"title"?:"..."}` (`{}` if none) | 201 Conversation (the new one). 400 `unsupported` when the engine cannot split here (see Forks and side questions). Never 409 for claude and codex |
-| POST /v1/conversations/{id}/btw | `{"text":"...","history"?:[{"question":"...","answer":"..."}]}` | `{"answer":"..."}`. Side question, see Forks and side questions. `history` up to 20 pairs (400 `invalid` beyond, or a blank question), 64,000 characters in all (413 `too_large` beyond); 409 `busy` when there is no finished turn to ask from while it is working; 429 `full` when two are already running; 400 `unsupported` for codex and grok; 504 `timeout` after 5 minutes (502 `engine` when the CLI fails) |
+| POST /v1/conversations/{id}/btw | `{"text":"...","history"?:[{"question":"...","answer":"..."}]}` | `{"answer":"..."}`. Side question, see Forks and side questions. `history` up to 20 pairs (400 `invalid` beyond, or a blank question), 64,000 characters in all (413 `too_large` beyond); 409 `busy` when there is no finished turn to ask from while it is working; 429 `full` when two are already running; 400 `unsupported` for codex; 504 `timeout` after 5 minutes (502 `engine` when the CLI fails) |
 | POST /v1/attachments?name=<percent-encoded> | raw file bytes, `Content-Type: application/octet-stream` | `{"id":"<32 hex>","name":"...","size":<bytes>}` |
 | GET /v1/attachments/{id} | | the file, `application/octet-stream`, `Content-Disposition: attachment; filename*=UTF-8''<name>`, 404 if unknown |
 | POST /v1/conversations/{id}/interrupt | | `{"ok":true}` |
@@ -72,7 +72,7 @@ The server appends this block to the message for the CLI. It is model-only text,
 
 ## Context and subagents
 
-- `context` holds only values the CLI reported. `used` is the input tokens of the last model call (including cache). `window` is filled when Claude reports it in `modelUsage` of `result` or Codex reports it as `modelContextWindow`. grok does not report the window size, so it is always `null`. A conversation that has never received a value has `context` set to `null`.
+- `context` holds only values the CLI reported. `used` is the input tokens of the last model call (including cache). `window` is filled when Claude reports it in `modelUsage` of `result` or Codex reports it as `modelContextWindow`. A conversation that has never received a value has `context` set to `null`.
 - `compactions` is the number of times the CLI shortened the conversation. It counts both requested and automatic shortening (Claude's `compact_boundary`, Codex's `contextCompaction` item). Changing the engine resets the count to 0.
 - `context.parts` (breakdown ratios) does not exist, because the CLI does not report per-item tokens in its output.
 - `agents` is the list of subagents from the last task, plus background ones still running from earlier tasks. It is built from Claude's `Task` (or `Agent`) tool calls. The title is the `description` the CLI gives, and the progress text comes from tool use inside that agent.
@@ -81,7 +81,7 @@ The server appends this block to the message for the CLI. It is model-only text,
   - When a result arrives, the agent becomes `done` (or `failed`). If the result is `is_error`, it is `failed`. When the task ends, any agent still running is also ended (`done` if the task succeeded, otherwise `failed`; `ended` is that time), except a background one: Claude runs it on after the reply, and it ends when the CLI reports that it did (or `failed` if the CLI process goes away). While one runs, the CLI is not closed as idle.
   - The list is kept after the task ends. It is cleared when the next task starts. When a saved conversation is reopened, any agent that had not ended becomes `failed`.
   - The list remembers up to the last 50 agents.
-  - Codex and grok subagents are not visible in the CLI output, so the list is always empty (`[]`).
+  - Codex subagents are not visible in the CLI output, so the list is always empty (`[]`).
 
 ## Work log
 
@@ -125,17 +125,17 @@ A detail is written when the item starts (the command) and again when the result
 
 **While a reply runs.** Its items arrive only as `work` events. `GET /v1/conversations/{id}` includes them in the reply's entry once the reply ends. Reloading the conversation during a reply does not show items that already started; they appear in the entry when it ends.
 
-**What each CLI reports.** Checked against the installed CLIs with one small prompt each (Claude 2.1.358 via stream-json, Codex via `app-server`, Grok via ACP), unless marked otherwise.
+**What each CLI reports.** Checked against the installed CLIs with one small prompt each (Claude 2.1.358 via stream-json, Codex via `app-server`), unless marked otherwise.
 
-| Kind | Claude | Codex | Grok |
-|---|---|---|---|
-| command (command, output, result) | yes (`Bash`, confirmed) | yes (`commandExecution`: command, aggregated output, exit code, status; confirmed) | yes (`execute`; confirmed) |
-| read | yes (`Read`, `Ls`, `Glob`, `Grep`; output is the file text; confirmed `Read`) | no separate item: reads run as commands and appear under `command` | yes (`read`, `search`, `list`; confirmed `read`) |
-| edit (path, counts, diff) | yes (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`; from the old/new text; confirmed `Edit`) | yes (`fileChange`: one item per file, diff from the CLI; confirmed) | yes (`edit`, `delete`, `move`; diff from the CLI; confirmed `edit`) |
-| agent (title, report) | yes (`Agent`, the CLI's name for `Task`; report from the result, confirmed) | not confirmed (`collabAgentToolCall`, title from its tool name; no report) | no sub-agents in the stream |
-| mcp | yes (`mcp__server__tool`; result text; not confirmed with a real MCP server) | yes (`mcpToolCall`; result or error text; not confirmed) | no |
-| web | yes (`WebFetch`, `WebSearch`; title only, no output stored; not confirmed) | yes (`webSearch`; title `Search: <query>`; not confirmed) | yes (`fetch`; output text; not confirmed) |
-| other | yes (any other tool, by name) | yes (`dynamicToolCall`; not confirmed) | yes (any other kind) |
+| Kind | Claude | Codex |
+|---|---|---|
+| command (command, output, result) | yes (`Bash`, confirmed) | yes (`commandExecution`: command, aggregated output, exit code, status; confirmed) |
+| read | yes (`Read`, `Ls`, `Glob`, `Grep`; output is the file text; confirmed `Read`) | no separate item: reads run as commands and appear under `command` |
+| edit (path, counts, diff) | yes (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`; from the old/new text; confirmed `Edit`) | yes (`fileChange`: one item per file, diff from the CLI; confirmed) |
+| agent (title, report) | yes (`Agent`, the CLI's name for `Task`; report from the result, confirmed) | not confirmed (`collabAgentToolCall`, title from its tool name; no report) |
+| mcp | yes (`mcp__server__tool`; result text; not confirmed with a real MCP server) | yes (`mcpToolCall`; result or error text; not confirmed) |
+| web | yes (`WebFetch`, `WebSearch`; title only, no output stored; not confirmed) | yes (`webSearch`; title `Search: <query>`; not confirmed) |
+| other | yes (any other tool, by name) | yes (`dynamicToolCall`; not confirmed) |
 
 Claude's sub-agents: calls made inside a sub-agent are not work items of the reply; they belong to that sub-agent (see `agents`). Only the top-level `Agent` call is an item.
 
@@ -145,23 +145,22 @@ Claude's sub-agents: calls made inside a sub-agent are not work items of the rep
 The fork's CLI conversation is created when its first message is sent. Until then, the original's position stays in the conversation.
 - Claude: cut at the `uuid` of the last normal turn's top-level assistant message (`--resume --fork-session --resume-session-at`).
 - Codex: cut at the last normal turn ID (`lastTurnId`) (`thread/fork`).
-- Grok: a cut point cannot be determined, so it returns 400 `unsupported`. A conversation with no cut point but with a CLI conversation also gets 400. After the engine is changed, the cut point is erased, so a conversation with history gets 400.
 - Forking a conversation that has no messages yet produces an empty conversation.
 
 `POST /v1/conversations/{id}/btw` answers one side question. It borrows the conversation's context and returns only the answer.
 It does not change the history, state, or CLI conversation number. It can be used while the original is answering; in that case, only the context up to the last completed turn is used.
-It works only with Claude: all tools, MCP servers, and skills are turned off, and no session file is written. Codex cannot turn off its tools, and grok cannot be prevented from keeping records, so both return 400 `unsupported`.
+It works only with Claude: all tools, MCP servers, and skills are turned off, and no session file is written. Codex cannot turn off its tools, so it returns 400 `unsupported`.
 If `history` contains earlier side questions and answers, they are sent before this question, marked `[앞선 곁질문과 답 ...]`, in the order `질문 N:` and `답 N:`. This question comes after `[이번 곁질문]`. These wrappers are model-only text, in Korean, and are never shown to the user. This list is not stored either.
 At most 2 can run at once (429 `full` beyond that). The time limit for one is 5 minutes (504 `timeout`). The answer is not stored.
 
 ## Compaction
 
 `POST /v1/conversations/{id}/compact` works only with Claude. When the conversation is idle, it sends `/compact` to the CLI and records that turn's answer.
-If the answer is empty, it records `Conversation compacted.`. While working, or when messages are queued, it returns 409 `busy`. Codex and grok return 400 `unsupported`.
+If the answer is empty, it records `Conversation compacted.`. While working, or when messages are queued, it returns 409 `busy`. Codex returns 400 `unsupported`.
 Only automatic compaction by Codex is counted in `compactions`.
 
 ## Models
-`{"claude":[{"id":"opus","label":"Opus","efforts":["low","medium","high","xhigh","max"]}],"codex":[...],"grok":[...]}`
+`{"claude":[{"id":"opus","label":"Opus","efforts":["low","medium","high","xhigh","max"]}],"codex":[...]}`
 
 Pick `model` and `effort` from these lists; `null`/omitted means the engine's default (`default`).
 The order is the engine's preference. An empty model array means "unknown": offer only the default. An
@@ -203,14 +202,13 @@ cursor with the new one, even if it is smaller; never keep the maximum.
 
 ## Usage (read-only)
 
-Asks only for the remaining limits from the Claude, Codex, and Grok CLIs. No model is called. The three providers are always returned in the order `claude`, `codex`, `grok`.
+Asks only for the remaining limits from the Claude and Codex CLIs. No model is called. The two providers are always returned in the order `claude`, `codex`.
 
 ```
 {"time":<unix ms>,"providers":[
  {"engine":"claude","ok":true,"error":null,"plan":null,"fetched":<unix ms>,
   "limits":[{"name":"5-hour","used_percent":94.0,"resets_at":<unix ms|null>},{"name":"Weekly","used_percent":23.0,"resets_at":...}]},
- {"engine":"codex", ...},
- {"engine":"grok","ok":true,"error":null,"plan":"Premium","fetched":...,"limits":[{"name":"Weekly","used_percent":61.3,"resets_at":...}]}
+ {"engine":"codex", ...}
 ]}
 ```
 

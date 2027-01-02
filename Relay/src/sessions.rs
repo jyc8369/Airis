@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -80,7 +80,6 @@ pub fn adapters() -> Starter {
     Arc::new(|engine, config| match engine {
         Engine::Claude => Box::pin(crate::claude::start(config)),
         Engine::Codex => Box::pin(crate::codex::start(config)),
-        Engine::Grok => Box::pin(crate::grok::start(config)),
     })
 }
 
@@ -89,7 +88,6 @@ pub fn adapters() -> Starter {
 pub enum Engine {
     Claude,
     Codex,
-    Grok,
 }
 
 #[derive(Debug, Clone)]
@@ -100,7 +98,6 @@ pub struct Options {
     pub cwd: PathBuf,
     pub claude_bin: PathBuf,
     pub codex_bin: PathBuf,
-    pub grok_bin: PathBuf,
     /// Extra guidance passed to the adapter. `Config::prompt`.
     pub prompt: Option<Arc<str>>,
     pub max_live: usize,
@@ -131,7 +128,6 @@ impl Options {
             cwd: cwd.into(),
             claude_bin: "claude".into(),
             codex_bin: "codex".into(),
-            grok_bin: "grok".into(),
             prompt: None,
             max_live: 3,
             idle: Duration::from_secs(15 * 60),
@@ -149,7 +145,6 @@ impl Options {
         match engine {
             Engine::Claude => self.claude_bin.clone(),
             Engine::Codex => self.codex_bin.clone(),
-            Engine::Grok => self.grok_bin.clone(),
         }
     }
 }
@@ -403,7 +398,7 @@ impl Manager {
     /// Call this inside the tokio runtime. Two managers must not share the same `dir`.
     pub fn open(options: Options, starter: Starter) -> io::Result<Manager> {
         fs::DirBuilder::new().recursive(true).mode(0o700).create(&options.dir)?;
-        let conversations = load(&options.dir)?;
+        let (conversations, seen) = load(&options.dir)?;
         let store = Store::open(options.attachments.clone())?;
         let (requests, request_rx) = mpsc::unbounded_channel();
         let (internal, internal_rx) = mpsc::unbounded_channel();
@@ -413,7 +408,7 @@ impl Manager {
         let core = Core {
             options,
             starter: starter.clone(),
-            last_id: conversations.keys().copied().max().unwrap_or(0),
+            last_id: seen.max(conversations.keys().copied().max().unwrap_or(0)),
             conversations,
             slots: HashMap::new(),
             internal,
@@ -2018,23 +2013,44 @@ fn save(dir: &Path, saved: &Saved) -> io::Result<()> {
 }
 
 /// Files that cannot be read are left as-is and skipped. A conversation that was in progress is marked as interrupted.
-fn load(dir: &Path) -> io::Result<HashMap<Id, Conversation>> {
+///
+/// Conversations on the removed `grok` engine are not loaded, and their files are not touched. Their ids are still counted
+/// (the returned number is the largest id seen), so a new conversation never takes one of them. Older conversations that
+/// changed engine from grok still hold `grok` in their `sessions` and in their messages' `engine`; see [`drop_grok`].
+fn load(dir: &Path) -> io::Result<(HashMap<Id, Conversation>, Id)> {
     let mut found = HashMap::new();
+    let mut seen: Id = 0;
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
         match path.extension().and_then(|e| e.to_str()) {
             Some("tmp") => {
-                let _ = fs::remove_file(&path);
+                let bytes = fs::read(&path).ok();
+                let value = bytes.as_deref().and_then(|b| serde_json::from_slice::<Value>(b).ok());
+                if is_grok(value.as_ref()) {
+                    // The leftover of an interrupted save of a grok conversation is kept with its file.
+                    seen = seen.max(path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse().ok()).unwrap_or(0));
+                } else {
+                    let _ = fs::remove_file(&path);
+                }
             }
             Some("json") => {
-                let parsed = fs::read(&path)
-                    .ok()
-                    .and_then(|b| serde_json::from_slice::<Saved>(&b).ok())
+                let value = fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+                if is_grok(value.as_ref()) {
+                    seen = seen.max(value.as_ref().and_then(|v| v["id"].as_u64()).unwrap_or(0));
+                    continue;
+                }
+                let parsed = value
+                    .map(|mut v| {
+                        drop_grok(&mut v);
+                        v
+                    })
+                    .and_then(|v| serde_json::from_value::<Saved>(v).ok())
                     .filter(|s| file(dir, s.id) == path);
                 let Some(mut saved) = parsed else {
                     eprintln!("읽지 못한 대화 파일: {}", path.display());
                     continue;
                 };
+                seen = seen.max(saved.id);
                 if saved.busy {
                     saved.busy = false;
                     saved.interrupted = true;
@@ -2048,5 +2064,24 @@ fn load(dir: &Path) -> io::Result<HashMap<Id, Conversation>> {
             _ => {}
         }
     }
-    Ok(found)
+    Ok((found, seen))
+}
+
+/// Whether a stored file belongs to a conversation on the removed `grok` engine.
+fn is_grok(value: Option<&Value>) -> bool {
+    value.is_some_and(|v| v["engine"] == "grok")
+}
+
+/// Removes what the removed `grok` engine left in a conversation on another engine: its session id (it cannot be resumed)
+/// and the engine label of its messages, which take the conversation's engine. The messages' text is kept.
+fn drop_grok(v: &mut Value) {
+    let engine = v["engine"].clone();
+    if let Some(sessions) = v["sessions"].as_object_mut() {
+        sessions.remove("grok");
+    }
+    for entry in v["history"].as_array_mut().into_iter().flatten() {
+        if entry["engine"] == "grok" {
+            entry["engine"] = engine.clone();
+        }
+    }
 }

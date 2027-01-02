@@ -171,7 +171,6 @@ impl Message {
         let name = match ended.engine {
             Engine::Claude => "Claude",
             Engine::Codex => "Codex",
-            Engine::Grok => "Grok",
         };
         let body = if !ended.ok {
             failure_body(name, ended.error.as_deref())
@@ -700,15 +699,15 @@ mod tests {
     fn empty_reply_and_missing_title_fall_back() {
         let m = Message::new(&ended(Engine::Claude, true, "", "", None));
         assert_eq!((m.title.as_str(), m.body.as_str()), ("Airis", "Claude finished its work"));
-        let m = Message::new(&ended(Engine::Grok, true, " \n ", "# \n\n`` ``", None));
-        assert_eq!((m.title.as_str(), m.body.as_str()), ("Airis", "Grok finished its work"));
+        let m = Message::new(&ended(Engine::Codex, true, " \n ", "# \n\n`` ``", None));
+        assert_eq!((m.title.as_str(), m.body.as_str()), ("Airis", "Codex finished its work"));
         assert_eq!(Message::new(&ended(Engine::Claude, true, "", "", None)).conversation, 7);
     }
 
     #[test]
     fn failure_names_the_short_error_only() {
-        let m = Message::new(&ended(Engine::Grok, false, "t", "partial output", Some("The CLI failed to run.")));
-        assert_eq!(m.body, "Grok work failed: The CLI failed to run.");
+        let m = Message::new(&ended(Engine::Codex, false, "t", "partial output", Some("The CLI failed to run.")));
+        assert_eq!(m.body, "Codex work failed: The CLI failed to run.");
         assert_eq!(Message::new(&ended(Engine::Codex, false, "t", "partial", None)).body, "Codex work failed");
         // A secret in the error message is redacted too.
         let m = Message::new(&ended(Engine::Claude, false, "", "", Some("login failed token=abc123")));
