@@ -791,8 +791,9 @@ impl Session {
                 effort = e;
             }
         }
+        // Every message of the turn is the reply, not only the last one: what was said before a tool call stays.
         let text = match (&turn.last_message, ok) {
-            (Some(message), true) => message.clone(),
+            (Some(message), true) if turn.streamed.is_empty() => message.clone(),
             _ => std::mem::take(&mut turn.streamed),
         };
         Done {

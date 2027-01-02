@@ -770,11 +770,9 @@ impl Adapter {
             note(&mut turn.errors, Some(&error_words(line)));
             self.classify(&turn.errors, "")
         });
-        let text = if ok && !answer.is_empty() {
-            answer
-        } else {
-            turn.text
-        };
+        // The CLI's `result` holds only the last message. What was said before a tool call is part of the reply too,
+        // so the streamed text (every message of the task) is what is kept. `result` is used when nothing was streamed.
+        let text = if turn.text.is_empty() && ok { answer } else { turn.text };
         let effort = self.effort();
         let window = context_window(&line["modelUsage"], self.model.as_deref());
         let cursor = self.cursor.take().filter(|_| ok);
