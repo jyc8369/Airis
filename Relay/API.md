@@ -233,7 +233,7 @@ For other programs to see whether Airis is working. There is no token; only the 
 | GET /v1/status | `{"version":1,"state":"idle\|working\|unknown","since":<unix ms>,"time":<unix ms>,"sources":[{"name":"app","state":"idle\|working\|unknown","active":<n>}]}` |
 | GET /v1/status/events | Server-Sent Events. On connect, sends the current state; sends the whole state again whenever the state or the number of streams changes |
 
-- `app`: `working` if at least one conversation is working, has queued messages, or has a sub-agent still running in the background after its turn ended (its conversation `state` is then `idle`). `active` is the number of such conversations. `unknown` if the manager does not respond.
+- `app`: `working` if at least one conversation is working, has queued messages, or has a sub-agent still running in the background after its turn ended (its conversation `state` is then `idle`). `active` is the number of agents at work: one for each conversation that is working or has queued messages, plus every sub-agent still running (nested ones too). A finished turn with two background sub-agents counts 2; a working turn with two counts 3. `unknown` if the manager does not respond.
 - `state`: `working` if any source is `working`; otherwise `unknown` if any source is `unknown`; otherwise `idle` when all are `idle`.
 - `since`: when the overall `state` last changed. Counted from when the server started.
 - No titles or contents are included. The response has `Cache-Control: no-store`.

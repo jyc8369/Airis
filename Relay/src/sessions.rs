@@ -574,7 +574,7 @@ impl Manager {
         self.ask(|r| Request::History(id, after_seq, r)).await?
     }
 
-    /// The number of conversations that are running a task or have queued messages.
+    /// The number of agents at work: one per working or queued conversation, plus running sub-agents.
     pub async fn busy(&self) -> Result<usize, Error> {
         self.ask(Request::Busy).await
     }
@@ -868,7 +868,11 @@ impl Conversation {
 
     /// Background agents keep the conversation at work after its turn has ended.
     fn has_agents(&self) -> bool {
-        self.saved.agents.iter().any(|a| a.state == AgentState::Running)
+        self.running_agents() > 0
+    }
+
+    fn running_agents(&self) -> usize {
+        self.saved.agents.iter().filter(|a| a.state == AgentState::Running).count()
     }
 
     fn waiting(&self) -> usize {
@@ -1027,8 +1031,13 @@ impl Core {
                 let _ = reply.send(self.create(engine, title, model, effort));
             }
             Request::Busy(reply) => {
-                let count = self.conversations.values().filter(|c| matches!(c.state(), State::Running | State::Queued) || c.has_agents());
-                let _ = reply.send(count.count());
+                // Each conversation's own agent while it works, plus every sub-agent still running.
+                let count: usize = self
+                    .conversations
+                    .values()
+                    .map(|c| usize::from(matches!(c.state(), State::Running | State::Queued)) + c.running_agents())
+                    .sum();
+                let _ = reply.send(count);
             }
             Request::List(reply) => {
                 let mut all: Vec<Info> = self.conversations.values().map(Conversation::info).collect();
