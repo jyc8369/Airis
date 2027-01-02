@@ -134,10 +134,10 @@ final class AirisUITests: XCTestCase {
 
         // Change the engine of an existing conversation.
         element("model-pill").tap()
-        appear(element("engine-grok"))
-        element("engine-grok").tap()
+        appear(element("engine-codex"))
+        element("engine-codex").tap()
         element("engine-confirm").tap()
-        pill("Grok")
+        pill("Codex")
 
         element("back").tap()
         appear(element("conversation"))

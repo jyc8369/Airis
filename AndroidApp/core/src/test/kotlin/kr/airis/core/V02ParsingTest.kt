@@ -33,7 +33,7 @@ class V02ParsingTest {
     }
 
     @Test fun entryWithoutAttachmentsStillParses() {
-        val entry = json.decodeFromString(Entry.serializer(), """{"seq":1,"role":"assistant","engine":"grok"}""")
+        val entry = json.decodeFromString(Entry.serializer(), """{"seq":1,"role":"assistant","engine":"codex"}""")
         assertEquals(emptyList<Attachment>(), entry.attachments)
     }
 }

@@ -70,10 +70,12 @@ class UsageTest {
             {"engine":"claude","ok":true,"error":null,"plan":null,"fetched":1,
              "limits":[{"name":"5시간","used_percent":96.0,"resets_at":${now + 3_600_000L}},{"name":"주간","used_percent":23.4,"resets_at":null}]},
             {"engine":"codex","ok":false,"error":"Login required.","plan":null,"fetched":1,"limits":[]},
-            {"engine":"grok","ok":true,"error":null,"plan":"Premium","fetched":1,"limits":[{"name":"주간 · Opus","used_percent":150,"resets_at":null}]}
+            {"engine":"other","ok":true,"error":null,"plan":"Premium","fetched":1,"limits":[{"name":"주간 · Opus","used_percent":150,"resets_at":null}]}
         ]}"""
         val cards = usageCards(json.decodeFromString(UsageResponse.serializer(), body))
-        assertEquals(listOf(Engine.CLAUDE, Engine.CODEX, Engine.GROK), cards.map { it.engine })
+        // An engine this app does not know keeps its wire name and gets no engine colour or bar.
+        assertEquals(listOf(Engine.CLAUDE, Engine.CODEX, null), cards.map { it.engine })
+        assertEquals("other", cards[2].name)
         assertEquals("Claude", cards[0].name)
         assertNull(cards[0].plan)
         assertEquals("5-hour", cards[0].rows[0].name)
@@ -103,7 +105,7 @@ class UsageTest {
             session.configure(ServerConfig(relay.url))
             session.loadUsage(false)
             val ready = withTimeout(8000) { session.state.first { it.usage is UsageState.Ready }.usage } as UsageState.Ready
-            assertEquals(3, ready.cards.size)
+            assertEquals(2, ready.cards.size)
             assertEquals("94% used", ready.cards[0].rows[0].percentText)
             assertTrue(relay.requests.last().endsWith("/v1/usage"))
 

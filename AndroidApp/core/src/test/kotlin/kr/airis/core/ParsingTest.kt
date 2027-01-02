@@ -15,8 +15,9 @@ class ParsingTest {
         assertEquals(Done(ok = false, stopped = true, effort = "high", context = 12345), (done as ServerEvent.Body.Finished).done)
         val changed = body(""""type":"changed","info":{"id":7,"title":"t","engine":"codex","model":null,"effort":null,"state":"queued","updated":3}""")
         assertEquals(RunState.QUEUED, (changed as ServerEvent.Body.Changed).info.state)
-        val message = body(""""type":"message","entry":{"seq":2,"role":"assistant","engine":"grok","text":"a","ok":true,"stopped":false,"error":null,"time":1}""")
-        assertEquals(Engine.GROK, (message as ServerEvent.Body.Message).entry.engine)
+        val message = body(""""type":"message","entry":{"seq":2,"role":"assistant","engine":"codex","text":"a","ok":true,"stopped":false,"error":null,"time":1}""")
+        assertEquals(Engine.CODEX, (message as ServerEvent.Body.Message).entry.engine)
+        assertNull(parseEvent("""{"n":6,"id":7,"type":"message","entry":{"seq":3,"role":"assistant","engine":"legacy","text":"b"}}"""))
         assertEquals(ServerEvent.Body.Deleted, body(""""type":"deleted""""))
         assertEquals(ServerEvent.Body.Reset, body(""""type":"reset""""))
     }
@@ -79,5 +80,10 @@ class ParsingTest {
         assertNull(spans.first { it.text == "f" }.link)
         assertEquals("https://z.io/p", spans.first { it.text.startsWith("https") }.link)
         assertEquals("2 * 3 * 4", parseInline("2 * 3 * 4").joinToString("") { it.text })
+    }
+
+    @Test fun conversationListSkipsUnknownEngines() {
+        val list = parseConversationList("""[{"id":1,"engine":"claude"},{"id":2,"engine":"legacy"},{"id":3,"engine":"codex"}]""")
+        assertEquals(listOf(1L, 3L), list.map { it.id })
     }
 }

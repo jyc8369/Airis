@@ -40,8 +40,6 @@ import androidx.compose.ui.unit.dp
 import kr.airis.core.AppState
 import kr.airis.core.Conversation
 import kr.airis.core.Engine
-import kr.airis.core.defaultEngine
-import kr.airis.core.offeredEngines
 import kr.airis.core.RunState
 import kr.airis.core.partitionConversations
 
@@ -132,7 +130,7 @@ fun SessionListScreen(
     }
 
     if (creating) {
-        EngineSheet("New chat", "Start", defaultEngine(Engine.CLAUDE, offeredEngines(state.models)), state.models, onDismiss = { creating = false }) { engine, model, effort ->
+        EngineSheet("New chat", "Start", Engine.CLAUDE, state.models, onDismiss = { creating = false }) { engine, model, effort ->
             creating = false
             onCreate(engine, model, effort)
         }

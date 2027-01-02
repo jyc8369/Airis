@@ -142,15 +142,10 @@ fun usageFailure(e: Throwable): UsageState = when (e) {
 /** One engine's bar in the chat header. [percent] is the highest limit; null when unknown. */
 data class UsageBar(val engine: Engine, val percent: Double?)
 
-/**
- * Bars for the engines the server reports in its usage, in engine order. Grok has a bar only when the server reports it.
- * Before the usage loads, or when it fails, Claude and Codex show without a percent.
- */
+/** One bar per engine, in engine order. Unknown or failed engines have no percent. */
 fun usageBars(state: UsageState): List<UsageBar> {
-    val ready = state as? UsageState.Ready
-    val cards = ready?.cards.orEmpty()
-    val engines = if (ready == null) listOf(Engine.CLAUDE, Engine.CODEX) else Engine.entries.filter { e -> cards.any { it.engine == e } }
-    return engines.map { engine ->
+    val cards = (state as? UsageState.Ready)?.cards.orEmpty()
+    return Engine.entries.map { engine ->
         val card = cards.find { it.engine == engine }
         UsageBar(engine, card?.rows?.maxOfOrNull { it.percent })
     }

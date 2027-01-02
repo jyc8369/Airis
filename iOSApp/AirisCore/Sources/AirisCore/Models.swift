@@ -1,7 +1,7 @@
 import Foundation
 
 public enum Engine: String, Codable, CaseIterable, Sendable, Identifiable {
-    case claude, codex, grok
+    case claude, codex
 
     public var id: String { rawValue }
 
@@ -9,7 +9,6 @@ public enum Engine: String, Codable, CaseIterable, Sendable, Identifiable {
         switch self {
         case .claude: "Claude"
         case .codex: "Codex"
-        case .grok: "Grok"
         }
     }
 }
@@ -98,19 +97,6 @@ public struct ModelOption: Codable, Equatable, Identifiable, Sendable {
 }
 
 public typealias ModelCatalog = [Engine: [ModelOption]]
-
-/// Engines to offer in the pickers. Grok is offered only when the server's models list includes it.
-/// Before that list arrives (or on a server without one), only Claude and Codex are offered.
-public func offeredEngines(_ models: ModelCatalog) -> [Engine] {
-    models.isEmpty ? [.claude, .codex] : Engine.allCases.filter { models[$0] != nil }
-}
-
-/// The engine a new chat starts with: the saved one when offered, else Claude, else the first offered one.
-public func defaultEngine(saved: Engine, offered: [Engine]) -> Engine {
-    if offered.contains(saved) { return saved }
-    if offered.contains(.claude) { return .claude }
-    return offered.first ?? saved
-}
 
 public enum Role: String, Codable, Sendable {
     case user, assistant

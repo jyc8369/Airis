@@ -39,7 +39,7 @@ final class ReducerTests: XCTestCase {
         XCTAssertEqual(chat.statuses, [])
         XCTAssertNil(chat.runningSince)
         XCTAssertEqual(chat.context, 10)
-        chat.apply(ServerEvent(n: 5, id: 1, body: .changed(info(.idle, engine: .grok))), now: 100)
+        chat.apply(ServerEvent(n: 5, id: 1, body: .changed(info(.idle, engine: .codex))), now: 100)
         XCTAssertNil(chat.model)
         XCTAssertNil(chat.context)
         XCTAssertFalse(chat.running)

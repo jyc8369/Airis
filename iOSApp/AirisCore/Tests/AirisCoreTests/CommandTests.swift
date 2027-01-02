@@ -24,7 +24,6 @@ final class CommandTests: XCTestCase {
         XCTAssertTrue(canCompact(.claude, running: false))
         XCTAssertFalse(canCompact(.claude, running: true))
         XCTAssertFalse(canCompact(.codex, running: false))
-        XCTAssertFalse(canCompact(.grok, running: false))
     }
 
     func testTabTitleIsCutAtSixteenCharacters() {

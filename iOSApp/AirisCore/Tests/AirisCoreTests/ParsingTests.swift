@@ -28,9 +28,8 @@ final class ParsingTests: XCTestCase {
         let models = try parseModels(Data(#"{"claude":[{"id":"opus","label":"Opus","efforts":["low"]}],"codex":[],"new":[{"id":"x"}]}"#.utf8))
         XCTAssertEqual(models[.claude], [ModelOption(id: "opus", label: "Opus", efforts: ["low"])])
         XCTAssertEqual(models[.codex], [])
-        XCTAssertNil(models[.grok])
         let list = try JSONDecoder().decode(Lossy<Conversation>.self, from: Data(
-            #"[{"id":1,"engine":"claude","title":"a","model":null,"effort":null,"state":"running","updated":5},{"id":2,"engine":"other"},{"id":3,"engine":"grok","state":"odd"}]"#.utf8))
+            #"[{"id":1,"engine":"claude","title":"a","model":null,"effort":null,"state":"running","updated":5},{"id":2,"engine":"other"},{"id":3,"engine":"codex","state":"odd"}]"#.utf8))
         XCTAssertEqual(list.values.map(\.id), [1, 3])
         XCTAssertEqual(list.values[1].state, .idle)
     }

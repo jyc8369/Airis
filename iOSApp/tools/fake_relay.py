@@ -37,7 +37,6 @@ MODELS = {
     "claude": [{"id": "opus", "label": "Opus", "efforts": ["low", "high", "max"]},
                {"id": "haiku", "label": "Haiku", "efforts": []}],
     "codex": [{"id": "gpt", "label": "GPT", "efforts": ["medium"]}],
-    "grok": [{"id": "grok-x", "label": "Grok X", "efforts": ["low", "high"]}],
 }
 
 
@@ -48,8 +47,6 @@ def usage_body(refresh):
          "limits": [{"name": "5-hour", "used_percent": 96.0 if refresh else 94.0, "resets_at": t + 12120000},
                     {"name": "Weekly", "used_percent": 23.0, "resets_at": t + 5 * 86400000}]},
         {"engine": "codex", "ok": False, "error": "Sign-in required.", "plan": None, "fetched": t, "limits": []},
-        {"engine": "grok", "ok": True, "error": None, "plan": "Premium", "fetched": t,
-         "limits": [{"name": "Weekly", "used_percent": 61.3, "resets_at": t + 2 * 86400000}]},
     ]}
 
 
@@ -211,7 +208,7 @@ def seed():
         ("버그 조사", "codex", "gpt", 150000, 0, 0, False, [
             ("user", "목록이 가끔 비는 이유를 찾아 줘", []),
         ]),
-        ("지난 주 정리", "grok", "grok-x", 190000, 2, 0, True, [
+        ("지난 주 정리", "codex", "gpt", 190000, 2, 0, True, [
             ("user", "지난 주 메모를 정리해 줘", []),
         ]),
     ]

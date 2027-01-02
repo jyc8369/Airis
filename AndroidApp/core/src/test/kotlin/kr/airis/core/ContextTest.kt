@@ -27,7 +27,6 @@ class ContextTest {
     @Test fun compactOnlyForClaude() {
         assertTrue(canCompact(Engine.CLAUDE))
         assertFalse(canCompact(Engine.CODEX))
-        assertFalse(canCompact(Engine.GROK))
     }
 
     @Test fun agentsLineShowsOnlyWhatTheServerSent() {
@@ -45,7 +44,7 @@ class ContextTest {
         val list = listOf(
             Conversation(1, "a", Engine.CLAUDE, state = RunState.RUNNING, updated = 3),
             Conversation(2, "b", Engine.CODEX, updated = 2, archived = true),
-            Conversation(3, "c", Engine.GROK, updated = 1),
+            Conversation(3, "c", Engine.CLAUDE, updated = 1),
         )
         val (active, recent, archived) = partitionConversations(list)
         assertEquals(listOf(1L), active.map { it.id })

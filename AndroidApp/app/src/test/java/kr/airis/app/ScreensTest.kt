@@ -97,7 +97,6 @@ class ScreensTest {
                 ),
             ),
             UsageCard(Engine.CODEX, "Codex", null, "Login required.", emptyList()),
-            UsageCard(Engine.GROK, "Grok", "Premium", null, listOf(UsageRow("Weekly", 97.0, "97% used", UsageLevel.DANGER, null))),
         )
         show { UsageScreen(UsageState.Ready(cards), {}, {}) }
         rule.onNodeWithText("94% used").assertIsDisplayed()
@@ -105,7 +104,6 @@ class ScreensTest {
         rule.onNodeWithText("in 3h 1", substring = true).assertIsDisplayed()
         rule.onAllNodesWithText("Resets", substring = true).assertCountEquals(2)
         rule.onNodeWithText("Login required.").assertIsDisplayed()
-        rule.onNodeWithText("Premium").assertIsDisplayed()
         shot("usage")
     }
 
@@ -121,7 +119,7 @@ class ScreensTest {
                     conversations = listOf(
                         conversation(1, "백업 상태 점검", Engine.CLAUDE, RunState.RUNNING),
                         conversation(2, "안드로이드 빌드 오류", Engine.CODEX, RunState.IDLE),
-                        conversation(3, "", Engine.GROK, RunState.INTERRUPTED),
+                        conversation(3, "", Engine.CLAUDE, RunState.INTERRUPTED),
                     ),
                     listLoaded = true,
                     link = Link.ONLINE,
@@ -381,7 +379,7 @@ class ScreensTest {
     }
 
     @Test fun listMenuAndArchiveSection() {
-        val archived = Conversation(4, "지난 주 정리", Engine.GROK, updated = now - 7_200_000, archived = true)
+        val archived = Conversation(4, "지난 주 정리", Engine.CLAUDE, updated = now - 7_200_000, archived = true)
         show {
             SessionListScreen(
                 AppState(conversations = listOf(withContext, conversation(2, "안드로이드 빌드 오류", Engine.CODEX, RunState.IDLE), archived), listLoaded = true, link = Link.ONLINE),

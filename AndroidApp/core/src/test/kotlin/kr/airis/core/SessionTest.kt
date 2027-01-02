@@ -187,12 +187,12 @@ class SessionTest {
 
     @Test fun createDeleteAndEngineConflict() = runBlocking {
         relay.list = "[$running]"
-        relay.snapshots[9] = """{"info":{"id":9,"engine":"grok","updated":9},"cursor":0}"""
+        relay.snapshots[9] = """{"info":{"id":9,"engine":"codex","updated":9},"cursor":0}"""
         connect()
         await { it.listLoaded }
-        main { session.create(Engine.GROK, " ", "high") }
+        main { session.create(Engine.CODEX, " ", "high") }
         await { it.chat?.id == 9L && it.chat?.loaded == true }
-        assertTrue(relay.bodies.contains("""{"engine":"grok","effort":"high"}"""))
+        assertTrue(relay.bodies.contains("""{"engine":"codex","effort":"high"}"""))
         main { session.switchEngine(1, Engine.CODEX, null, null) }
         await { it.notice == "작업 중입니다. 멈춘 뒤에 바꾸세요." }
         main { session.interrupt(1); session.delete(9) }
