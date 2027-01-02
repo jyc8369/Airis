@@ -71,34 +71,40 @@ def now_ms():
 
 
 # GET /v1/agents (Relay/API.md, Delegate jobs). Times are relative to now. "tabs-board" finishes six seconds after the app
-# first asked for the list, so the board's 3-second refresh can be seen. AGENT_HITS counts the asks (the e2e test reads them).
-AGENT_HITS = {"n": 0, "first": None}
+# activates jobs, so the 3-second refresh can be seen. AGENT_HITS counts the asks (the e2e test reads them).
+AGENT_HITS = {"n": 0, "first": None, "active": False}
 
 
 def agents_body():
     t = now_ms()
     if AGENT_HITS["first"] is None:
         AGENT_HITS["first"] = t
-    done_at = AGENT_HITS["first"] + 6000
+    started = AGENT_HITS["first"]
+    done_at = started + 6000
     finished = t > done_at
 
     def job(jid, task, agent, model, state, workdir, deps, depth, created_ago, updated_ago=None, updated=None):
         return {"id": jid, "task_id": task, "agent": agent, "model": model, "state": state, "workdir": workdir,
-                "depends_on": deps, "depth": depth, "created": t - created_ago,
-                "updated": updated if updated is not None else t - updated_ago}
+                "depends_on": deps, "depth": depth, "created": started - created_ago,
+                "updated": updated if updated is not None else started - updated_ago}
 
-    return {"available": True, "jobs": [
+    jobs = [
         job("3f1c9a0e", "api-contract", "claude", "opus", "running", "work/Relay", [], 0, 150000, 90000),
         job("9b2d4e71", "parse-tests", "codex", None, "queued", "work/Relay", ["3f1c9a0e"], 1, 60000, 60000),
         job("5a7c0d3f", "review-docs", "claude", "haiku", "held", "work/Relay", [], 1, 40000, 40000),
         job("c41e8b20", "lint", "claude", None, "succeeded", "work/Relay", [], 0, 600000, 300000),
         job("d07f3a95", "flaky-sync", "codex", "gpt", "failed", "work/Relay", [], 0, 900000, 700000),
         job("e8a2c619", "tabs-board", "claude", "opus", "succeeded" if finished else "running", "work/Airis", [], 0,
-            30000, updated=done_at if finished else t - 20000),
+            30000, updated=done_at if finished else started - 20000),
         job("f3b9d047", "release-notes", "claude", None, "blocked", "work/Airis", ["e8a2c619"], 2, 20000, 20000),
         job("a6c1e5d8", "old-cancel", "claude", None, "cancelled", "work/Airis", [], 0, 1000000, 990000),
         job("b2f4a7e0", "misc-check", "codex", None, "dropped", None, [], 0, 500000, 480000),
-    ]}
+    ]
+    if not AGENT_HITS["active"]:
+        for item in jobs:
+            if item["state"] in ("running", "queued"):
+                item["state"] = "succeeded"
+    return {"available": True, "jobs": jobs}
 
 
 MODELS = {
@@ -391,6 +397,10 @@ class Handler(BaseHTTPRequestHandler):
             if args.no_usage:
                 return self.reply(404, {"error": "not_found", "message": "Not found."})
             return self.reply(200, usage_body("refresh=1" in self.path))
+        if path == ["__fake", "agents-active"] and self.command == "POST":
+            AGENT_HITS["active"] = "off" not in self.path
+            AGENT_HITS["first"] = now_ms()
+            return self.reply(200, {"active": AGENT_HITS["active"]})
         if path == ["__fake", "agents-hits"] and self.command == "GET":
             return self.reply(200, {"count": AGENT_HITS["n"]})
         if path == ["v1", "agents"] and self.command == "GET":

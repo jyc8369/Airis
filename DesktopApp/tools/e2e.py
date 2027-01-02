@@ -44,6 +44,11 @@ def shot(name):
     (SHOTS / f"{name}.png").write_bytes(base64.b64decode(wd("GET", f"/session/{sid}/screenshot")))
 
 
+def delegate_active(on):
+    with urllib.request.urlopen(urllib.request.Request(server + "/__fake/agents-active" + ("" if on else "?off"), method="POST"), timeout=10):
+        pass
+
+
 def say(text):
     js("const i=document.getElementById('input'); i.value=arguments[0];"
        "i.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',keyCode:13,bubbles:true,cancelable:true}))", text)
@@ -268,7 +273,7 @@ try:
          " && document.getElementById('tab-chat').getAttribute('aria-selected') === 'true'", "Linux: OS title bar kept, bar shows only the tabs, Chat selected")
     shot("tabs-native")
     # Update: downloads and verifies the new version 9.9.9; the restart button is in Settings. On Linux the files are not actually replaced, so a notice appears.
-    wait("document.getElementById('update-current').textContent === '0.1.26'", "Settings shows current version 0.1.26")
+    wait("document.getElementById('update-current').textContent === '0.1.27'", "Settings shows current version 0.1.27")
     wait("document.getElementById('open-settings').classList.contains('has-update')", "a dot on the Settings button")
     js("document.getElementById('open-settings').click()")
     wait("document.getElementById('settings').open && !document.getElementById('update-apply').hidden && document.getElementById('update-apply').textContent === 'Restart to update to 9.9.9'", "Settings: restart button for the new version")
@@ -328,6 +333,13 @@ try:
     wait("document.getElementById('entries').textContent.includes('Stopped') && document.getElementById('stop').hidden", "the Stop button stops the reply")
     # Stop paused the queue, so the held message waits until Resume
     wait("!document.getElementById('queue-head').hidden && document.getElementById('queue-status').textContent === 'Queue paused · 1 waiting'", "the stopped reply pauses the queue with the message held")
+    delegate_active(True)
+    wait("!document.getElementById('delegate-jobs').hidden", "Chat: delegate line appears with a paused message queue")
+    js("document.getElementById('delegate-line').click()")
+    wait("!document.getElementById('delegate-detail').hidden && document.getElementById('delegate-detail').getBoundingClientRect().bottom <= document.getElementById('queue').getBoundingClientRect().top", "Chat: delegate details and queue do not overlap")
+    shot("chat-delegate-queue")
+    delegate_active(False)
+    wait("document.getElementById('delegate-jobs').hidden", "Chat: inactive delegate line leaves queue visible")
     js("document.getElementById('queue-resume').click()")
     wait("document.getElementById('queue').hidden && [...document.querySelectorAll('.user')].some(u => u.textContent === '이것도')", "Resume sends the held message")
     js("const i = document.getElementById('input'); i.value = ''; i.dispatchEvent(new Event('input'))")
@@ -1270,7 +1282,20 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
          " && document.querySelector('#agents-body [data-id=a1] .sub').textContent.startsWith('Done · ')", "sub-agents dialog: a finished agent shows Done, not its last step")
     js("document.getElementById('agents-close').click()")
     wait("!document.getElementById('agents-dialog').open", "agents: dialog closed")
-    js("document.getElementById('tab-agents').click()")
+    wait("document.getElementById('delegate-jobs').hidden", "Chat has no delegate line while inactive")
+    delegate_active(True)
+    wait("!document.getElementById('delegate-jobs').hidden && document.getElementById('delegate-line').textContent.includes('agents running · 1 queued')", "Chat: delegate jobs appear live")
+    js("document.getElementById('delegate-line').click()")
+    wait("!document.getElementById('delegate-detail').hidden && document.getElementById('delegate-rows').textContent.includes('parse-testscodex · Queued') && document.getElementById('delegate-rows').textContent.includes('api-contractclaude · Running')", "Chat: delegate details show global jobs")
+    shot("chat-delegate-jobs")
+    js("const i = document.getElementById('input'); i.value = '/'; i.dispatchEvent(new Event('input', { bubbles: true }));")
+    wait("!document.getElementById('slash-menu').hidden && document.getElementById('delegate-detail').getBoundingClientRect().bottom <= document.getElementById('slash-menu').getBoundingClientRect().top", "Chat: slash autocomplete does not overlap delegate details")
+    js("const i = document.getElementById('input'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true }));")
+    delegate_active(False)
+    wait("document.getElementById('delegate-jobs').hidden", "Chat: line disappears without changing tabs")
+    delegate_active(True)
+    wait("!document.getElementById('delegate-jobs').hidden", "Chat: new active jobs appear")
+    js("document.getElementById('delegate-line').click(); document.getElementById('delegate-open').click()")
     wait("document.documentElement.dataset.tab === 'agents' && document.getElementById('tab-agents').getAttribute('aria-selected') === 'true'"
          " && !document.getElementById('agents-screen').hidden && getComputedStyle(document.getElementById('main')).display === 'none'", "Agents: the tab shows the board and hides the chat")
     wait(LEADS + ".length === 4 && ['work/Relay', 'work/Airis', 'No folder', '에이전트 돌려'].every(n => " + LEADS + ".includes(n))",
@@ -1320,7 +1345,7 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
     time.sleep(0.5)
     n2 = hits()
     time.sleep(4.5)
-    check(hits() == n2, "board: no asks while another tab is on screen")
+    check(hits() > n2, "Chat: continues asking for delegate jobs")
     js("document.getElementById('tab-agents').click()")
     wait("document.documentElement.dataset.tab === 'agents'", "Agents: back on the board")
     n4 = hits()

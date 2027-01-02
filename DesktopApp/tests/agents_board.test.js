@@ -191,3 +191,23 @@ test("sub-agent dialog: a running agent shows its step, a finished or failed one
   assert.equal(A.agentStatusText(agent("a", { state: "done", status: "Writing notes" })), "Done");
   assert.equal(A.agentStatusText(agent("a", { state: "failed", status: "Reading 3 docs" })), "Failed");
 });
+
+test("active delegate jobs are global, with only running and queued states and live clocks", () => {
+  const jobs = [job("a"), job("b", { agent: "codex", state: "queued", workdir: null }),
+    job("c", { state: "held" }), job("d", { state: "succeeded" }), job("e", { state: "running", workdir: "other" })];
+  const view = { status: "ready", jobs };
+  const active = A.activeDelegateJobs(view, NOW);
+  assert.equal(active.summary, "2 agents running · 1 queued");
+  assert.deepEqual(active.rows, [
+    { name: "t-a", agent: "claude", state: "Running · 00:30" },
+    { name: "t-b", agent: "codex", state: "Queued · 01:00" },
+    { name: "t-e", agent: "claude", state: "Running · 00:30" },
+  ]);
+  assert.equal(A.activeDelegateJobs(view, NOW + 1000).rows[0].state, "Running · 00:31");
+  assert.equal(A.activeDelegateJobs({ status: "ready", jobs: jobs.slice(2, 4) }, NOW).summary, "");
+  assert.equal(A.activeDelegateJobs({ status: "offline", jobs }, NOW).summary, "");
+  assert.equal(A.delegatePollingShown("chat", false), true);
+  assert.equal(A.delegatePollingShown("agents", false), true);
+  assert.equal(A.delegatePollingShown("docs", false), false);
+  assert.equal(A.delegatePollingShown("chat", true), false);
+});

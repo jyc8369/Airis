@@ -590,3 +590,11 @@ html[data-tab="agents"] #side, html[data-tab="agents"] #docs-pane { display: non
 .ag-card[data-tone="running"] .ag-state { color: #8fb8ff; }
 .ag-card[data-tone="done"] .ag-state { color: #8fdcad; }
 .ag-card[data-tone="failed"] .ag-state { color: #ff9c9c; }
+
+#delegate-detail { background: var(--panel); border-radius: 12px; padding: 4px 12px 8px; margin-bottom: 6px; font-size: 12px; }
+#delegate-rows { max-height: 18vh; overflow-y: auto; }
+.delegate-row { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0; align-items: baseline; }
+.delegate-row span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.delegate-row span:last-child { color: var(--dim); flex: none; }
+#delegate-open { color: var(--dim); padding: 4px 0; }
+#delegate-jobs:not([hidden]) + #composer #slash-menu { position: static; margin-bottom: 6px; }

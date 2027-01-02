@@ -777,7 +777,7 @@
   }
 
   // ---- Agents tab: the board (a root card, one column per project, its workers). The jobs are asked for every 3 s
-  // while the tab is on screen; the clocks are redrawn every second. Everything here stops with the tab or the window.
+  // while Chat or Agents is on screen; the clocks are redrawn every second.
   const BOARD_INDENT = 14; // px per worker level
   let boardView = null; // last answer of agent_jobs: { status, message, jobs }
   let boardFetched = 0; // when the last request started (ms)
@@ -789,7 +789,7 @@
   }
 
   function startBoard() {
-    if (boardTimer !== null || !boardOnScreen()) return;
+    if (boardTimer !== null || !Airis.delegatePollingShown(mainTab, document.hidden)) return;
     boardTimer = setInterval(boardTick, 1000);
     boardTick();
   }
@@ -800,9 +800,10 @@
   }
 
   function boardTick() {
-    if (!boardOnScreen()) return stopBoard();
-    if (Airis.boardFetchDue(boardFetched, Date.now(), boardInFlight)) loadBoard();
+    if (!Airis.delegatePollingShown(mainTab, document.hidden)) return stopBoard();
+    if (hasServer && Airis.boardFetchDue(boardFetched, Date.now(), boardInFlight)) loadBoard();
     renderBoard();
+    renderDelegateJobs();
   }
 
   async function loadBoard() {
@@ -815,7 +816,34 @@
     }
     boardInFlight = false;
     renderBoard();
+    renderDelegateJobs();
   }
+
+  function renderDelegateJobs() {
+    const model = Airis.activeDelegateJobs(boardView, Date.now());
+    const line = $("delegate-line");
+    const detail = $("delegate-detail");
+    $("delegate-jobs").hidden = !model.summary;
+    if (!model.summary) detail.hidden = true;
+    line.setAttribute("aria-expanded", String(!detail.hidden));
+    const left = el("span", "l");
+    left.append(el("span", "ac-dot"), el("span", "", model.summary));
+    line.replaceChildren(left, el("span", "", detail.hidden ? "›" : "⌄"));
+    const rows = model.rows.map(job => {
+      const row = el("div", "delegate-row");
+      const title = el("span", "", job.name);
+      title.title = job.name;
+      row.append(title, el("span", "", job.agent + " · " + job.state));
+      return row;
+    });
+    $("delegate-rows").replaceChildren(...rows);
+  }
+
+  $("delegate-line").addEventListener("click", () => {
+    $("delegate-detail").hidden = !$("delegate-detail").hidden;
+    renderDelegateJobs();
+  });
+  $("delegate-open").addEventListener("click", () => setTab("agents"));
 
   // One card. The tone (data-tone) colours its stripe in style.css.
   function boardCard(card) {
@@ -1591,8 +1619,11 @@
     mainTab = next;
     root.dataset.tab = next;
     $("agents-screen").hidden = next !== "agents";
-    if (next === "agents") startBoard();
-    else stopBoard();
+    if (Airis.delegatePollingShown(next, document.hidden)) {
+      startBoard();
+      renderBoard();
+      renderDelegateJobs();
+    } else stopBoard();
     try {
       localStorage.setItem(VIEW_KEY, next);
     } catch (e) {
@@ -2660,7 +2691,7 @@
   document.addEventListener("visibilitychange", () => {
     // The Agents board asks the relay only while the window is in front.
     if (document.hidden) stopBoard();
-    else if (mainTab === "agents") startBoard();
+    else startBoard();
     if (document.hidden) return;
     if (hasServer) connect();
     if (usageOpen) loadUsage(false);

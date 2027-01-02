@@ -923,6 +923,22 @@
     return tab === "agents" && !hidden;
   }
 
+  function delegatePollingShown(tab, hidden) {
+    return !hidden && (tab === "chat" || tab === "agents");
+  }
+
+  function activeDelegateJobs(view, now) {
+    const jobs = view?.status === "ready" && Array.isArray(view.jobs) ? view.jobs : [];
+    const active = jobs.filter(job => job && (job.state === "running" || job.state === "queued"));
+    const running = active.filter(job => job.state === "running").length;
+    const queued = active.length - running;
+    const summary = [running && plural(running, "agent") + " running", queued && queued + " queued"].filter(Boolean).join(" · ");
+    return { summary, rows: active.map(job => {
+      const worker = jobWorker(job, now);
+      return { name: worker.name, agent: job.agent, state: worker.stateLine };
+    }) };
+  }
+
   // Elapsed clock "mm:ss". Minutes are not capped (125:03). Negative or missing values count as 0.
   function agentClock(ms) {
     const total = Math.max(Math.floor((Number(ms) || 0) / 1000), 0);
@@ -1097,7 +1113,7 @@
     contextPercent, contextLevel, contextRows, formatDuration, agentElapsed, runningText, relativeTime, sessionLine,
     agentStateLabel, runningAgentCount, agentsLineText,
     buildAgentTree, agentColumn, agentCardLeft, agentTrunk,
-    agentBoard, agentBoardNote, agentClock, agentStatusText, elbowPath, boardFetchDue, boardShown, BOARD_REFRESH_MS,
+    agentBoard, agentBoardNote, agentClock, agentStatusText, elbowPath, boardFetchDue, boardShown, delegatePollingShown, activeDelegateJobs, BOARD_REFRESH_MS,
     attachmentProblem, attachmentKind, attachmentExtension, formatBytes, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES,
     queueRows, queuePaused, sendQueues, queueEditText, queueEditFiles, queueCopyText,
   };
