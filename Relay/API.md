@@ -332,3 +332,36 @@ Where the app gets new versions. Distribution is handled by this server (GitHub 
 curl 'http://100.64.0.1:8788/v1/updates'
 curl -o airis.apk 'http://100.64.0.1:8788/v1/updates/android'
 ```
+
+## Boards
+
+A whiteboard is a list of drawing elements, kept one JSON file per board under `boards/` in the relay state folder (mode 600; the folder is mode 700). Writes are atomic. A deleted board moves to `boards/.trash/` and is no longer listed or readable. The "No token" rules above apply as written.
+
+Board: `{"id":"<32 lowercase hex>","title":"...","rev":<int>,"created":<unix ms>,"updated":<unix ms>,"elements":[Element]}`. `rev` starts at 1 and goes up by one on every write.
+Element: `{"id":"<1-64 chars of A-Z a-z 0-9 _ ->","type":"rect|ellipse|line|arrow|path|text|note","x","y","w","h","points","text","color"}`. Unknown fields are refused. Which fields a type takes:
+- `rect`, `ellipse`, `text`, `note`: `x`, `y`, `w`, `h` required (numbers). `text` optional (a label, or the content of a text or note). No `points`.
+- `line`, `arrow`: `points` required, exactly 2 `[x,y]` pairs. No `x`, `y`, `w`, `h`, `text`.
+- `path`: `points` required, 2 to 2000 `[x,y]` pairs. No `x`, `y`, `w`, `h`, `text`.
+- `color` optional: `default|red|orange|yellow|green|blue|purple`.
+- Coordinates are finite numbers with `|value| <= 1000000`, in absolute board coordinates. Element ids are unique within a board. Array order is the drawing order.
+
+Limits: 200 boards (the trash does not count; beyond that 429 `full`), 2000 elements per board, 1 MiB per board file (413 `too_large` beyond), title 1 to 200 characters with no control characters (surrounding spaces are trimmed), `text` 4000 characters. A board request body may be up to 2 MiB; larger is 413 `too_large`. Board routes do not use the 256 KiB JSON limit above. Invalid fields are 400 `invalid`.
+
+| Method, path | Body | Response |
+|---|---|---|
+| GET /v1/boards | | `[{"id","title","rev","updated"}]`, newest first |
+| POST /v1/boards | `{"title"?}` (an empty body is fine) | 201 Board. Without a title, `Untitled board` |
+| GET /v1/boards/{id} | | Board. 404 `not_found` for an unknown or malformed id |
+| PUT /v1/boards/{id} | `{"rev":<the rev you read>,"title"?,"elements"?}` (at least one of `title` and `elements`) | Board with rev+1. `elements` replaces the whole list. 409 `conflict` when `rev` is not the current rev; nothing is written |
+| DELETE /v1/boards/{id} | | `{"ok":true}` |
+
+Errors use the usual shape, `{"error":"<code>","message":"..."}`: 400 `invalid`, 404 `not_found`, 409 `conflict`, 413 `too_large`, 429 `full`, 500 `storage`.
+
+Events: `/v1/events` also sends a board line on every accepted write, including delete: `{"type":"board","id":0,"board":"<id>","rev":<int>}`, plus `"deleted":true` on delete. `id` is always 0 for boards. Conversation events are unchanged.
+
+```
+curl -X POST 'http://100.64.0.1:PORT/v1/boards' -H 'Content-Type: application/json' -d '{"title":"Plan"}'
+curl -X PUT 'http://100.64.0.1:PORT/v1/boards/<id>' -H 'Content-Type: application/json' -d '{"rev":1,"elements":[{"id":"a","type":"rect","x":0,"y":0,"w":120,"h":60,"text":"Hi"}]}'
+```
+
+The `airis-board` command (`src/bin/airis-board.rs`) does these calls for agents: `airis-board --url <relay> list | get <id> | new <title> | add <id> < elements.json | remove <id> <element-id>...`. Run `airis-board --help` for the element format and an example. `add` replaces an element with the same id and appends the rest. `add` and `remove` read the board, write it with the rev they read, and on 409 start again (up to 5 tries). The URL comes from `--url` or `AIRIS_RELAY_URL`.

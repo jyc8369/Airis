@@ -31,6 +31,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
 use crate::access::{self, Refusal};
 use crate::adapter::{Done, Event};
 use crate::attachments::MAX_BYTES as MAX_UPLOAD;
+use crate::board::{self, Boards};
 use crate::docs;
 use crate::models::{Models, Sources};
 use crate::push::{self, Platform, Push};
@@ -67,6 +68,12 @@ pub struct Config {
     pub push: Push,
 }
 
+impl axum::extract::FromRef<Arc<App>> for Boards {
+    fn from_ref(app: &Arc<App>) -> Boards {
+        app.boards.clone()
+    }
+}
+
 struct App {
     manager: Manager,
     bind: SocketAddr,
@@ -77,6 +84,7 @@ struct App {
     models: Models,
     usage: Usage,
     push: Push,
+    boards: Boards,
     streams: Arc<Mutex<Streams>>,
     status_streams: Arc<Mutex<Streams>>,
     clock: Arc<Mutex<Clock>>,
@@ -136,6 +144,7 @@ pub fn router(config: Config) -> Router {
         });
     }
     let usage_state = Usage::new(config.models.clone());
+    let manager_dir = config.manager.state_dir().to_path_buf();
     let app = Arc::new(App {
         manager: config.manager,
         bind: config.bind,
@@ -146,6 +155,7 @@ pub fn router(config: Config) -> Router {
         models: Models::new(config.models),
         usage: usage_state,
         push: config.push,
+        boards: Boards::new(manager_dir.join("boards")),
         streams: Arc::default(),
         status_streams: Arc::default(),
         clock,
@@ -179,6 +189,7 @@ pub fn router(config: Config) -> Router {
         .route("/v1/status/events", get(status_events))
         .route("/v1/push", get(push_status))
         .route("/v1/push/devices", post(push_register).delete(push_unregister))
+        .merge(board::router())
         .fallback(missing)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
@@ -512,14 +523,23 @@ fn notice_json(notice: &Notice) -> Option<Value> {
 async fn events(State(app): Shared, RawQuery(query): RawQuery) -> Result<Response, Failed> {
     let ping = number(query.as_deref(), "ping")?.unwrap_or(PING_DEFAULT).clamp(PING_RANGE.0, PING_RANGE.1);
     let notices = app.manager.subscribe()?;
+    let changes = app.boards.subscribe();
     let (slot, evicted) = admit(&app.streams, MAX_STREAMS);
-    let state = (notices, app.stop.clone(), evicted, slot);
-    let events = stream::unfold(state, |(mut notices, mut stop, mut evicted, slot)| async move {
+    let state = (notices, changes, app.stop.clone(), evicted, slot);
+    let events = stream::unfold(state, |(mut notices, mut changes, mut stop, mut evicted, slot)| async move {
         loop {
             let value = tokio::select! {
                 biased;
                 _ = stop.wait_for(|stop| *stop) => return None,
                 _ = &mut evicted => return None,
+                received = changes.recv() => match received {
+                    Ok(change) => change.json(),
+                    Err(RecvError::Lagged(_)) => {
+                        changes = changes.resubscribe();
+                        json!({"n": 0, "id": 0, "type": "reset"})
+                    }
+                    Err(RecvError::Closed) => return None,
+                },
                 received = notices.recv() => match received {
                     Ok(notice) => match notice_json(&notice) {
                         Some(value) => value,
@@ -533,7 +553,7 @@ async fn events(State(app): Shared, RawQuery(query): RawQuery) -> Result<Respons
                 },
             };
             let event = SseEvent::default().data(value.to_string());
-            return Some((Ok::<_, Infallible>(event), (notices, stop, evicted, slot)));
+            return Some((Ok::<_, Infallible>(event), (notices, changes, stop, evicted, slot)));
         }
     });
     let keep_alive = KeepAlive::new().interval(Duration::from_secs(ping)).text("ping");

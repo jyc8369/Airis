@@ -391,6 +391,8 @@ enum Request {
 /// A handle that is cheap to clone. When all of them are dropped, the adapter is closed and it ends.
 #[derive(Clone)]
 pub struct Manager {
+    /// The state folder (`Options::dir`). Other state, such as boards, is kept beside the conversation files.
+    dir: PathBuf,
     requests: mpsc::UnboundedSender<Request>,
     notices: broadcast::WeakSender<Notice>,
     store: Store,
@@ -410,6 +412,7 @@ impl Manager {
         let (notices, _) = broadcast::channel(1024);
         let weak = notices.downgrade();
         let ask_limit = options.ask_limit;
+        let dir = options.dir.clone();
         let core = Core {
             options,
             store: store.clone(),
@@ -425,6 +428,7 @@ impl Manager {
         };
         tokio::spawn(core.run(request_rx, internal_rx));
         Ok(Manager {
+            dir,
             requests,
             notices: weak,
             store,
@@ -597,6 +601,11 @@ impl Manager {
     /// The number of agents at work: one per working or queued conversation, plus running sub-agents.
     pub async fn busy(&self) -> Result<usize, Error> {
         self.ask(Request::Busy).await
+    }
+
+    /// The state folder given in `Options::dir`.
+    pub fn state_dir(&self) -> &Path {
+        &self.dir
     }
 
     /// If it falls behind (`Lagged`), it reads `history` again.
