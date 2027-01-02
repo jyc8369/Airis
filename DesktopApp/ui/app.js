@@ -542,7 +542,48 @@
     return $("input").value.trim() !== "" || files.length > 0 || quotes.length > 0;
   }
 
+  let slashIndex = 0;
+  let slashText = "";
+  let slashDismissed = false;
+
+  function canCompact() {
+    const c = current();
+    return !!c && c.engine === "claude" && !store.isRunning(c.id);
+  }
+
+  function renderSlash() {
+    const text = $("input").value;
+    if (text !== slashText) {
+      slashText = text;
+      slashIndex = 0;
+      slashDismissed = false;
+    }
+    const matches = Airis.slashMatches(text, canCompact(), files.length);
+    $("slash-menu").hidden = slashDismissed || !matches.length;
+    slashIndex = Math.min(slashIndex, Math.max(0, matches.length - 1));
+    $("slash-options").replaceChildren(...matches.map((name, index) => {
+      const button = el("button", "", "/" + name);
+      button.type = "button";
+      button.tabIndex = -1;
+      button.setAttribute("role", "option");
+      button.setAttribute("aria-selected", String(index === slashIndex));
+      button.addEventListener("mousedown", (e) => e.preventDefault());
+      button.addEventListener("click", () => completeSlash(name));
+      return button;
+    }));
+  }
+
+  function completeSlash(name) {
+    const input = $("input");
+    input.value = "/" + name + " ";
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    grow();
+    renderSend();
+  }
+
   function renderSend() {
+    renderSlash();
     const c = current();
     const running = !!c && store.isRunning(c.id);
     const stopNow = running && !hasComposerContent();
@@ -944,6 +985,8 @@
 
   // Keeps the draft text and attachments of the compose box separate per conversation.
   function switchDraft(toId) {
+    slashDismissed = false;
+    slashIndex = 0;
     closeQuoteBox(true);
     hideQuoteBar();
     drafts.set(store.open ? store.open.id : 0, { text: $("input").value, files, quotes });
@@ -986,7 +1029,7 @@
   async function submit(opts = {}) {
     if (sending) return;
     const message = $("input").value;
-    const slash = Airis.parseSlash(message);
+    const slash = files.length ? null : Airis.parseSlash(message, canCompact());
     if (slash) return runSlash(slash, message);
     if (files.some((f) => f.uploading)) return showError("Send after all files finish uploading.");
     if (files.some((f) => f.error)) return showError("Remove the files that failed to upload, then send.");
@@ -1626,11 +1669,18 @@
   }
 
   async function runSlash(slash, typed) {
+    if (slash.name === "compact") {
+      $("input").value = "";
+      grow();
+      renderSend();
+      return compact(current().id);
+    }
     if (slash.name === "btw") {
       if (!store.open) return showError("Start a conversation first.");
       $("input").value = "";
       grow();
-        if (!slash.arg) {
+      renderSend();
+      if (!slash.arg) {
         // Typing only "/btw" opens an empty side conversation
         openSide();
         side.newTab(store.open.id);
@@ -1642,9 +1692,11 @@
     if (!store.open) return showError("Start a conversation first.");
     $("input").value = "";
     grow();
+    renderSend();
     if (!(await fork(store.open.id, slash.arg))) {
       $("input").value = typed;
       grow();
+      renderSend();
     }
   }
 
@@ -2072,6 +2124,29 @@
     renderSend();
   });
   $("input").addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    renderSlash();
+    if (!$("slash-menu").hidden && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      const matches = Airis.slashMatches($("input").value, canCompact(), files.length);
+      if (e.key === "Escape") {
+        slashDismissed = true;
+        renderSlash();
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        slashIndex = (slashIndex + (e.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length;
+        renderSlash();
+        e.preventDefault();
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        completeSlash(matches[slashIndex]);
+        return;
+      }
+    }
     if (Airis.isSendKey(e)) {
       e.preventDefault();
       submit({ ctrlKey: e.ctrlKey, metaKey: e.metaKey });

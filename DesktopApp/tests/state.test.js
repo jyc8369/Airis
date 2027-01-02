@@ -158,6 +158,20 @@ test("입력창 / 명령은 이름이 맞을 때만 명령이다", () => {
 });
 
 
+test("slash suggestions match only a single command prefix", () => {
+  assert.deepEqual(S.slashMatches("/", false, false), ["btw", "fork"]);
+  assert.deepEqual(S.slashMatches("/", true, false), ["btw", "fork", "compact"]);
+  assert.deepEqual(S.slashMatches("/f", true, false), ["fork"]);
+  assert.deepEqual(S.slashMatches("/btw", false, false), ["btw"]);
+  for (const text of [" /", "/unknown", "/btw ", "/btw arg", "/b\n", "hello /"]) {
+    assert.deepEqual(S.slashMatches(text, true, false), []);
+  }
+  assert.deepEqual(S.slashMatches("/", true, true), []);
+  assert.equal(S.parseSlash("/compact"), null);
+  assert.deepEqual(S.parseSlash("/compact ", true), { name: "compact", arg: "" });
+  assert.equal(S.parseSlash("/compact arg", true), null);
+});
+
 test("곁대화 탭은 원본 대화별로 나뉘고 이어 묻기 문답은 끝난 것만 든다", () => {
   const side = S.createSide();
   assert.deepEqual(side.tabsFor(1), []);

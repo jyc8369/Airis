@@ -432,10 +432,16 @@
   // "/" commands in the input box. Only names in the list are commands; any other "/..." is plain text.
   const COMMANDS = ["btw", "fork"];
 
+  function slashMatches(text, canCompact, hasFiles) {
+    if (hasFiles || !/^\/[a-z]*$/.test(text) || /\s/.test(text)) return [];
+    const names = canCompact ? [...COMMANDS, "compact"] : COMMANDS;
+    return names.filter((name) => name.startsWith(text.slice(1)));
+  }
+
   // If the text is "/name" or "/name content", returns { name, arg }; otherwise null.
-  function parseSlash(text) {
+  function parseSlash(text, canCompact = false) {
     const m = /^\/([a-z]+)(?:\s([\s\S]*))?$/.exec(text);
-    if (!m || !COMMANDS.includes(m[1])) return null;
+    if (!m || !(COMMANDS.includes(m[1]) || (canCompact && m[1] === "compact" && !(m[2] || "").trim()))) return null;
     return { name: m[1], arg: (m[2] || "").trim() };
   }
 
@@ -1081,7 +1087,7 @@
   }
 
   root.Airis = {
-    createStore, isSendKey, choices, apiBlockText, parseSlash,
+    createStore, isSendKey, choices, apiBlockText, parseSlash, slashMatches,
     quoteAdd, quoteFind, quoteRemove, quoteNumber, quoteSetComment, quoteBlock, quoteBody, composeMessage, messageProblem,
     docsPickerShown, docsLiveDelay, docsRedraw, docsBusy, createSyncGate, usageResetText, usageRemaining, limitName,
     splitQuotes, quoteLocate, quoteExcerpt, placeAt, MAX_MESSAGE_CHARS,
