@@ -24,6 +24,25 @@ final class ParsingTests: XCTestCase {
         XCTAssertEqual(d.ok, false)
     }
 
+    func testAssistantAttachmentsInHistoryAndMessageEvent() throws {
+        let entry = #"{"seq":2,"role":"assistant","engine":"codex","text":"","ok":false,"stopped":true,"attachments":[{"id":"a1","name":"reply.png","size":42},{"id":"a2","name":"report.pdf","size":123}]}"#
+        let snapshot = #"{"info":{"id":1,"engine":"codex","state":"idle"},"entries":["# + entry + #"],"partial":"","cursor":1}"#
+        let history = try JSONDecoder().decode(Snapshot.self, from: Data(snapshot.utf8))
+        let expected = [
+            Attachment(id: "a1", name: "reply.png", size: 42),
+            Attachment(id: "a2", name: "report.pdf", size: 123),
+        ]
+        XCTAssertEqual(history.entries.first?.attachments, expected)
+        var chat = ChatState(id: 1)
+        chat.load(Snapshot(info: history.info), now: 0)
+        let message = #"{"n":1,"id":1,"type":"message","entry":"# + entry + "}"
+        let event = try XCTUnwrap(parseEvent(message))
+        chat.apply(event, now: 0)
+        XCTAssertEqual(chat.entries.first?.attachments, expected)
+        XCTAssertEqual(chat.entries.first?.text, "")
+        XCTAssertEqual(chat.entries.first?.stopped, true)
+    }
+
     func testModelsAndListsSkipUnknown() throws {
         let models = try parseModels(Data(#"{"claude":[{"id":"opus","label":"Opus","efforts":["low"]}],"codex":[],"new":[{"id":"x"}]}"#.utf8))
         XCTAssertEqual(models[.claude], [ModelOption(id: "opus", label: "Opus", efforts: ["low"])])

@@ -252,6 +252,7 @@ private fun EntryRow(entry: Entry, load: suspend (String) -> ByteArray) {
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (entry.text.isNotBlank()) SelectionContainer { Markdown(entry.text) }
+        entry.attachments.forEach { MessageAttachment(it, load) }
         val note = entry.error ?: if (entry.stopped) "Stopped." else if (!entry.ok) "Failed." else null
         if (note != null) StatusRow(note, if (entry.stopped) Dim else ErrorRed)
         if (entry.text.isNotEmpty()) ReplyFooter(entry)

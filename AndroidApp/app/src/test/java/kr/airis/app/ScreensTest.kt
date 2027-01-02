@@ -309,6 +309,30 @@ class ScreensTest {
         shot("chat-02")
     }
 
+    @Test fun assistantAttachmentsWithAndWithoutText() {
+        val picture = java.io.ByteArrayOutputStream().also {
+            Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+                .compress(Bitmap.CompressFormat.PNG, 100, it)
+        }.toByteArray()
+        val chat = ChatState(
+            1, info = conversation(1, "Files", Engine.CLAUDE, RunState.IDLE),
+            entries = listOf(
+                Entry(1, Role.ASSISTANT, Engine.CLAUDE, "Here is the picture",
+                    attachments = listOf(Attachment("image", "reply.png", picture.size.toLong()))),
+                Entry(2, Role.ASSISTANT, Engine.CLAUDE, "",
+                    attachments = listOf(Attachment("file", "report.pdf", 123))),
+            ),
+            loaded = true,
+        )
+        show {
+            ChatScreen(chat, Link.ONLINE, "", {}, {}, { _, _, _ -> }, {}, { _, _, _ -> },
+                load = { id -> if (id == "image") picture else ByteArray(0) })
+        }
+        rule.onNodeWithText("Here is the picture").assertIsDisplayed()
+        rule.onNodeWithContentDescription("reply.png").assertIsDisplayed()
+        rule.onNodeWithText("report.pdf").assertIsDisplayed()
+    }
+
     @Test fun contextReportShowsOnlyWhatTheServerSent() {
         show { ContextReportSheet(withContext, withContext.context!!, running = false, onCompact = {}, onDismiss = {}) }
         rule.mainClock.advanceTimeBy(500)

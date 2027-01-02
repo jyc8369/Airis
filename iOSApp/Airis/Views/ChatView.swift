@@ -201,6 +201,9 @@ private struct EntryView: View {
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 if !entry.text.isEmpty { MarkdownView(source: entry.text) }
+                ForEach(Array(entry.attachments.enumerated()), id: \.offset) { _, file in
+                    SentAttachment(file: file)
+                }
                 if let error = entry.error {
                     StatusChip(text: error, color: Style.error)
                 } else if entry.stopped {
