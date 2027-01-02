@@ -61,7 +61,7 @@ jobs:
             -authenticationKeyPath "$RUNNER_TEMP/asc.p8" \
             -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" -quiet 2>&1 | sed -E 's/(Apple Development|Apple Distribution|iPhone Developer|iPhone Distribution): [^"]*/\1: ***/g'
       # Proves the archive carries the push entitlement. Team id and other identifiers are redacted from the log.
-      - name: Check push entitlement
+      - name: Check push and App Group entitlements
         run: |
           app="$RUNNER_TEMP/Airis.xcarchive/Products/Applications/Airis.app"
           ents="$RUNNER_TEMP/entitlements.plist"
@@ -70,6 +70,11 @@ jobs:
           sed -e "s/${APPLE_TEAM_ID}/<team-id>/g" -e 's/[A-Z0-9]\{10\}\./<team-id>./g' "$ents"
           env_value=$(plutil -extract aps-environment raw -o - "$ents" 2>/dev/null) || { echo "::error::aps-environment 권한이 없습니다."; exit 1; }
           echo "aps-environment: $env_value"
+          widget="$app/PlugIns/AirisWidgets.appex"
+          for target in "$app" "$widget"; do
+            codesign -d --entitlements :- "$target" > "$ents" 2>/dev/null
+            /usr/libexec/PlistBuddy -c 'Print :com.apple.security.application-groups' "$ents" | grep -Fxq '    group.jyc8369.airis'
+          done
           rm -f "$ents"
       - name: Sign and upload
         run: |
