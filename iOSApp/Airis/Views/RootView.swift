@@ -11,14 +11,31 @@ struct RootView: View {
             if session.link == .notConfigured {
                 SettingsView(onClose: nil)
             } else {
-                NavigationStack(path: $model.path) {
-                    ConversationListView()
-                        .toolbar(.hidden, for: .navigationBar)
-                        .navigationDestination(for: Int.self) { id in
-                            ChatView(id: id).toolbar(.hidden, for: .navigationBar)
+                // Two top-level tabs. Each keeps its state while the other is shown: the chat's path and
+                // scroll, and the docs' folder path. The tab bar is hidden inside a chat (the Docs button is in its header).
+                TabView(selection: $model.tab) {
+                    Tab("Chat", systemImage: "bubble.left.and.bubble.right", value: AppTab.chat) {
+                        NavigationStack(path: $model.path) {
+                            ConversationListView()
+                                .toolbar(.hidden, for: .navigationBar)
+                                .navigationDestination(for: Int.self) { id in
+                                    ChatView(id: id)
+                                        .toolbar(.hidden, for: .navigationBar)
+                                        .toolbar(.hidden, for: .tabBar)
+                                }
                         }
+                    }
+                    Tab("Docs", systemImage: "doc.text", value: AppTab.docs) {
+                        DocsScreen(config: model.settings.config())
+                    }
                 }
             }
+        }
+        .onAppear {
+            #if DEBUG
+            // Screenshot hook for the UI tests: start on the Docs tab.
+            if ProcessInfo.processInfo.environment["AIRIS_TEST_DOCS"] != nil { model.tab = .docs }
+            #endif
         }
         .background(Style.background)
         .fullScreenCover(isPresented: $model.settingsOpen) {

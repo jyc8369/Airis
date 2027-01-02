@@ -110,27 +110,42 @@ private struct CodeBlock: View {
     }
 }
 
+/// Horizontal rules only: no outer border and no header fill.
+/// Each cell is wrapped to its column width and takes the height of its wrapped text, and each row takes
+/// the height of its tallest cell. The table is drawn at its natural width when it fits, and scrolls
+/// sideways only when it does not.
 private struct TableBlock: View {
     let rows: [[String]]
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-                ForEach(rows.indices, id: \.self) { r in
-                    if r > 0 { Hairline().gridCellUnsizedAxes(.horizontal) }
-                    GridRow {
-                        ForEach(rows[r].indices, id: \.self) { c in
-                            Cell(text: rows[r][c], header: r == 0)
-                        }
-                    }
-                }
+        let columns = rows.map(\.count).max() ?? 0
+        ViewThatFits(in: .horizontal) {
+            grid(columns: columns)
+            ScrollView(.horizontal, showsIndicators: false) {
+                grid(columns: columns)
             }
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Style.separator, lineWidth: 0.5))
-            .padding(0.5)
         }
     }
 
-    /// Short cells keep their own width; long ones wrap. A wide table scrolls sideways.
+    private func grid(columns: Int) -> some View {
+        Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+            ForEach(rows.indices, id: \.self) { r in
+                if r > 0 {
+                    GridRow {
+                        Hairline().gridCellColumns(columns)
+                    }
+                }
+                GridRow {
+                    ForEach(rows[r].indices, id: \.self) { c in
+                        Cell(text: rows[r][c], header: r == 0)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Wraps at 240pt. `fixedSize(horizontal: false, vertical: true)` makes the text take the height
+    /// of its wrapped lines at the width it is given, so a wrapped cell is never drawn over the next row.
     private struct Cell: View {
         let text: String
         let header: Bool
@@ -139,7 +154,7 @@ private struct TableBlock: View {
             Text(inline(text))
                 .font(header ? .footnote.weight(.semibold) : .footnote)
                 .foregroundStyle(header ? Style.secondary : Style.primary)
-                .fixedSize(horizontal: text.count <= 28, vertical: true)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 240, alignment: .leading)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)

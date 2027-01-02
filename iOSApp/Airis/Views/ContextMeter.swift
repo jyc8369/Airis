@@ -2,42 +2,43 @@ import AirisCore
 import SwiftUI
 
 extension ContextLevel {
+    /// Same colours as the desktop meter: blue normally, amber from 80%, red from 95%.
     var tint: Color {
         switch self {
-        case .normal: Style.primary
-        case .warn: .orange
+        case .normal: Color(red: 0.04, green: 0.52, blue: 1)
+        case .warn: Color(red: 1, green: 0.72, blue: 0.1)
         case .danger: .red
         }
     }
 }
 
-/// Context window use as a ring with the percent in the middle. Without a value it shows "–".
-/// The round ring is the context meter; the usage strip below uses bars, so the two do not look alike.
-struct ContextRing: View {
+/// A small rounded bar under the composer showing the context window use. Empty when the value is unknown.
+/// Tapping it opens the context details (`ContextReport`).
+struct ContextMeter: View {
     let usage: ContextUsage?
+    let onTap: () -> Void
 
     var body: some View {
         let percent = usage?.percent
         let tint = ContextLevel(percent: percent).tint
-        ZStack {
-            Circle().stroke(Color.white.opacity(0.14), lineWidth: 3.5)
-            Circle()
-                .trim(from: 0, to: CGFloat((percent ?? 0) / 100))
-                .stroke(tint, style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-            Text(percent.map { "\(Int($0.rounded()))" } ?? "–")
-                .font(.system(size: 12, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(percent == nil ? Style.muted : tint)
+        Button(action: onTap) {
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.12))
+                Capsule().fill(tint)
+                    .frame(width: 96 * CGFloat((percent ?? 0) / 100))
+            }
+            .frame(width: 96, height: 8)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
         }
-        .frame(width: 34, height: 34)
-        .frame(width: 44, height: 44)
+        .buttonStyle(.plain)
         .accessibilityLabel("Context usage")
         .accessibilityValue(percent.map { "\(Int($0.rounded())) percent" } ?? "No value")
+        .accessibilityIdentifier("context-meter")
     }
 }
 
-/// Details of the context window, opened from the ring.
+/// Details of the context window, opened from the meter.
 struct ContextReport: View {
     let conversation: Conversation
     let running: Bool
@@ -80,25 +81,6 @@ struct ContextReport: View {
                 .padding(16)
                 .background(Style.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Tokens by category").font(.footnote.weight(.semibold)).foregroundStyle(Style.secondary)
-                    if let parts = usage?.parts, !parts.isEmpty {
-                        ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
-                            HStack {
-                                Text(part.name)
-                                Spacer(minLength: 8)
-                                Text(count(part.tokens)).monospacedDigit().foregroundStyle(Style.secondary)
-                            }
-                            .font(.subheadline)
-                        }
-                    } else {
-                        Text("No category details.").font(.subheadline).foregroundStyle(Style.muted)
-                    }
-                }
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Style.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-
                 VStack(alignment: .leading, spacing: 12) {
                     info("AI", conversation.engine.label)
                     info("Model", modelName)
@@ -109,21 +91,23 @@ struct ContextReport: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Style.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
-                VStack(alignment: .leading, spacing: 8) {
-                    Button(action: compact) {
-                        Text("Compact context")
+                if conversation.engine == .claude {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Button(action: compact) {
+                            Text("Compact context")
+                        }
+                        .buttonStyle(PrimaryButtonStyle())
+                        .disabled(running)
+                        .accessibilityIdentifier("compact")
+                        if running {
+                            Text("You can compact after the task finishes.")
+                                .font(.footnote)
+                                .foregroundStyle(Style.secondary)
+                                .frame(maxWidth: .infinity)
+                        }
                     }
-                    .buttonStyle(PrimaryButtonStyle())
-                    .disabled(running)
-                    .accessibilityIdentifier("compact")
-                    if running {
-                        Text("You can compact after the task finishes.")
-                            .font(.footnote)
-                            .foregroundStyle(Style.secondary)
-                            .frame(maxWidth: .infinity)
-                    }
+                    .padding(.top, 4)
                 }
-                .padding(.top, 4)
             }
             .foregroundStyle(Style.primary)
             .padding(20)

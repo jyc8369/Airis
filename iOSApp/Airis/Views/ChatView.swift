@@ -1,6 +1,7 @@
 import AirisCore
 import QuickLook
 import SwiftUI
+import UIKit
 
 struct ChatView: View {
     let id: Int
@@ -8,6 +9,7 @@ struct ChatView: View {
     @Environment(AppModel.self) private var model
     @State private var reportOpen = false
     @State private var usageOpen = false
+    @State private var docsOpen = false
     @State private var renaming: Conversation?
     @State private var deleting: Conversation?
 
@@ -19,16 +21,23 @@ struct ChatView: View {
         VStack(spacing: 0) {
             TitleBar(title: chat?.info?.displayTitle ?? "Conversation", subtitle: session.link.message,
                      onBack: { model.path = [] }) {
+                Button {
+                    docsOpen = true
+                } label: {
+                    Image(systemName: "doc.text").font(.system(size: 19)).frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Docs")
+                .accessibilityIdentifier("docs")
                 if let chat, let info = chat.info {
-                    Button {
-                        reportOpen = true
-                    } label: {
-                        ContextRing(usage: info.context)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("context-ring")
                     Menu {
                         Button("Rename", systemImage: "pencil") { renaming = info }
+                        Button("Fork", systemImage: "arrow.triangle.branch") { session.fork(info.id, firstMessage: nil) }
+                        if info.engine == .claude {
+                            Button("Compact context", systemImage: "arrow.down.right.and.arrow.up.left") {
+                                session.compact(info.id)
+                            }
+                            .disabled(info.state.isActive)
+                        }
                         Button(info.archived ? "Unarchive" : "Archive", systemImage: "archivebox") {
                             session.setArchived(info.id, !info.archived)
                         }
@@ -45,7 +54,7 @@ struct ChatView: View {
             if let chat {
                 UsageLine(bars: session.bars) { usageOpen = true }
                 Transcript(chat: chat)
-                Composer(chat: chat)
+                Composer(chat: chat, openContext: { reportOpen = true })
             } else {
                 Spacer()
             }
@@ -63,6 +72,13 @@ struct ChatView: View {
                     reportOpen = false
                 }
             }
+        }
+        // The docs browser over the chat. Closing it returns to the same chat, which keeps its state.
+        .sheet(isPresented: $docsOpen) {
+            DocsScreen(config: model.settings.config(), onBack: { docsOpen = false })
+        }
+        .sheet(isPresented: $model.sideOpen) {
+            SideChatSheet(id: id)
         }
         .modifier(ConversationDialogs(renaming: $renaming, deleting: $deleting))
         .fullScreenCover(isPresented: Binding(
@@ -96,7 +112,7 @@ private struct Transcript: View {
             ScrollView {
                 // Not lazy on purpose: estimated row heights made following the bottom loop forever.
                 // The number of rows is bounded instead.
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 24) {
                     if chat.entries.count > shown {
                         Button("Show earlier messages") { shown += 80 }
                             .font(.footnote)
@@ -192,9 +208,40 @@ private struct EntryView: View {
                 } else if !entry.ok {
                     StatusChip(text: "Failed.", color: Style.error)
                 }
+                if !entry.text.isEmpty { ReplyFooter(entry: entry) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+}
+
+/// Under a finished reply: Copy (the raw Markdown) and the time the reply was made.
+private struct ReplyFooter: View {
+    let entry: Entry
+    @State private var copied = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button {
+                UIPasteboard.general.string = entry.text
+                copied = true
+                Task {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    copied = false
+                }
+            } label: {
+                Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("copy-reply")
+            if entry.time > 0 {
+                Text(Date(timeIntervalSince1970: Double(entry.time) / 1000)
+                    .formatted(.dateTime.month(.abbreviated).day().hour().minute().locale(Locale(identifier: "en_US"))))
+                    .monospacedDigit()
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(Style.muted)
     }
 }
 

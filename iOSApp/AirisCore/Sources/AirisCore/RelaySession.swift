@@ -309,6 +309,28 @@ public final class RelaySession {
         }
     }
 
+    /// Forks the conversation and opens the new one. `firstMessage`, when given, is sent to the fork.
+    /// `result` is told whether the fork was made, so the caller can restore what the user typed.
+    public func fork(_ id: Int, firstMessage: String?, result: @escaping (Bool) -> Void = { _ in }) {
+        request(onFailure: { result(false) }) { api, current in
+            let c = try await api.fork(id, title: nil)
+            guard current() else { return }
+            self.conversations.upsert(c)
+            self.open(c.id)
+            result(true)
+            if let firstMessage, !firstMessage.isEmpty {
+                self.send(c.id, firstMessage)
+            }
+        }
+    }
+
+    /// Answers one side question. Throws so the side chat can show the error on its own turn.
+    public func sideAnswer(_ id: Int, text: String, history: [SideExchange]) async throws -> String {
+        guard let api = client else { throw APIError(status: 0, message: "Set the server address first.") }
+        if blocked { throw APIError(status: 0, message: "The server and API version do not match, so it cannot be used.") }
+        return try await api.btw(id, text: text, history: history)
+    }
+
     /// Changes the title. Blank titles are not sent.
     public func rename(_ id: Int, to title: String) {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)

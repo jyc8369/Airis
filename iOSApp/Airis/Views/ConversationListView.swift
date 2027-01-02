@@ -8,7 +8,6 @@ struct ConversationListView: View {
     @State private var renaming: Conversation?
     @State private var usageOpen = false
     @State private var archivedOpen = false
-    @State private var docsOpen = false
 
     var body: some View {
         let session = model.session
@@ -19,13 +18,6 @@ struct ConversationListView: View {
 
         VStack(spacing: 0) {
             TitleBar(title: "Airis") {
-                Button {
-                    docsOpen = true
-                } label: {
-                    Image(systemName: "doc.text").font(.system(size: 19)).frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("Docs")
-                .accessibilityIdentifier("docs")
                 Button {
                     usageOpen = true
                 } label: {
@@ -90,14 +82,6 @@ struct ConversationListView: View {
         }
         .fullScreenCover(isPresented: $usageOpen) {
             UsageView()
-        }
-        .fullScreenCover(isPresented: $docsOpen) {
-            DocsScreen(config: model.settings.config())
-        }
-        .onAppear {
-            #if DEBUG
-            if ProcessInfo.processInfo.environment["AIRIS_TEST_DOCS"] != nil { docsOpen = true }
-            #endif
         }
         .sheet(isPresented: $creating) {
             EngineSheet(title: "New chat", confirm: "Start", engine: .claude) { engine, chosen, effort in

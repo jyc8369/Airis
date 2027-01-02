@@ -2,9 +2,12 @@ import AirisCore
 import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct Composer: View {
     let chat: ChatState
+    /// Opens the context details (from the meter under the composer).
+    let openContext: () -> Void
 
     @Environment(AppModel.self) private var model
     @State private var height: CGFloat = 38
@@ -53,12 +56,11 @@ struct Composer: View {
                     MessageInput(text: Binding(
                         get: { model.drafts[chat.id] ?? "" },
                         set: { model.drafts[chat.id] = $0 }
-                    ), height: $height)
+                    ), height: $height, onPasteFiles: { model.addAttachments(chat.id, $0) })
                     .frame(height: height)
                 }
                 HStack(spacing: 8) {
                     attachButton
-                    modelPill
                     Spacer(minLength: 8)
                     sendButton(stop: stop, blank: blank)
                 }
@@ -68,14 +70,14 @@ struct Composer: View {
             .padding(.vertical, 8)
             .background(Style.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Style.separator, lineWidth: 0.5))
-            if let context = contextText {
-                Text(context)
-                    .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(Style.muted)
-                    .padding(.leading, 14)
-                    .lineLimit(1)
-                    .accessibilityIdentifier("footer")
+
+            // The row under the composer: model and effort, then the context meter.
+            HStack(spacing: 10) {
+                modelPill
+                ContextMeter(usage: chat.info?.context, onTap: openContext)
+                Spacer(minLength: 0)
             }
+            .padding(.leading, 4)
         }
         .padding(.horizontal, 14)
         .padding(.top, 6)
@@ -192,11 +194,6 @@ struct Composer: View {
         .accessibilityIdentifier(stop ? "stop" : "send")
     }
 
-    private var contextText: String? {
-        guard let context = chat.context else { return nil }
-        return context < 1000 ? "Context \(context)" : "Context " + String(format: "%.1fk", Double(context) / 1000)
-    }
-
     private static func capitalized(_ word: String) -> String {
         word.prefix(1).uppercased() + word.dropFirst()
     }
@@ -207,11 +204,13 @@ struct Composer: View {
 private struct MessageInput: UIViewRepresentable {
     @Binding var text: String
     @Binding var height: CGFloat
+    /// Images or files on the clipboard that are pasted (text paste is not affected).
+    var onPasteFiles: ([OutgoingFile]) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> UITextView {
-        let view = UITextView()
+        let view = PasteAwareTextView()
         view.delegate = context.coordinator
         view.backgroundColor = .clear
         view.textColor = .white
@@ -229,6 +228,7 @@ private struct MessageInput: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.parent = self
+        (view as? PasteAwareTextView)?.onPasteFiles = onPasteFiles
         if view.text != text && text != context.coordinator.typed {
             view.text = text
             context.coordinator.typed = text
@@ -255,6 +255,60 @@ private struct MessageInput: UIViewRepresentable {
             let height = min(max(fit, 38), 150)
             if abs(height - parent.height) > 0.5 {
                 DispatchQueue.main.async { self.parent.height = height }
+            }
+        }
+    }
+}
+
+/// Paste: text goes to the normal paste. When the clipboard has no text but has images or files, they are
+/// attached to the message instead (the same as the desktop app).
+private final class PasteAwareTextView: UITextView {
+    var onPasteFiles: (([OutgoingFile]) -> Void)?
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(UIResponderStandardEditActions.paste(_:)) {
+            let board = UIPasteboard.general
+            // Text is pasted as usual; other content is attached.
+            if board.hasStrings { return super.canPerformAction(action, withSender: sender) }
+            return board.hasImages || board.hasURLs || !board.itemProviders.isEmpty
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        let board = UIPasteboard.general
+        if board.hasStrings || (!board.hasImages && board.itemProviders.isEmpty) {
+            super.paste(sender)
+            return
+        }
+        if board.hasImages, let images = board.images {
+            let files = images.enumerated().compactMap { index, image -> OutgoingFile? in
+                guard let png = image.pngData() else { return nil }
+                return OutgoingFile(name: "Pasted image \(index + 1).png", data: png)
+            }
+            onPasteFiles?(files)
+            return
+        }
+        let providers = board.itemProviders
+        Task { @MainActor in
+            var files: [OutgoingFile] = []
+            for provider in providers {
+                if let file = await PasteAwareTextView.readFile(provider) { files.append(file) }
+            }
+            if !files.isEmpty { self.onPasteFiles?(files) }
+        }
+    }
+
+    /// Copies the file of one clipboard item. The system deletes its temporary copy when the handler returns,
+    /// so the data is read inside it.
+    private static func readFile(_ provider: NSItemProvider) async -> OutgoingFile? {
+        await withCheckedContinuation { continuation in
+            _ = provider.loadFileRepresentation(forTypeIdentifier: UTType.item.identifier) { url, _ in
+                guard let url, let data = try? Data(contentsOf: url) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                continuation.resume(returning: OutgoingFile(name: provider.suggestedName ?? url.lastPathComponent, data: data))
             }
         }
     }

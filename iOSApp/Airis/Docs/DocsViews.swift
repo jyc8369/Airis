@@ -10,13 +10,14 @@ enum DocRoute: Hashable {
     case graph
 }
 
-/// Screen opened by the "Docs" button in the conversation list.
+/// The docs browser. It is the Docs tab, and also a sheet opened from the chat header.
+/// `onBack` is set in the sheet (its back button closes the sheet); the tab has no back button.
 struct DocsScreen: View {
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var model: DocsModel
     @State private var path: [DocRoute] = DocsScreen.startPath
     @State private var notice: String?
+    let onBack: (() -> Void)?
 
     /// For testing: AIRIS_TEST_DOCS=graph or note:<path> chooses the screen to open (DEBUG builds only).
     static var startPath: [DocRoute] {
@@ -29,13 +30,14 @@ struct DocsScreen: View {
         return []
     }
 
-    init(config: ServerConfig?) {
+    init(config: ServerConfig?, onBack: (() -> Void)? = nil) {
+        self.onBack = onBack
         _model = State(initialValue: DocsModel(config: config))
     }
 
     var body: some View {
         NavigationStack(path: $path) {
-            DocsHome(model: model, open: { path.append($0) }, back: { dismiss() })
+            DocsHome(model: model, open: { path.append($0) }, back: onBack)
                 .toolbar(.hidden, for: .navigationBar)
                 .navigationDestination(for: DocRoute.self) { route in
                     switch route {
@@ -67,16 +69,19 @@ struct DocsScreen: View {
 struct DocsHome: View {
     let model: DocsModel
     let open: (DocRoute) -> Void
-    let back: () -> Void
+    /// Nil in the tab, where there is nothing to go back to.
+    let back: (() -> Void)?
 
     var body: some View {
         let entries = model.entries
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Button(action: back) {
-                    Image(systemName: "chevron.left").font(.system(size: 19, weight: .semibold)).frame(width: 40, height: 44)
+                if let back {
+                    Button(action: back) {
+                        Image(systemName: "chevron.left").font(.system(size: 19, weight: .semibold)).frame(width: 40, height: 44)
+                    }
+                    .accessibilityLabel("Back")
                 }
-                .accessibilityLabel("Back")
                 Spacer()
                 Button { open(.graph) } label: {
                     Label("Graph", systemImage: "point.3.connected.trianglepath.dotted").font(.callout)

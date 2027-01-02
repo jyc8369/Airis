@@ -283,16 +283,16 @@ final class AirisUITests: XCTestCase {
         // By title: the order of the list is not fixed.
         app.buttons.matching(identifier: "conversation")
             .containing(NSPredicate(format: "label CONTAINS %@", "디자인 리뷰")).firstMatch.tap()
-        appear(element("context-ring"))
+        appear(element("context-meter"))
         appear(element("usage-line"))
         appear(element("attach"))
         // The sent message: the picture is fetched from the fake relay and drawn large; the PDF is a card.
         appear(element("bubble-attachment-image"), 20)
         appear(element("attachment-card"))
-        shot("a-chat-ring-usage-plus")
+        shot("a-chat-meter-usage-plus")
 
-        // (b) detail sheet from the ring.
-        element("context-ring").tap()
+        // (b) detail sheet from the meter.
+        element("context-meter").tap()
         appear(element("compact"))
         shot("b-context-report")
         app.swipeDown(velocity: .fast)

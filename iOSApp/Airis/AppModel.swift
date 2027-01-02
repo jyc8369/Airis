@@ -3,10 +3,19 @@ import Network
 import Observation
 import UIKit
 
+/// The two top-level tabs. Both keep their state while the other is shown.
+enum AppTab: Hashable {
+    case chat, docs
+}
+
 @MainActor @Observable
 final class AppModel {
     let session = RelaySession()
     let settings = Settings()
+    var tab = AppTab.chat
+    /// Side chats per conversation (memory only), and whether the side chat sheet is open.
+    var sideChats: [Int: SideChats] = [:]
+    var sideOpen = false
 
     /// Unsent text per conversation.
     var drafts: [Int: String] = [:]
@@ -69,8 +78,24 @@ final class AppModel {
         let text = (drafts[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let files = attachments[id] ?? []
         if text.isEmpty && files.isEmpty { return }
-        // The command is not a message: it asks the server to compact.
-        if text == "/compact" && files.isEmpty {
+        // "/btw" and "/fork" are commands, not messages. Like the desktop, they are not sent when files are attached.
+        if files.isEmpty, let command = parseSlash(text) {
+            drafts[id] = ""
+            switch command {
+            case .btw(let question):
+                runSide(id, question: question)
+            case .fork(let first):
+                session.fork(id, firstMessage: first) { [weak self] made in
+                    guard let self, !made else { return }
+                    // Like the desktop: the typed text comes back when the fork fails.
+                    if (drafts[id] ?? "").isEmpty { drafts[id] = text }
+                }
+            }
+            return
+        }
+        // The command is not a message: it asks the server to compact. Only Claude can compact.
+        if text == "/compact" && files.isEmpty, let c = session.conversations.first(where: { $0.id == id }),
+           canCompact(c.engine, running: c.state.isActive) {
             drafts[id] = ""
             session.compact(id)
             return
@@ -82,6 +107,31 @@ final class AppModel {
             guard let self, !accepted else { return }
             if (drafts[id] ?? "").isEmpty { drafts[id] = text }
             if (attachments[id] ?? []).isEmpty { attachments[id] = files }
+        }
+    }
+
+    /// Opens the side chat sheet. With a question, it is asked on the active side chat (or a new one).
+    /// Without one, a new empty side chat is opened.
+    func runSide(_ id: Int, question: String?) {
+        var chats = sideChats[id] ?? SideChats()
+        sideOpen = true
+        guard let question, !question.isEmpty else {
+            chats.newTab()
+            sideChats[id] = chats
+            return
+        }
+        let (tab, turn) = chats.ask(question)
+        let history = chats.history(tab: tab)
+        sideChats[id] = chats
+        Task {
+            var answer: String?
+            var failure: String?
+            do {
+                answer = try await session.sideAnswer(id, text: question, history: history)
+            } catch {
+                failure = describe(error)
+            }
+            sideChats[id]?.settle(tab: tab, turn: turn, answer: answer, error: failure)
         }
     }
 

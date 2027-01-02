@@ -41,6 +41,10 @@ public protocol RelayAPI: PushAPI {
     func update(_ id: Int, title: String?, archived: Bool?) async throws -> Conversation
     /// Starts compacting. 409 while the conversation is working.
     func compact(_ id: Int) async throws
+    /// Splits the conversation at its last finished turn. 400 `unsupported` for engines that cannot split.
+    func fork(_ id: Int, title: String?) async throws -> Conversation
+    /// One side question, answered without changing the conversation. 400 `unsupported` for codex and grok.
+    func btw(_ id: Int, text: String, history: [SideExchange]) async throws -> String
     func upload(name: String, data: Data) async throws -> UploadedAttachment
     /// The file as it was uploaded (`GET /v1/attachments/{id}`).
     func attachment(_ id: String) async throws -> Data
@@ -189,6 +193,19 @@ public struct RelayClient: RelayAPI {
         var archived: Bool?
     }
 
+    private struct ForkBody: Encodable {
+        var title: String?
+    }
+
+    private struct BtwBody: Encodable {
+        var text: String
+        var history: [SideExchange]?
+    }
+
+    private struct BtwAnswer: Decodable {
+        var answer: String
+    }
+
     private func engineBody(_ engine: Engine, _ model: String?, _ effort: String?) -> [String: String] {
         var body = ["engine": engine.rawValue]
         if let model, !model.isEmpty { body["model"] = model }
@@ -249,6 +266,17 @@ public struct RelayClient: RelayAPI {
 
     public func compact(_ id: Int) async throws {
         try await call(request("POST", "/v1/conversations/\(id)/compact"))
+    }
+
+    public func fork(_ id: Int, title: String?) async throws -> Conversation {
+        try await decode(Conversation.self, json("POST", "/v1/conversations/\(id)/fork", ForkBody(title: title)))
+    }
+
+    public func btw(_ id: Int, text: String, history: [SideExchange]) async throws -> String {
+        // A side question can take minutes (the server allows five), so the request waits as long.
+        var r = try json("POST", "/v1/conversations/\(id)/btw", BtwBody(text: text, history: history.isEmpty ? nil : history))
+        r.timeoutInterval = 330
+        return try await decode(BtwAnswer.self, r).answer
     }
 
     public func attachment(_ id: String) async throws -> Data {

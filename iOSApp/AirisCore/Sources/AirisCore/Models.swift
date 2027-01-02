@@ -186,16 +186,13 @@ public struct ContextUsage: Codable, Equatable, Sendable {
     public var compactions: Int
     /// Unix milliseconds of the last refresh.
     public var updated: Int64
-    public var parts: [ContextPart]
 
-    public init(used: Int64, window: Int64? = nil, model: String? = nil, compactions: Int = 0,
-                updated: Int64 = 0, parts: [ContextPart] = []) {
+    public init(used: Int64, window: Int64? = nil, model: String? = nil, compactions: Int = 0, updated: Int64 = 0) {
         self.used = used
         self.window = window
         self.model = model
         self.compactions = compactions
         self.updated = updated
-        self.parts = parts
     }
 
     public init(from decoder: Decoder) throws {
@@ -205,7 +202,6 @@ public struct ContextUsage: Codable, Equatable, Sendable {
         model = try c.decodeIfPresent(String.self, forKey: .model)
         compactions = try c.decodeIfPresent(Int.self, forKey: .compactions) ?? 0
         updated = try c.decodeIfPresent(Int64.self, forKey: .updated) ?? 0
-        parts = try c.decodeIfPresent([ContextPart].self, forKey: .parts) ?? []
     }
 
     /// 0...100, or nil without a window size.
@@ -220,29 +216,14 @@ public struct ContextUsage: Codable, Equatable, Sendable {
     }
 }
 
-public struct ContextPart: Codable, Equatable, Sendable {
-    public var name: String
-    public var tokens: Int64
-
-    public init(name: String, tokens: Int64) {
-        self.name = name
-        self.tokens = tokens
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
-        tokens = try c.decodeIfPresent(Int64.self, forKey: .tokens) ?? 0
-    }
-}
-
-/// 70% or more is a warning (orange); 90% or more is danger (red).
+/// Same thresholds as the desktop app: 80% or more is a warning (amber); 95% or more is danger (red).
+/// Without a percentage the level is normal.
 public enum ContextLevel: Equatable, Sendable {
     case normal, warn, danger
 
     public init(percent: Double?) {
         guard let percent else { self = .normal; return }
-        if percent >= 90 { self = .danger } else if percent >= 70 { self = .warn } else { self = .normal }
+        if percent >= 95 { self = .danger } else if percent >= 80 { self = .warn } else { self = .normal }
     }
 }
 

@@ -12,29 +12,27 @@ final class NewFieldsTests: XCTestCase {
     func testNewFieldsDecode() throws {
         let body = #"""
         {"id":1,"title":"디자인","engine":"claude","state":"idle","updated":9,"archived":true,
-         "context":{"used":84000,"window":200000,"model":"opus","compactions":2,"updated":7,
-                    "parts":[{"name":"Conversation","tokens":48000},{"name":"File","tokens":24000}]}}
+         "context":{"used":84000,"window":200000,"model":"opus","compactions":2,"updated":7}}
         """#
         let c = try JSONDecoder().decode(Conversation.self, from: Data(body.utf8))
         XCTAssertTrue(c.archived)
         XCTAssertEqual(c.context?.percent, 42)
         XCTAssertEqual(c.context?.remaining, 116_000)
-        XCTAssertEqual(c.context?.parts.map(\.name), ["Conversation", "File"])
         XCTAssertEqual(c.context?.compactions, 2)
     }
 
     func testContextWithoutWindowHasNoPercent() throws {
-        let body = #"{"used":500,"window":null,"model":null,"compactions":0,"updated":1,"parts":[]}"#
+        let body = #"{"used":500,"window":null,"model":null,"compactions":0,"updated":1}"#
         let u = try JSONDecoder().decode(ContextUsage.self, from: Data(body.utf8))
         XCTAssertNil(u.percent)
         XCTAssertNil(u.remaining)
     }
 
     func testContextLevels() {
-        XCTAssertEqual(ContextLevel(percent: 69.9), .normal)
-        XCTAssertEqual(ContextLevel(percent: 70), .warn)
-        XCTAssertEqual(ContextLevel(percent: 89.9), .warn)
-        XCTAssertEqual(ContextLevel(percent: 90), .danger)
+        XCTAssertEqual(ContextLevel(percent: 79.9), .normal)
+        XCTAssertEqual(ContextLevel(percent: 80), .warn)
+        XCTAssertEqual(ContextLevel(percent: 94.9), .warn)
+        XCTAssertEqual(ContextLevel(percent: 95), .danger)
         XCTAssertEqual(ContextLevel(percent: nil), .normal)
     }
 

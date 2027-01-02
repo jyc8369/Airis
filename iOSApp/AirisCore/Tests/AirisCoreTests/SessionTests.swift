@@ -41,6 +41,8 @@ private final class FakeAPI: RelayAPI, @unchecked Sendable {
     func attachment(_ id: String) async throws -> Data { Data(id.utf8) }
     var compactError: Error?
     func compact(_ id: Int) async throws { if let compactError { throw compactError } }
+    func fork(_ id: Int, title: String?) async throws -> Conversation { conversations[0] }
+    func btw(_ id: Int, text: String, history: [SideExchange]) async throws -> String { "answer" }
     func interrupt(_ id: Int) async throws {}
     func switchEngine(_ id: Int, engine: Engine, model: String?, effort: String?) async throws -> Conversation { conversations[0] }
     func delete(_ id: Int) async throws {}
