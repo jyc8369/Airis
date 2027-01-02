@@ -450,7 +450,7 @@ impl Manager {
         self.ask(|r| Request::History(id, after_seq, r)).await?
     }
 
-    /// 작업 중이거나 밀린 말이 있는 대화의 수.
+    /// 지금 일하는 에이전트의 수: 작업 중이거나 밀린 말이 있는 대화마다 하나, 그리고 돌고 있는 하위 에이전트.
     pub async fn busy(&self) -> Result<usize, Error> {
         self.ask(Request::Busy).await
     }
@@ -640,7 +640,11 @@ impl Conversation {
 
     /// Background agents keep the conversation at work after its turn has ended.
     fn has_agents(&self) -> bool {
-        self.saved.agents.iter().any(|a| a.state == AgentState::Running)
+        self.running_agents() > 0
+    }
+
+    fn running_agents(&self) -> usize {
+        self.saved.agents.iter().filter(|a| a.state == AgentState::Running).count()
     }
 
     fn waiting(&self) -> usize {
@@ -796,8 +800,13 @@ impl Core {
                 let _ = reply.send(self.create(engine, title, model, effort));
             }
             Request::Busy(reply) => {
-                let count = self.conversations.values().filter(|c| matches!(c.state(), State::Running | State::Queued) || c.has_agents());
-                let _ = reply.send(count.count());
+                // Each conversation's own agent while it works, plus every sub-agent still running.
+                let count: usize = self
+                    .conversations
+                    .values()
+                    .map(|c| usize::from(matches!(c.state(), State::Running | State::Queued)) + c.running_agents())
+                    .sum();
+                let _ = reply.send(count);
             }
             Request::List(reply) => {
                 let mut all: Vec<Info> = self.conversations.values().map(Conversation::info).collect();

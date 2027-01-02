@@ -682,6 +682,14 @@ async fn background_agents_keep_the_conversation_busy_after_the_turn() {
     f.done("still waiting");
     r.done(id).await;
     assert_eq!(r.manager.history(id, 0).await.unwrap().info.agents[0].state, AgentState::Running);
+    // A working conversation counts itself and each of its running sub-agents.
+    f.emit(Event::TurnStarted);
+    f.emit(Event::Agent(AgentUpdate::Started { id: "c".into(), title: "둘째".into(), parent: None, model: None }));
+    r.info_until(id, |i| i.agents.len() == 2).await;
+    assert_eq!(r.manager.busy().await.unwrap(), 3);
+    f.done("둘째 끝");
+    r.done(id).await;
+    assert_eq!(r.manager.busy().await.unwrap(), 1);
     f.emit(Event::Agent(AgentUpdate::Ended { id: "b".into(), ok: true }));
     r.info_until(id, |i| i.agents[0].state == AgentState::Done).await;
     assert_eq!(r.manager.busy().await.unwrap(), 0);
