@@ -21,6 +21,7 @@ pub const MAX_LINE: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default)]
 pub struct Config {
+    pub send: Option<SendContext>,
     pub bin: PathBuf,
     pub cwd: PathBuf,
     /// The CLI conversation number to continue. If absent, a new conversation.
@@ -35,6 +36,26 @@ pub struct Config {
     pub effort: Option<String>,
     /// Extra guidance set by the operator (the contents of `AIRIS_RELAY_PROMPT_FILE`).
     pub prompt: Option<Arc<str>>,
+}
+
+/// Connection information inherited by commands in one conversation's adapter.
+#[derive(Debug, Clone)]
+pub struct SendContext {
+    pub url: String,
+    pub token: String,
+    pub state: PathBuf,
+    pub attachments: PathBuf,
+}
+
+pub const SEND_GUIDANCE: &str = "채팅에 파일이나 그림을 답변 첨부로 보내려면 airis-send <파일 경로>... 명령을 실행하세요.";
+
+impl SendContext {
+    pub fn environment(&self, cmd: &mut tokio::process::Command) {
+        cmd.env("AIRIS_RELAY_URL", &self.url)
+            .env("AIRIS_SEND_TOKEN", &self.token)
+            .env("AIRIS_SEND_STATE", &self.state)
+            .env("AIRIS_SEND_ATTACHMENTS", &self.attachments);
+    }
 }
 
 /// A guidance text prepended before the first message of a new conversation (codex). `extra` is inserted in the middle.

@@ -32,6 +32,7 @@ use crate::access::{self, Refusal};
 use crate::adapter::{Done, Event};
 use crate::attachments::MAX_BYTES as MAX_UPLOAD;
 use crate::delegate::{self, Delegate, Reading};
+use crate::board::{self, Boards};
 use crate::docs;
 use crate::models::{Models, Sources};
 use crate::push::{self, Platform, Push};
@@ -72,6 +73,12 @@ pub struct Config {
     pub delegate: PathBuf,
 }
 
+impl axum::extract::FromRef<Arc<App>> for Boards {
+    fn from_ref(app: &Arc<App>) -> Boards {
+        app.boards.clone()
+    }
+}
+
 struct App {
     manager: Manager,
     bind: SocketAddr,
@@ -83,6 +90,7 @@ struct App {
     usage: Usage,
     push: Push,
     delegate: Delegate,
+    boards: Boards,
     streams: Arc<Mutex<Streams>>,
     status_streams: Arc<Mutex<Streams>>,
     clock: Arc<Mutex<Clock>>,
@@ -143,6 +151,7 @@ pub fn router(config: Config) -> Router {
         });
     }
     let usage_state = Usage::new(config.models.clone());
+    let manager_dir = config.manager.state_dir().to_path_buf();
     let app = Arc::new(App {
         manager: config.manager,
         bind: config.bind,
@@ -154,6 +163,7 @@ pub fn router(config: Config) -> Router {
         usage: usage_state,
         push: config.push,
         delegate,
+        boards: Boards::new(manager_dir.join("boards")),
         streams: Arc::default(),
         status_streams: Arc::default(),
         clock,
@@ -179,6 +189,7 @@ pub fn router(config: Config) -> Router {
         .route("/v1/conversations/{id}/fork", post(fork))
         .route("/v1/conversations/{id}/btw", post(btw))
         .route("/v1/attachments", post(upload))
+        .route("/v1/agent-attachments", post(agent_upload))
         .route("/v1/attachments/{id}", get(download))
         .route("/v1/events", get(events))
         .route("/v1/models", get(models))
@@ -188,6 +199,7 @@ pub fn router(config: Config) -> Router {
         .route("/v1/agents", get(agents))
         .route("/v1/push", get(push_status))
         .route("/v1/push/devices", post(push_register).delete(push_unregister))
+        .merge(board::router())
         .fallback(missing)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
@@ -201,7 +213,7 @@ async fn guard(State(app): Shared, request: Request, next: Next) -> Response {
     if !peer.is_some_and(access::allowed_address) {
         return problem(StatusCode::FORBIDDEN, "forbidden", "Requests from this address are not accepted.");
     }
-    let binary = request.method() == Method::POST && request.uri().path() == "/v1/attachments";
+    let binary = request.method() == Method::POST && matches!(request.uri().path(), "/v1/attachments" | "/v1/agent-attachments");
     match access::browser_refusal(request.headers(), app.bind, binary) {
         None => next.run(request).await,
         Some(Refusal::Media) => {
@@ -415,6 +427,14 @@ async fn compact(State(app): Shared, UrlPath(raw): UrlPath<String>) -> Answer {
 }
 
 /// The body is the raw file (`application/octet-stream`). The name comes in the query `name`.
+async fn agent_upload(State(app): Shared, RawQuery(query): RawQuery, request: Request) -> Answer {
+    let token = request.headers().get("x-airis-send-token").and_then(|v| v.to_str().ok())
+        .ok_or(Error::Invalid)?.to_owned();
+    let name = query_value(query.as_deref(), "name").ok_or(Error::Invalid)?;
+    let data = to_bytes(request.into_body(), MAX_UPLOAD).await.map_err(|_| Failed::from(Error::TooLarge))?;
+    Ok(Json(json!(app.manager.agent_file(token, name, data.to_vec()).await?)))
+}
+
 async fn upload(State(app): Shared, RawQuery(query): RawQuery, request: Request) -> Answer {
     let name = query_value(query.as_deref(), "name").unwrap_or_else(|| "file".into());
     // The file size limit is applied here. The body limit outside (256KiB) does not apply to this address.
@@ -521,14 +541,23 @@ fn notice_json(notice: &Notice) -> Option<Value> {
 async fn events(State(app): Shared, RawQuery(query): RawQuery) -> Result<Response, Failed> {
     let ping = number(query.as_deref(), "ping")?.unwrap_or(PING_DEFAULT).clamp(PING_RANGE.0, PING_RANGE.1);
     let notices = app.manager.subscribe()?;
+    let changes = app.boards.subscribe();
     let (slot, evicted) = admit(&app.streams, MAX_STREAMS);
-    let state = (notices, app.stop.clone(), evicted, slot);
-    let events = stream::unfold(state, |(mut notices, mut stop, mut evicted, slot)| async move {
+    let state = (notices, changes, app.stop.clone(), evicted, slot);
+    let events = stream::unfold(state, |(mut notices, mut changes, mut stop, mut evicted, slot)| async move {
         loop {
             let value = tokio::select! {
                 biased;
                 _ = stop.wait_for(|stop| *stop) => return None,
                 _ = &mut evicted => return None,
+                received = changes.recv() => match received {
+                    Ok(change) => change.json(),
+                    Err(RecvError::Lagged(_)) => {
+                        changes = changes.resubscribe();
+                        json!({"n": 0, "id": 0, "type": "reset"})
+                    }
+                    Err(RecvError::Closed) => return None,
+                },
                 received = notices.recv() => match received {
                     Ok(notice) => match notice_json(&notice) {
                         Some(value) => value,
@@ -542,7 +571,7 @@ async fn events(State(app): Shared, RawQuery(query): RawQuery) -> Result<Respons
                 },
             };
             let event = SseEvent::default().data(value.to_string());
-            return Some((Ok::<_, Infallible>(event), (notices, stop, evicted, slot)));
+            return Some((Ok::<_, Infallible>(event), (notices, changes, stop, evicted, slot)));
         }
     });
     let keep_alive = KeepAlive::new().interval(Duration::from_secs(ping)).text("ping");

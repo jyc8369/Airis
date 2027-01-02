@@ -2,14 +2,14 @@
 
 Base: `http://100.64.0.1:8788` (Tailscale only). `100.64.0.1` is an example; set `AIRIS_RELAY_BIND` on the server to that computer's Tailscale IP (the default is `127.0.0.1:8788`).
 
-No token. Access is decided by network address and by the request's headers, on every route:
+Client access is decided by network address and by the request's headers, on every route. Agent attachment uploads also require an adapter-scoped token:
 - The peer must be loopback (`127.0.0.0/8`, `::1`) or Tailscale (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`); otherwise 403 `forbidden`.
 - A request with an `Origin` header, or with `Sec-Fetch-Site` other than `none`, gets 403 `forbidden`.
 - `Host` must be the bound address (`100.64.0.1:8788`; only the bare address when the port is 80); otherwise 403 `forbidden`.
 - A request with a body must be `Content-Type: application/json`; otherwise 415 `unsupported_media`. An empty POST needs no body or type.
 - An `Authorization` header is ignored.
 
-- The one exception is `POST /v1/attachments`, whose body is the file itself and must be `Content-Type: application/octet-stream`. Every other route takes JSON.
+- The exceptions are `POST /v1/attachments` and `POST /v1/agent-attachments`, whose bodies are the files themselves and must be `Content-Type: application/octet-stream`. Every other route takes JSON.
 
 Anyone who can reach the server's address on the tailnet has full control of the server. JSON bodies are at most 256 KiB. A file upload is at most 20 MiB (the only larger body).
 Errors: `{"error":"<code>","message":"<English, from sessions::Error Display>"}` with
@@ -41,6 +41,7 @@ not_found 404, busy 409, invalid 400, unsupported 400, too_large 413, full 429, 
 | POST /v1/conversations/{id}/fork | `{"title"?:"..."}` (`{}` if none) | 201 Conversation (the new one). 400 `unsupported` when the engine cannot split here (see Forks and side questions). Never 409 for claude and codex |
 | POST /v1/conversations/{id}/btw | `{"text":"...","history"?:[{"question":"...","answer":"..."}]}` | `{"answer":"..."}`. Side question, see Forks and side questions. `history` up to 20 pairs (400 `invalid` beyond, or a blank question), 64,000 characters in all (413 `too_large` beyond); 409 `busy` when there is no finished turn to ask from while it is working; 429 `full` when two are already running; 400 `unsupported` for codex; 504 `timeout` after 5 minutes (502 `engine` when the CLI fails) |
 | POST /v1/attachments?name=<percent-encoded> | raw file bytes, `Content-Type: application/octet-stream` | `{"id":"<32 hex>","name":"...","size":<bytes>}` |
+| POST /v1/agent-attachments?name=<percent-encoded> | raw file bytes, `Content-Type: application/octet-stream`, `X-Airis-Send-Token` | attachment metadata for the active assistant turn (see Attachments) |
 | GET /v1/attachments/{id} | | the file, `application/octet-stream`, `Content-Disposition: attachment; filename*=UTF-8''<name>`, 404 if unknown |
 | POST /v1/conversations/{id}/interrupt | | `{"ok":true}`. Stops the running turn. Held messages are kept and the queue pauses (see Message queue) |
 | POST /v1/conversations/{id}/engine | `{"engine":"codex","model"?,"effort"?}` | Conversation. 409 `busy` while working, while messages are queued, or while messages are held |
@@ -62,6 +63,10 @@ not_found 404, busy 409, invalid 400, unsupported 400, too_large 413, full 429, 
 2. When sending a message, put those `id`s in `attachments`. Up to 10 per message; each file up to 20 MB.
    A missing id gives 400 `invalid`. 11 or more gives 400 `invalid`.
 3. The entry (`Entry.attachments`) keeps the name and size. Download with `GET /v1/attachments/{id}`.
+
+Assistant entries also carry `attachments`, with the same metadata and download route. They arrive in the normal `message` event and history when the assistant turn ends, including empty-text, stopped and failed replies.
+
+Agents can run `airis-send <path>...` during a turn. The relay supplies `AIRIS_RELAY_URL` and an adapter-scoped `AIRIS_SEND_TOKEN` to both Claude and Codex. The command accepts regular local files only, excluding the relay state and attachment directories and paths under `/etc/airis*`. Each file is sent as raw bytes with `Content-Type: application/octet-stream` to `POST /v1/agent-attachments?name=<percent-encoded>`, with the `X-Airis-Send-Token` header. The normal relay address and Host checks apply. The response is the attachment metadata. The token identifies the conversation automatically and is valid for that adapter's active turn only. A turn accepts at most 10 files in total, each from 1 byte to 20 MB. Invalid tokens and excess counts give 400; inactive turns give 409; oversized files give 413. Successfully sent files are retained even if a later file or the turn fails.
 
 The server stores files in `<state folder>/attachments/<number>/`. The number is 16 random bytes in hex, and the name is written literally in a file called `name`. The stored file is named `data`, or `data.pdf` style when the name ends in a short alphanumeric extension. The name the user gave is never used in a path, so `../` cannot lead outside the folder. Permissions are 0600.
 
@@ -354,3 +359,36 @@ Where the app gets new versions. Distribution is handled by this server (GitHub 
 curl 'http://100.64.0.1:8788/v1/updates'
 curl -o airis.apk 'http://100.64.0.1:8788/v1/updates/android'
 ```
+
+## Boards
+
+A whiteboard is a list of drawing elements, kept one JSON file per board under `boards/` in the relay state folder (mode 600; the folder is mode 700). Writes are atomic. A deleted board moves to `boards/.trash/` and is no longer listed or readable. The "No token" rules above apply as written.
+
+Board: `{"id":"<32 lowercase hex>","title":"...","rev":<int>,"created":<unix ms>,"updated":<unix ms>,"elements":[Element]}`. `rev` starts at 1 and goes up by one on every write.
+Element: `{"id":"<1-64 chars of A-Z a-z 0-9 _ ->","type":"rect|ellipse|line|arrow|path|text|note","x","y","w","h","points","text","color"}`. Unknown fields are refused. Which fields a type takes:
+- `rect`, `ellipse`, `text`, `note`: `x`, `y`, `w`, `h` required (numbers). `text` optional (a label, or the content of a text or note). No `points`.
+- `line`, `arrow`: `points` required, exactly 2 `[x,y]` pairs. No `x`, `y`, `w`, `h`, `text`.
+- `path`: `points` required, 2 to 2000 `[x,y]` pairs. No `x`, `y`, `w`, `h`, `text`.
+- `color` optional: `default|red|orange|yellow|green|blue|purple`.
+- Coordinates are finite numbers with `|value| <= 1000000`, in absolute board coordinates. Element ids are unique within a board. Array order is the drawing order.
+
+Limits: 200 boards (the trash does not count; beyond that 429 `full`), 2000 elements per board, 1 MiB per board file (413 `too_large` beyond), title 1 to 200 characters with no control characters (surrounding spaces are trimmed), `text` 4000 characters. A board request body may be up to 2 MiB; larger is 413 `too_large`. Board routes do not use the 256 KiB JSON limit above. Invalid fields are 400 `invalid`.
+
+| Method, path | Body | Response |
+|---|---|---|
+| GET /v1/boards | | `[{"id","title","rev","updated"}]`, newest first |
+| POST /v1/boards | `{"title"?}` (an empty body is fine) | 201 Board. Without a title, `Untitled board` |
+| GET /v1/boards/{id} | | Board. 404 `not_found` for an unknown or malformed id |
+| PUT /v1/boards/{id} | `{"rev":<the rev you read>,"title"?,"elements"?}` (at least one of `title` and `elements`) | Board with rev+1. `elements` replaces the whole list. 409 `conflict` when `rev` is not the current rev; nothing is written |
+| DELETE /v1/boards/{id} | | `{"ok":true}` |
+
+Errors use the usual shape, `{"error":"<code>","message":"..."}`: 400 `invalid`, 404 `not_found`, 409 `conflict`, 413 `too_large`, 429 `full`, 500 `storage`.
+
+Events: `/v1/events` also sends a board line on every accepted write, including delete: `{"type":"board","id":0,"board":"<id>","rev":<int>}`, plus `"deleted":true` on delete. `id` is always 0 for boards. Conversation events are unchanged.
+
+```
+curl -X POST 'http://100.64.0.1:PORT/v1/boards' -H 'Content-Type: application/json' -d '{"title":"Plan"}'
+curl -X PUT 'http://100.64.0.1:PORT/v1/boards/<id>' -H 'Content-Type: application/json' -d '{"rev":1,"elements":[{"id":"a","type":"rect","x":0,"y":0,"w":120,"h":60,"text":"Hi"}]}'
+```
+
+The `airis-board` command (`src/bin/airis-board.rs`) does these calls for agents: `airis-board --url <relay> list | get <id> | new <title> | add <id> < elements.json | remove <id> <element-id>...`. Run `airis-board --help` for the element format and an example. `add` replaces an element with the same id and appends the rest. `add` and `remove` read the board, write it with the rev they read, and on 409 start again (up to 5 tries). The URL comes from `--url` or `AIRIS_RELAY_URL`.
