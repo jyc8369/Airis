@@ -406,3 +406,62 @@ normal turn with the conversation's engine and model. Their visible text
 explicitly identifies them as automatic notices and says they are not owner
 instructions or approval. Pending notices may run even when owner messages
 are paused. No job output is included.
+
+## Dashboards
+
+All routes use the normal relay address and JSON access checks. No AI call occurs.
+IDs (dashboard and block) are client-selected, 1–64 ASCII letters, digits, underscores or hyphens.
+Times are Unix milliseconds.
+
+- `GET /v1/dashboards` returns an array of `{"id":"download","title":"Download","rev":3}` summaries.
+  Poll every 2–5 seconds; fetch a dashboard when its revision or presence changes.
+- `PUT /v1/dashboards/{id}` with `{"title":"Download"}` creates or renames a dashboard.
+- `GET /v1/dashboards/{id}` returns `{"id":"download","title":"Download","rev":3,"blocks":{...}}`.
+  Blocks are keyed by block ID. Each contains the layout fields below plus `value`,
+  `updated_at` (last successful data update, null initially), `error` (string or null), and `stale` (boolean).
+  Compute stale locally between polls using current time minus updated_at >= stale_after_ms, or when updated_at is null.
+- `DELETE /v1/dashboards/{id}` deletes the dashboard.
+- `PUT /v1/dashboards/{id}/blocks/{block}` creates or arranges a block.
+  Layout example: `{"title":"Downloaded","kind":"progress","x":0,"y":0,"w":6,"h":2,"stale_after_ms":15000}`.
+  Grid is 12 columns by 256 rows, zero-based, positive sizes within bounds. Overlap is allowed.
+  Layout changes preserve values and status; changing kind requires deleting and recreating the block.
+- `DELETE /v1/dashboards/{id}/blocks/{block}` deletes a block.
+- `POST /v1/dashboards/{id}/blocks/{block}/value` accepts exactly one of `{"value":...}` or `{"error":"message"}`.
+  A successful update clears the error and stamps updated_at. Failure preserves the last successful value/time.
+  Initially value is null. Render the error independently of stale state.
+
+Kinds and value formats:
+
+| kind | push value | stored value |
+| --- | --- | --- |
+| number | finite JSON number | number |
+| progress | number 0–100 | percent |
+| line | finite JSON number | latest 300 `[timestamp_ms,number]` pairs |
+| table | array of up to 100 rows of up to 12 scalar cells | same array |
+| text | string up to 4000 UTF-8 bytes | string |
+
+Table strings may be up to 256 bytes, titles 200 bytes, errors 1000 bytes, and
+stale_after_ms must be 1000–86400000. Limits are 32 dashboards, 64 blocks each,
+256 KiB request and 8 MiB total persisted JSON. Writes are serialized and atomically persisted.
+Successful mutations return 204 and increment rev (deletion removes the item).
+Missing resources return 404, invalid input 400/422, kind conflict 409, capacity 413.
+
+### Script updates
+
+Set `AIRIS_RELAY_URL` to the relay address (in agent sessions it is already set).
+```sh
+airis-dash new download 'Download'
+echo '{"title":"Percent","kind":"progress","x":0,"y":0,"w":6,"h":2,"stale_after_ms":15000}' | airis-dash block download percent
+echo 42.5 | airis-dash push download percent
+airis-dash fail download percent 'Connection lost'
+```
+
+Create speed (line) and error count (number) blocks in the same way. A script
+can call push repeatedly as the job advances, and fail when it encounters an
+error. To keep a long-running script alive independently of an agent, start
+it on the host, for example:
+```sh
+systemd-run --unit=download-monitor --collect --setenv="AIRIS_RELAY_URL=$AIRIS_RELAY_URL" /absolute/path/to/monitor.sh
+```
+The agent supplies the script and starts it. Relay receives only JSON data;
+it never executes dashboard commands or stores source scripts.

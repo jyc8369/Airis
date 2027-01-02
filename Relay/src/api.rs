@@ -79,6 +79,10 @@ impl axum::extract::FromRef<Arc<App>> for Boards {
     }
 }
 
+impl axum::extract::FromRef<Arc<App>> for crate::dashboard::Dashboards {
+    fn from_ref(app: &Arc<App>) -> Self { app.dashboards.clone() }
+}
+
 struct App {
     manager: Manager,
     bind: SocketAddr,
@@ -91,6 +95,7 @@ struct App {
     push: Push,
     delegate: Delegate,
     boards: Boards,
+    dashboards: crate::dashboard::Dashboards,
     streams: Arc<Mutex<Streams>>,
     status_streams: Arc<Mutex<Streams>>,
     clock: Arc<Mutex<Clock>>,
@@ -164,6 +169,7 @@ pub fn router(config: Config) -> Router {
         push: config.push,
         delegate,
         boards: Boards::new(manager_dir.join("boards")),
+        dashboards: crate::dashboard::Dashboards::new(manager_dir.join("dashboards")),
         streams: Arc::default(),
         status_streams: Arc::default(),
         clock,
@@ -201,6 +207,7 @@ pub fn router(config: Config) -> Router {
         .route("/v1/push", get(push_status))
         .route("/v1/push/devices", post(push_register).delete(push_unregister))
         .merge(board::router())
+        .merge(crate::dashboard::router())
         .fallback(missing)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn_with_state(app.clone(), guard))

@@ -48,7 +48,7 @@ pub struct SendContext {
     pub attachments: PathBuf,
 }
 
-pub const SEND_GUIDANCE: &str = "채팅에 파일이나 그림을 답변 첨부로 보내려면 airis-send <파일 경로>... 명령을 실행하세요.";
+pub const SEND_GUIDANCE: &str = "채팅에 파일이나 그림을 답변 첨부로 보내려면 airis-send <파일 경로>... 명령을 실행하세요. 긴 작업의 진행률 등은 airis-dash --help를 참고해 대시보드를 만들고 일반 스크립트에서 값을 갱신하세요.";
 
 impl SendContext {
     pub fn environment(&self, cmd: &mut tokio::process::Command) {

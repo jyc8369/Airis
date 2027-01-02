@@ -4,6 +4,7 @@ pub mod adapter;
 pub mod attachments;
 pub mod api;
 pub mod board;
+pub mod dashboard;
 pub mod claude;
 pub mod docs;
 pub mod codex;
