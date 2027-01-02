@@ -272,3 +272,20 @@ test("저장된 문서 칸 상태: 깨진 값은 기본값으로 읽는다", () 
   assert.deepStrictEqual(e.groups, []);
   assert.strictEqual(D.parseDocsSaved(null).width, 0);
 });
+
+test("위 탭: 저장된 값이 없거나 모르는 값이면 채팅", () => {
+  assert.equal(D.parseView("docs"), "docs");
+  assert.equal(D.parseView("chat"), "chat");
+  assert.equal(D.parseView(null), "chat");
+  assert.equal(D.parseView(""), "chat");
+  assert.equal(D.parseView("usage"), "chat");
+});
+
+test("문서 탭에서는 문서 칸이 채우고, 곁대화는 숨기며, 채팅 쪽 상태는 바꾸지 않는다", () => {
+  // Docs tab: the docs pane is on screen even if the chat-side pane was closed, and the side chat is hidden
+  assert.deepStrictEqual(D.rightSlot({ usage: false, docs: false, side: true, top: "side", full: true }), { docs: true, side: false });
+  // The usage screen state does not hide the pane in the Docs tab
+  assert.deepStrictEqual(D.rightSlot({ usage: true, docs: true, side: true, top: "docs", full: true }), { docs: true, side: false });
+  // Back in Chat the same inputs give the chat-side layout again
+  assert.deepStrictEqual(D.rightSlot({ usage: false, docs: false, side: true, top: "side", full: false }), { docs: false, side: true });
+});

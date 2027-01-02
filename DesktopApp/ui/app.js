@@ -41,6 +41,10 @@
   const side = Airis.createSide(); // side conversation tabs (memory only)
   let sideOpen = false; // whether the side conversation panel is open
   const SIDE_KEY = "airis.sideWidth";
+  const VIEW_KEY = "airis.view"; // the tab last shown: "chat" or "docs"
+  const root = document.documentElement;
+  let mainTab = "chat"; // the top tab on screen: Chat (conversation, side chat, usage) or Docs (tree and documents)
+  let chatScroll = 0; // conversation scroll position while the Docs tab is shown (the hidden screen loses it)
 
   function el(tag, cls, text) {
     const node = document.createElement(tag);
@@ -49,12 +53,16 @@
     return node;
   }
 
+  // Errors are shown in the conversation. In the Docs tab they also go to the bar of the document pane, so they are not lost.
   function showError(message) {
     $("error").textContent = message || "";
     $("error").hidden = !message;
+    if (message && mainTab === "docs") AirisDocs.flash(String(message));
   }
 
+  // Notices come from chat actions (compaction, saved files), so the Chat tab is brought back to show them.
   function showNotice(text, path, openable) {
+    if (mainTab !== "chat") setTab("chat");
     noticePath = path || null;
     $("notice-text").textContent = text;
     $("notice-open").hidden = !(path && openable);
@@ -622,6 +630,7 @@
   }
 
   function newChat() {
+    setTab("chat");
     showError("");
     leaveUsage();
     closePicker();
@@ -703,7 +712,7 @@
 
   // Lays out the right-hand place: the document pane and the side conversation share it (see Airis.rightSlot).
   function renderSide() {
-    const slot = Airis.rightSlot({ usage: usageOpen, docs: AirisDocs.isOpen(), side: sideOpen, top: rightTop });
+    const slot = Airis.rightSlot({ usage: usageOpen, docs: AirisDocs.isOpen(), side: sideOpen, top: rightTop, full: mainTab === "docs" });
     AirisDocs.setVisible(slot.docs);
     $("side").hidden = !slot.side;
     if (!slot.side) return;
@@ -757,6 +766,69 @@
     rightTop = "side";
     renderSide();
   }
+
+  // ---- Top tabs: Chat and Docs. Both screens stay in the DOM, so switching keeps the draft, the attachments, the open
+  // conversation and the document tabs. Only the screen is hidden (html[data-tab] in style.css). Nothing of the pane
+  // state (sideOpen, the docs pane's open state) changes when switching.
+  const TAB_BUTTONS = { chat: "tab-chat", docs: "tab-docs" };
+
+  function renderTabs() {
+    for (const [name, id] of Object.entries(TAB_BUTTONS)) {
+      const on = name === mainTab;
+      $(id).setAttribute("aria-selected", String(on));
+      $(id).tabIndex = on ? 0 : -1; // roving tab stop: Tab reaches the selected tab, the arrow keys move between them
+    }
+  }
+
+  // Applies the tab. Leaving Chat closes its pop-ups and remembers the scroll position; returning to it restores both.
+  function applyTab(next) {
+    if (mainTab === "chat" && next !== "chat") {
+      chatScroll = scroll.scrollTop;
+      closePicker();
+      closeContext();
+      closeMenu();
+    }
+    mainTab = next;
+    root.dataset.tab = next;
+    try {
+      localStorage.setItem(VIEW_KEY, next);
+    } catch (e) {
+      // Without storage, the tab is chosen again at the next start
+    }
+    AirisDocs.setFull(next === "docs");
+    renderTabs();
+    renderSide();
+    if (next === "chat") {
+      scroll.scrollTop = chatScroll;
+      if (!usageOpen) $("input").focus();
+    }
+  }
+
+  function setTab(name) {
+    if (name !== mainTab) applyTab(name);
+  }
+
+  function savedTab() {
+    try {
+      return Airis.parseView(localStorage.getItem(VIEW_KEY));
+    } catch (e) {
+      return "chat";
+    }
+  }
+
+  $("tab-chat").addEventListener("click", () => setTab("chat"));
+  $("tab-docs").addEventListener("click", () => setTab("docs"));
+  // Arrow keys, Home and End move between the tabs and select the one reached (as in the ARIA tabs pattern).
+  $("tabs").addEventListener("keydown", (e) => {
+    const names = Object.keys(TAB_BUTTONS);
+    const at = names.indexOf(mainTab);
+    const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: names.length - 1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    const name = names[(to + names.length) % names.length];
+    setTab(name);
+    $(TAB_BUTTONS[name]).focus();
+  });
 
   // Sends the earlier Q&A of the same tab along to continue the question. The panel is redrawn even before the answer arrives.
   async function askSide(question) {
@@ -1074,14 +1146,16 @@
     const pasted = data ? [...data.files] : [];
     if (!pasted.length || data.types.includes("text/plain")) return;
     const field = e.target.closest ? e.target.closest("input, textarea") : null;
-    if (usageOpen || $("composer").offsetParent === null || document.querySelector("dialog[open]")) return;
+    // In the Docs tab nothing is attached, so the paste is left alone
+    if (mainTab !== "chat" || usageOpen || $("composer").offsetParent === null || document.querySelector("dialog[open]")) return;
     if (field && field !== $("input")) return;
     e.preventDefault();
     addFromPicker(pasted);
   });
 
+  // Files dropped on the window attach to the conversation only; in the Docs tab they are ignored.
   async function addPaths(paths) {
-    if (usageOpen || !paths.length || !reserve(paths.length)) return;
+    if (mainTab !== "chat" || usageOpen || !paths.length || !reserve(paths.length)) return;
     showError("");
     const items = paths.map((p) => ({ name: basename(p), size: 0, id: null, error: null, uploading: true, url: null }));
     files.push(...items);
@@ -1258,19 +1332,20 @@
     }
     const mod = mac ? e.metaKey : e.ctrlKey;
     // Even with a Hangul keyboard layout, look at the key position (code) rather than the character.
+    // Chat keys: in the Docs tab, stopping a reply and the docs pane toggle are ignored (the running reply is not stopped by accident).
     if (mod && e.code === "KeyN") {
       e.preventDefault();
-      if (!dialogOpen()) newChat();
+      if (!dialogOpen()) newChat(); // brings the Chat tab back
     } else if (mod && e.code === "Period") {
       e.preventDefault();
-      if (!dialogOpen()) stop();
+      if (!dialogOpen() && mainTab === "chat") stop();
     } else if (mod && e.code === "Backslash") {
       e.preventDefault();
-      if (!usageOpen && !dialogOpen()) AirisDocs.toggle();
+      if (!usageOpen && !dialogOpen() && mainTab === "chat") AirisDocs.toggle();
     } else if (e.key === "Escape" && !dialogOpen()) {
       if (!$("engine-menu").hidden) closePicker(true);
       else if (!$("context-pop").hidden) closeContext(true);
-      else stop();
+      else if (mainTab === "chat") stop();
     }
   });
 
@@ -1497,7 +1572,16 @@
     renderControls();
   }
 
-  $("open-usage").addEventListener("click", () => (usageOpen ? leaveUsage() : openUsage()));
+  // The usage screen belongs to Chat: from the Docs tab it brings Chat back and shows the screen (it does not close a screen left open).
+  $("open-usage").addEventListener("click", () => {
+    if (mainTab === "docs") {
+      setTab("chat");
+      if (!usageOpen) openUsage();
+      return;
+    }
+    if (usageOpen) leaveUsage();
+    else openUsage();
+  });
 
   // The document pane and the side conversation share the right-hand place. docs.js notifies when the user opens or closes the pane.
   document.addEventListener("docs-change", ({ detail }) => {
@@ -1591,6 +1675,7 @@
 
   async function start() {
     await listen("relay", onRelay);
+    applyTab(savedTab());
     render();
     renderSide();
     const s = await invoke("get_settings");

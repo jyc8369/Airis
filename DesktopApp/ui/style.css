@@ -26,13 +26,21 @@ input, select { background: var(--bg); border: 1px solid var(--line); border-rad
 .primary { background: var(--claude); color: #140a06; font-weight: 600; }
 .primary:hover { background: #e58a6b; }
 
-#titlebar { flex: none; height: var(--titlebar-h); display: flex; justify-content: space-between; align-items: stretch; background: var(--side); border-bottom: 1px solid var(--line); color: var(--dim); font-size: 12px; user-select: none; -webkit-user-select: none; }
+#titlebar { flex: none; height: var(--titlebar-h); display: flex; justify-content: flex-start; align-items: stretch; background: var(--side); border-bottom: 1px solid var(--line); color: var(--dim); font-size: 12px; user-select: none; -webkit-user-select: none; }
 .tb-title { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 12px; white-space: nowrap; overflow: hidden; }
 .tb-icon { width: 16px; height: 16px; flex: none; }
 /* The native traffic lights sit on the left on macOS, so the name starts after them (not needed in full screen) */
 html[data-titlebar="macos"] .tb-title { padding-left: 78px; }
 html[data-titlebar="macos"].fullscreen .tb-title { padding-left: 12px; }
-.tb-controls { display: flex; flex: none; }
+/* Native builds have no name in the bar, so the tabs start at the left edge */
+html[data-titlebar="native"] .tb-title { display: none; }
+html[data-titlebar="native"] .tb-tabs { padding-left: 10px; }
+/* Chat and Docs tabs: right after the name. The selected one joins the screen below it. */
+.tb-tabs { display: flex; align-items: stretch; gap: 2px; min-width: 0; padding: 0 4px; }
+.tb-tab { display: flex; align-items: center; flex: none; margin-top: 5px; padding: 0 12px; border-radius: 8px 8px 0 0; color: var(--dim); font-size: 13px; }
+.tb-tab:hover { color: var(--text); }
+.tb-tab[aria-selected="true"] { margin-bottom: -1px; background: var(--bg); color: var(--text); box-shadow: inset 0 1px 0 var(--line), inset 1px 0 0 var(--line), inset -1px 0 0 var(--line); }
+.tb-controls { display: flex; flex: none; margin-left: auto; }
 .tb-btn { width: 46px; height: 100%; padding: 0; border-radius: 0; display: grid; place-items: center; color: var(--text); }
 .tb-btn svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1; }
 .tb-btn:hover { background: var(--hover); }
@@ -370,6 +378,22 @@ dialog { width: 460px; max-width: calc(100vw - 32px); }
 @media (max-width: 899px) {
   #docs-note { padding: 18px 18px 40px; }
 }
+
+/* ---- Docs tab (html[data-tab="docs"], set by app.js): the tree takes the sidebar, the pane fills the rest of the window ---- */
+html[data-tab="docs"] #main, html[data-tab="docs"] #new-chat, html[data-tab="docs"] #sessions { display: none; }
+html[data-tab="docs"] #docs-pane {
+  flex: 1 1 auto !important; width: auto !important; min-width: 0; position: relative !important;
+  top: auto !important; right: auto !important; bottom: auto !important; z-index: auto !important;
+  box-shadow: none !important; border-left: 0;
+}
+html[data-tab="docs"] #docs-split, html[data-tab="docs"] #docs-pane-close { display: none; }
+/* The text keeps a readable column in the middle of the window */
+html[data-tab="docs"] #docs-note { left: 0; right: 0; max-width: 780px; margin: 0 auto; }
+/* The tree is always open here: it is the sidebar's whole height and cannot be folded */
+html[data-tab="docs"] .docs-section { flex: 1 1 0 !important; }
+html[data-tab="docs"] .docs-section .docs-section-body { display: block !important; }
+html[data-tab="docs"] #docs-fold-caret { display: none; }
+#docs-fold:disabled { cursor: default; }
 
 /* Scrollbar: a thin bar instead of the OS default look. (WebView2 and WKWebView both use webkit pseudo-elements.
    Using scrollbar-width/scrollbar-color together makes Chromium ignore the rules below, so they are not used.) */

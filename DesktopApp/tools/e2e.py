@@ -176,9 +176,14 @@ try:
        "document.getElementById('settings-form').requestSubmit()", server)
     wait("document.getElementById('conn').textContent.includes('Connected')", "connected after save")
     # Linux keeps the OS title bar (the custom bar is only for Windows and macOS, or the AIRIS_TITLEBAR imitation below)
-    wait("document.getElementById('titlebar').hidden && !document.documentElement.dataset.titlebar", "Linux: OS title bar kept, no custom bar")
+    # The app's bar stays on Linux but shows only the Chat and Docs tabs (no name, no window buttons)
+    wait("!document.getElementById('titlebar').hidden && document.documentElement.dataset.titlebar === 'native'"
+         " && getComputedStyle(document.querySelector('#titlebar .tb-title')).display === 'none'"
+         " && document.getElementById('tb-controls').hidden && document.querySelectorAll('#tabs [role=tab]').length === 2"
+         " && document.getElementById('tab-chat').getAttribute('aria-selected') === 'true'", "Linux: OS title bar kept, bar shows only the tabs, Chat selected")
+    shot("tabs-native")
     # Update: downloads and verifies the new version 9.9.9; the restart button is in Settings. On Linux the files are not actually replaced, so a notice appears.
-    wait("document.getElementById('update-current').textContent === '0.1.19'", "Settings shows current version 0.1.19")
+    wait("document.getElementById('update-current').textContent === '0.1.20'", "Settings shows current version 0.1.20")
     wait("document.getElementById('open-settings').classList.contains('has-update')", "a dot on the Settings button")
     js("document.getElementById('open-settings').click()")
     wait("document.getElementById('settings').open && !document.getElementById('update-apply').hidden && document.getElementById('update-apply').textContent === 'Restart to update to 9.9.9'", "Settings: restart button for the new version")
@@ -544,6 +549,126 @@ try:
     wait("getComputedStyle(document.getElementById('docs-pane')).position === 'relative'", "back to a wide window: side by side")
     js("document.getElementById('docs-toggle').click()")
     wait(pane_shown, "reopen docs pane")
+
+    # Top tabs: Chat (the default) and Docs. Switching keeps the chat state and the docs pane's own state.
+    tab_state = "[document.getElementById('tab-chat'), document.getElementById('tab-docs')].map(b => b.getAttribute('aria-selected')).join()"
+    wait(tab_state + " === 'true,false' && document.documentElement.dataset.tab === 'chat' && document.getElementById('tab-chat').tabIndex === 0"
+         " && document.getElementById('tab-docs').tabIndex === -1", "tabs: Chat is selected by default, and Tab reaches it")
+    js("const i = document.getElementById('input'); i.value = '보내지 않은 글'; i.dispatchEvent(new Event('input', {bubbles: true}))")
+    js(UPLOAD, [["메모.txt", list(b"memo")]])
+    wait("document.querySelectorAll('.file-chip .fsize').length === 1 && document.querySelector('.file-chip .fname').textContent === '메모.txt'",
+         "tabs: a draft attachment is waiting in the compose box", 30)
+    # Arrow keys move between the tabs and select the one reached
+    js("document.getElementById('tab-chat').focus(); document.getElementById('tab-chat').dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true, cancelable: true}))")
+    wait("document.documentElement.dataset.tab === 'docs' && document.activeElement.id === 'tab-docs'", "tabs: ArrowRight selects Docs and moves focus")
+    js("document.getElementById('tab-docs').dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowLeft', bubbles: true, cancelable: true}))")
+    wait("document.documentElement.dataset.tab === 'chat' && document.activeElement.id === 'tab-chat'", "tabs: ArrowLeft goes back to Chat")
+    # The chat-side docs pane is closed first: opening documents in Docs must not reopen it
+    js("document.getElementById('docs-pane-close').click()")
+    wait("document.getElementById('docs-pane').hidden && JSON.parse(localStorage.getItem('airis.docs')).open === false", "tabs: chat-side docs pane closed")
+    js("document.getElementById('tab-docs').click()")
+    wait("document.documentElement.dataset.tab === 'docs' && " + tab_state + " === 'false,true'", "tabs: Docs shows the documents")
+    wait("document.getElementById('main').offsetParent === null && document.getElementById('new-chat').offsetParent === null"
+         " && document.getElementById('sessions').offsetParent === null && document.getElementById('side').hidden", "tabs: conversation, list and side chat are not shown")
+    wait("(p => Math.abs(p.getBoundingClientRect().right - innerWidth) < 1 && Math.abs(p.getBoundingClientRect().left - document.getElementById('sidebar').getBoundingClientRect().right) < 1"
+         " && getComputedStyle(p).position === 'relative')(document.getElementById('docs-pane'))", "tabs: document pane fills the window beside the tree")
+    wait("document.getElementById('docs-section').getBoundingClientRect().height > innerHeight * 0.6 && getComputedStyle(document.getElementById('docs-pane-close')).display === 'none'",
+         "tabs: tree takes the sidebar height; the pane's Close is not offered")
+    tree("Airis")
+    wait(f"{title} === 'Airis' && !document.getElementById('docs-note').hidden", "tabs: a doc opens from the tree in Docs")
+    wait("JSON.parse(localStorage.getItem('airis.docs')).open === false", "tabs: opening a doc in Docs does not open the chat-side pane")
+    shot("tab-docs")
+    js("[...document.querySelectorAll('#docs-note a.wiki')].find(a=>a.textContent==='보류 문서').click()")
+    wait(f"{title} === '보류'", "tabs: a wikilink works in Docs")
+    js("document.getElementById('docs-back').click()")
+    wait(f"{title} === 'Airis'", "tabs: back works in Docs")
+    js("document.getElementById('docs-graph-btn').click()")
+    wait("!document.getElementById('docs-graph-wrap').hidden && document.getElementById('docs-canvas').width > 0"
+         " && document.getElementById('docs-graph-wrap').getBoundingClientRect().width > 600", "tabs: graph opens in Docs")
+    js("document.getElementById('docs-graph-btn').click()")
+    wait(f"{title} === 'Airis' && document.getElementById('docs-graph-wrap').hidden", "tabs: back from the graph")
+    # Chat keys and paste do nothing in Docs: no attachment appears, Ctrl+\ does not hide the pane
+    js(paste, list(png_bytes()), False)
+    time.sleep(1)
+    wait("document.querySelectorAll('.file-chip').length === 1", "tabs: a pasted picture is not attached in Docs")
+    key("Backslash", ctrlKey=True)
+    wait("document.documentElement.dataset.tab === 'docs' && !document.getElementById('docs-pane').hidden && JSON.parse(localStorage.getItem('airis.docs')).open === false",
+         "tabs: Ctrl+\\ does nothing in Docs")
+    # Back in Chat: the draft and the attachment are kept, the scroll position too, and the closed pane stays closed
+    js("document.getElementById('tab-chat').click()")
+    wait(tab_state + " === 'true,false' && document.getElementById('input').value === '보내지 않은 글' && document.querySelectorAll('.file-chip .fsize').length === 1"
+         " && document.getElementById('docs-pane').hidden", "tabs: Chat keeps the draft text and the attachment")
+    shot("tab-chat")
+    js("window.__pad = document.createElement('div'); __pad.style.height = '3000px'; document.getElementById('chat').append(__pad);"
+       "document.getElementById('scroll').scrollTop = 400")
+    wait("document.getElementById('scroll').scrollTop === 400", "tabs: the conversation can scroll")
+    js("document.getElementById('tab-docs').click()")
+    js("document.getElementById('tab-chat').click()")
+    wait("document.getElementById('scroll').scrollTop === 400", "tabs: Chat keeps its scroll position")
+    js("__pad.remove()")
+    # Reopening the chat-side pane from Chat, then Usage from Docs (brings Chat back and shows usage)
+    js("document.getElementById('docs-toggle').click()")
+    wait(pane_shown + " && JSON.parse(localStorage.getItem('airis.docs')).open === true", "chat-side docs pane opens again")
+    js("document.getElementById('tab-docs').click()")
+    wait("document.documentElement.dataset.tab === 'docs' && " + pane_shown, "Docs shows the pane with the chat-side pane open too")
+    js("document.getElementById('open-usage').click()")
+    wait("document.documentElement.dataset.tab === 'chat' && !document.getElementById('usage').hidden && document.getElementById('docs-pane').hidden",
+         "tabs: Usage from Docs brings Chat back and shows the usage screen")
+    js("document.getElementById('open-usage').click()")
+    wait("document.getElementById('usage').hidden && !document.getElementById('scroll').hidden && " + pane_shown, "tabs: Usage closes again, the pane is back")
+    # Closing every doc tab shows the placeholder; a doc is opened again from the tree
+    js("document.getElementById('tab-docs').click()")
+    js("[...document.querySelectorAll('#docs-tabs .side-tab-x')].forEach(x => x.click())")
+    wait("document.getElementById('docs-placeholder').textContent === 'Pick a doc.' && !document.getElementById('docs-placeholder').hidden", "tabs: no doc open shows 'Pick a doc.'")
+    shot("tab-docs-empty")
+    tree("Airis")
+    wait(f"{title} === 'Airis'", "tabs: a doc opens again")
+    # Narrow window (the smallest size): the Docs tab stays usable
+    wd("POST", f"/session/{sid}/window/rect", {"width": 640, "height": 440})
+    wait("(p => { const r = p.getBoundingClientRect(); return r.left >= 249 && r.right <= innerWidth + 0.5 && r.width >= 300; })(document.getElementById('docs-pane'))",
+         "narrow 640: Docs pane fits beside the tree", 20)
+    wait("(n => { const r = n.getBoundingClientRect(); return r.width >= 300 && r.right <= innerWidth + 0.5 && r.bottom <= innerHeight + 0.5; })(document.getElementById('docs-note'))",
+         "narrow 640: the note is readable")
+    wait("document.getElementById('docs-tree').getBoundingClientRect().width >= 200 && document.getElementById('docs-graph-btn').getBoundingClientRect().right <= innerWidth",
+         "narrow 640: tree and Graph button fit")
+    shot("tab-docs-narrow")
+    wd("POST", f"/session/{sid}/window/rect", {"width": win["width"], "height": win["height"]})
+    # Ctrl+N from Docs: Chat comes back with a new chat; the draft of the other conversation is still there
+    js("document.getElementById('tab-docs').click()")
+    key("KeyN", key="ㅜ", ctrlKey=True)
+    wait(tab_state + " === 'true,false' && document.getElementById('title').textContent === 'New chat' && document.getElementById('input').value === ''",
+         "tabs: Ctrl+N from Docs brings Chat back to a new chat")
+    js("[...document.querySelectorAll('#sessions .open')].find(b => b.textContent.includes('(fork) (fork)')).click()")
+    wait("document.getElementById('input').value === '보내지 않은 글' && document.querySelectorAll('.file-chip .fsize').length === 1",
+         "tabs: the draft of the other conversation comes back")
+    # A reply that is running keeps running in Docs: Esc and Ctrl+. are ignored there, and Esc in Chat stops it
+    js("document.getElementById('new-chat').click()")
+    say("느리게 해줘")
+    wait("document.getElementById('send').classList.contains('stop')", "tabs: a reply is running")
+    js("document.getElementById('tab-docs').click()")
+    key("Escape", key="Escape")
+    key("Period", ctrlKey=True)
+    time.sleep(1)
+    js("document.getElementById('tab-chat').click()")
+    wait("document.getElementById('send').classList.contains('stop')", "tabs: Esc and Ctrl+. in Docs did not stop the reply")
+    key("Escape", key="Escape")
+    wait("document.getElementById('entries').textContent.includes('Stopped') && !document.getElementById('send').classList.contains('stop')", "tabs: Esc in Chat stops it")
+    # Restart: the tab last shown is remembered (a new app process with the same settings and storage)
+    def restart():
+        global sid
+        wd("DELETE", f"/session/{sid}")
+        sid = wd("POST", "/session", {"capabilities": {"alwaysMatch": {
+            "webkitgtk:browserOptions": {"binary": str(APP), "args": ["--automation"]}}}})["sessionId"]
+        wait("document.getElementById('conn').textContent.includes('Connected')", "restarted: connected", 30)
+    js("document.getElementById('tab-docs').click()")
+    restart()
+    wait("document.documentElement.dataset.tab === 'docs' && " + tab_state + " === 'false,true'", "restart: the Docs tab is remembered")
+    js("document.getElementById('tab-chat').click()")
+    restart()
+    wait("document.documentElement.dataset.tab === 'chat' && " + tab_state + " === 'true,false'", "restart: the Chat tab is remembered")
+    # The pane was open before the restart, so it is still open (pressing Docs would close it)
+    wait(pane_shown + " && JSON.parse(localStorage.getItem('airis.docs')).open === true", "restart: chat-side docs pane still open")
+    shot("tab-chat-docs-pane")
 
     relay.kill(); relay.wait()
     wait("document.getElementById('conn').textContent.includes('Reconnecting')", "shown when the server dies")

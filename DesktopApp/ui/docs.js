@@ -20,6 +20,8 @@
   let paneWidth = saved.width;
   let dtabs = A.docTabsFrom(saved); // { tabs: [{ id, path, back }], active }
   let visible = false; // whether the pane is on screen (app.js decides through rightSlot)
+  let full = false; // the Docs tab: the pane fills the window beside the tree. Opening docs here does not change paneOpen.
+  let noteKeep = null; // { path, top }: the note's scroll position when the pane was hidden, kept for the same note
   let view = "note"; // what the pane shows: "note" or "graph"
   let sectionOpen = saved.sectionOpen;
   const expanded = new Set(saved.folders); // expanded folder paths in the tree
@@ -103,6 +105,10 @@
   // layout pass does not reload the note (and its scroll position). Callers that change the pane redraw it themselves.
   function setVisible(show) {
     const changed = show !== visible;
+    if (changed && !show) {
+      // Hiding the pane resets its scroll position, so it is remembered for the same note.
+      noteKeep = { path: $("docs-note").dataset.path || "", top: $("docs-note").scrollTop };
+    }
     visible = show;
     $("docs-pane").hidden = !show;
     $("docs-toggle").classList.toggle("on", paneOpen);
@@ -120,8 +126,16 @@
     document.dispatchEvent(new CustomEvent("docs-change", { detail: { open: paneOpen } }));
   }
 
+  // Switches between the Docs tab (full) and the chat screen. Leaving the Docs tab does not change the pane's own state.
+  function setFull(on) {
+    full = on;
+    $("docs-fold").disabled = on; // the tree is always open in the Docs tab
+    if (on && !syncedAt) sync();
+  }
+
   // Shows the pane in front of the side conversation. Opening it downloads again.
   function reveal() {
+    if (full) return; // in the Docs tab the pane is always on screen
     const was = paneOpen;
     paneOpen = true;
     save();
@@ -130,16 +144,23 @@
   }
 
   function hidePane() {
-    if (!paneOpen) return;
+    if (full || !paneOpen) return;
     paneOpen = false;
     save();
     notify();
   }
 
   // A pane that is on screen is closed; a pane that is open but covered by the side conversation is brought forward.
+  // In the Docs tab there is nothing to toggle.
   function toggle() {
+    if (full) return;
     if (paneOpen && visible) hidePane();
     else reveal();
+  }
+
+  // Shows a short message in the bar of the pane (app.js uses it for errors while the Docs tab is shown).
+  function flash(text) {
+    setMsg(text);
   }
 
   // ---- Tabs ----
@@ -457,10 +478,14 @@
     renderNote(note);
   }
 
+  // A note that is drawn again keeps its scroll position; another note starts at the top.
   function renderNote(note) {
     const box = $("docs-note");
+    const sameNote = box.dataset.path === note.path;
+    const top = noteKeep && noteKeep.path === note.path ? noteKeep.top : sameNote ? box.scrollTop : 0;
+    noteKeep = null;
     box.replaceChildren();
-    box.scrollTop = 0;
+    box.dataset.path = note.path;
     box.hidden = false;
     $("docs-graph-wrap").hidden = true;
     box.append(el("h1", "docs-title", note.title));
@@ -470,6 +495,7 @@
       else for (const n of block.n) box.append(renderNode(n));
     }
     if (!note.blocks.length) box.append(el("p", "docs-empty", "No content."));
+    box.scrollTop = top;
   }
 
   // Draws one branch of the tree into the DOM. Tags that are not allowed are kept only as plain text.
@@ -767,7 +793,7 @@
 
   // Coming back to the front downloads again while the pane or the tree is open.
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && (paneOpen || sectionOpen)) sync();
+    if (!document.hidden && (paneOpen || sectionOpen || full)) sync();
   });
 
   // Start: the saved copy is read right away; a download runs only if the tree or the pane is open.
@@ -779,7 +805,9 @@
   root.AirisDocs = {
     isOpen,
     setVisible,
+    setFull,
     toggle,
+    flash,
     sync,
     _internal: { linkInto, renderNode, when, errorText },
   };

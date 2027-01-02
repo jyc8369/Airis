@@ -336,9 +336,18 @@
     return clampDocsWidth(Math.floor((windowWidth - 250) * 0.5), windowWidth);
   }
 
+  // The top tabs: Chat (the default) and Docs. A missing or unknown saved value means Chat.
+  const VIEWS = ["chat", "docs"];
+  function parseView(text) {
+    return VIEWS.includes(text) ? text : "chat";
+  }
+
   // The document pane and the side conversation share the right-hand place. Both can be open; the one opened last is shown.
   // The usage screen hides both. Returns which of the two is on screen.
-  function rightSlot({ usage, docs, side, top }) {
+  // In the Docs tab (full) the document pane fills the place to the right of the tree, and the side conversation is hidden.
+  // The usage screen and the pane's own open state do not apply there.
+  function rightSlot({ usage, docs, side, top, full }) {
+    if (full) return { docs: true, side: false };
     if (usage) return { docs: false, side: false };
     const showDocs = !!docs && (top === "docs" || !side);
     return { docs: showDocs, side: !!side && !showDocs };
@@ -420,7 +429,7 @@
   root.Airis = {
     createStore, isSendKey, choices, apiBlockText, parseSlash,
     createSide, clampSideWidth, defaultSideWidth, SIDE_NARROW,
-    clampDocsWidth, defaultDocsWidth, rightSlot,
+    clampDocsWidth, defaultDocsWidth, rightSlot, parseView,
     docTabsFrom, docTabsSaved, docTabOpen, docTabClose, docTabNavigate, docTabBack, parseDocsSaved,
     contextPercent, contextLevel, contextRows, agentElapsed, agentStateLabel, runningAgentCount,
     attachmentProblem, attachmentKind, attachmentExtension, formatBytes, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES,
