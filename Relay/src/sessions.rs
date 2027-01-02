@@ -92,6 +92,7 @@ pub enum Engine {
 
 #[derive(Debug, Clone)]
 pub struct Options {
+    pub relay_url: Option<String>,
     /// Where one `<id>.json` is kept per conversation.
     pub dir: PathBuf,
     /// The CLI's working folder.
@@ -123,6 +124,7 @@ impl Options {
     pub fn new(dir: impl Into<PathBuf>, cwd: impl Into<PathBuf>) -> Self {
         let dir = dir.into();
         Options {
+            relay_url: None,
             attachments: dir.join("attachments"),
             dir,
             cwd: cwd.into(),
@@ -175,6 +177,10 @@ pub struct Info {
     pub context: Option<Context>,
     /// This conversation's sub-agents. Cleared when the task ends.
     pub agents: Vec<AgentInfo>,
+    #[serde(skip_serializing_if = "VecDeque::is_empty")]
+    pub queued: VecDeque<Queued>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub queue_paused: bool,
 }
 
 /// Context window usage. `used` is the input tokens of the last model call. `window` is the window size reported by the CLI.
@@ -369,7 +375,9 @@ type Reply<T> = oneshot::Sender<T>;
 enum Request {
     Create(Engine, Option<String>, Option<String>, Option<String>, Reply<Result<Info, Error>>),
     List(Reply<Vec<Info>>),
-    Send(Id, String, Vec<Stored>, Reply<Result<(), Error>>),
+    Send(Id, String, Vec<Stored>, bool, Reply<Result<Option<String>, Error>>),
+    AgentFile(String, String, Vec<u8>, Reply<Result<Attached, Error>>),
+    QueueAction(Id, String, bool, Reply<Result<(), Error>>),
     Update(Id, Option<String>, Option<bool>, Reply<Result<Info, Error>>),
     Compact(Id, Reply<Result<(), Error>>),
     Interrupt(Id, Reply<Result<(), Error>>),
@@ -386,6 +394,8 @@ enum Request {
 /// A handle that is cheap to clone. When all of them are dropped, the adapter is closed and it ends.
 #[derive(Clone)]
 pub struct Manager {
+    /// The state folder (`Options::dir`). Other state, such as boards, is kept beside the conversation files.
+    dir: PathBuf,
     requests: mpsc::UnboundedSender<Request>,
     notices: broadcast::WeakSender<Notice>,
     store: Store,
@@ -405,8 +415,10 @@ impl Manager {
         let (notices, _) = broadcast::channel(1024);
         let weak = notices.downgrade();
         let ask_limit = options.ask_limit;
+        let dir = options.dir.clone();
         let core = Core {
             options,
+            store: store.clone(),
             starter: starter.clone(),
             last_id: seen.max(conversations.keys().copied().max().unwrap_or(0)),
             conversations,
@@ -419,6 +431,7 @@ impl Manager {
         };
         tokio::spawn(core.run(request_rx, internal_rx));
         Ok(Manager {
+            dir,
             requests,
             notices: weak,
             store,
@@ -456,12 +469,23 @@ impl Manager {
 
     /// The same as `send`. `attachments` are the numbers returned by `upload`.
     pub async fn send_with_files(&self, id: Id, text: impl Into<String>, attachments: Vec<String>) -> Result<(), Error> {
-        let text = text.into();
+        self.send_message(id, text.into(), attachments, false).await.map(|_| ())
+    }
+
+    pub async fn send_message(&self, id: Id, text: String, attachments: Vec<String>, queue: bool) -> Result<Option<String>, Error> {
         if attachments.len() > MAX_FILES {
             return Err(Error::TooMany);
         }
         let files = self.resolve(attachments).await?;
-        self.ask(|r| Request::Send(id, text, files, r)).await?
+        self.ask(|r| Request::Send(id, text, files, queue, r)).await?
+    }
+
+    pub async fn agent_file(&self, token: String, name: String, data: Vec<u8>) -> Result<Attached, Error> {
+        self.ask(|r| Request::AgentFile(token, name, data, r)).await?
+    }
+
+    pub async fn queue_action(&self, id: Id, qid: String, send: bool) -> Result<(), Error> {
+        self.ask(|r| Request::QueueAction(id, qid, send, r)).await?
     }
 
     /// Saves the file and returns its number. Empty files and files that are too large are not accepted.
@@ -586,6 +610,11 @@ impl Manager {
         self.ask(Request::Busy).await
     }
 
+    /// The state folder given in `Options::dir`.
+    pub fn state_dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// If it falls behind (`Lagged`), it reads `history` again.
     pub fn subscribe(&self) -> Result<broadcast::Receiver<Notice>, Error> {
         self.notices.upgrade().map(|s| s.subscribe()).ok_or(Error::Closed)
@@ -646,8 +675,16 @@ struct Point {
     cursor: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Queued {
+    pub id: String,
+    pub text: String,
+    pub attachments: Vec<Attached>,
+    pub created: u64,
+}
+
 /// What is kept in one file.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Saved {
     id: Id,
     title: String,
@@ -660,6 +697,10 @@ struct Saved {
     busy: bool,
     interrupted: bool,
     history: VecDeque<Entry>,
+    #[serde(default)]
+    queued: VecDeque<Queued>,
+    #[serde(default)]
+    queue_paused: bool,
     #[serde(default)]
     archived: bool,
     #[serde(default)]
@@ -710,6 +751,7 @@ struct Conversation {
     live: Option<u64>,
     retried: bool,
     partial: String,
+    reply_files: Vec<Attached>,
     status: Option<String>,
     /// The last status that was reported.
     announced: State,
@@ -723,6 +765,10 @@ struct Conversation {
 
 impl Conversation {
     fn new(mut saved: Saved) -> Self {
+        // Held messages wait for the owner after a restart: the queue starts paused.
+        if !saved.queued.is_empty() {
+            saved.queue_paused = true;
+        }
         // A sub-agent that ended after being saved cannot be left unfinished (the process has changed).
         let updated = saved.updated;
         for agent in saved.agents.iter_mut().filter(|a| a.state == AgentState::Running) {
@@ -739,6 +785,7 @@ impl Conversation {
             live: None,
             retried: false,
             partial: String::new(),
+            reply_files: Vec::new(),
             status: None,
             announced: State::Idle,
             work: VecDeque::new(),
@@ -752,10 +799,14 @@ impl Conversation {
     fn state(&self) -> State {
         match self.turn {
             Turn::Sent { .. } | Turn::Running { .. } => State::Running,
-            _ if !self.queue.is_empty() => State::Queued,
+            _ if !self.queue.is_empty() || self.held_active() => State::Queued,
             _ if self.saved.interrupted => State::Interrupted,
             _ => State::Idle,
         }
+    }
+
+    fn held_active(&self) -> bool {
+        !self.saved.queue_paused && !self.saved.queued.is_empty()
     }
 
     fn info(&self) -> Info {
@@ -777,6 +828,8 @@ impl Conversation {
                 updated: u.updated,
             }),
             agents: self.saved.agents.clone(),
+            queued: s.queued.clone(),
+            queue_paused: s.queue_paused && !s.queued.is_empty(),
         }
     }
 
@@ -925,6 +978,7 @@ impl Conversation {
 
 /// An adapter that is starting, running, or closing. It takes up the limit until it is gone.
 struct Slot {
+    send_token: Option<String>,
     conversation: Id,
     engine: Engine,
     task: JoinHandle<()>,
@@ -971,6 +1025,7 @@ async fn drive(epoch: u64, starting: Starting, limit: Duration, tx: mpsc::Unboun
 
 struct Core {
     options: Options,
+    store: Store,
     starter: Starter,
     conversations: HashMap<Id, Conversation>,
     slots: HashMap<u64, Slot>,
@@ -1051,8 +1106,14 @@ impl Core {
                 all.sort_by_key(|i| std::cmp::Reverse((i.updated, i.id)));
                 let _ = reply.send(all);
             }
-            Request::Send(id, text, files, reply) => {
-                let _ = reply.send(self.send(id, text, files));
+            Request::Send(id, text, files, queue, reply) => {
+                let _ = reply.send(self.send(id, text, files, queue, None));
+            }
+            Request::AgentFile(token, name, data, reply) => {
+                let _ = reply.send(self.agent_file(&token, &name, &data));
+            }
+            Request::QueueAction(id, qid, send, reply) => {
+                let _ = reply.send(self.queue_action(id, &qid, send));
             }
             Request::Update(id, title, archived, reply) => {
                 let _ = reply.send(self.update(id, title, archived));
@@ -1114,6 +1175,8 @@ impl Core {
             next_seq: 1,
             busy: false,
             interrupted: false,
+            queued: VecDeque::new(),
+            queue_paused: false,
             history: VecDeque::new(),
             archived: false,
             usage: None,
@@ -1130,17 +1193,50 @@ impl Core {
         Ok(info)
     }
 
-    fn send(&mut self, id: Id, text: String, files: Vec<Stored>) -> Result<(), Error> {
+    /// Accepts a message. With `queue`, it is held when a turn is running, when something is queued, or when messages are
+    /// already held. A plain message also joins the held list when there is one, so the order is kept. `now` is the id of a held
+    /// message that is sent now: it leaves the held list and goes to the CLI (into the running turn if one runs).
+    /// Returns the id of the message when it is still held.
+    fn send(&mut self, id: Id, text: String, files: Vec<Stored>, queue: bool, now: Option<&str>) -> Result<Option<String>, Error> {
         let blank = text.trim().is_empty();
         if (blank && files.is_empty()) || text.chars().count() > MAX_TEXT {
             return Err(Error::Invalid);
         }
         let c = self.conversations.get_mut(&id).ok_or(Error::NotFound)?;
+        let free = matches!(c.turn, Turn::None) && c.queue.is_empty() && c.stopping.is_none();
+        if now.is_none() && (!c.saved.queued.is_empty() || (queue && !free)) {
+            if c.saved.queued.len() >= MAX_QUEUE {
+                return Err(Error::Full);
+            }
+            let qid = attachments::random_id().map_err(|_| Error::Storage)?;
+            let before = c.saved.clone();
+            c.saved.queued.push_back(Queued {
+                id: qid.clone(),
+                text,
+                attachments: files.into_iter().map(|f| f.file).collect(),
+                created: now_ms(),
+            });
+            // A new message resumes a paused queue.
+            c.saved.queue_paused = false;
+            if save(&self.options.dir, &c.saved).is_err() {
+                c.saved = before;
+                return Err(Error::Storage);
+            }
+            let info = c.info();
+            self.notify(id, Update::Changed(info));
+            self.deliver(id);
+            let held = self.conversations.get(&id).is_some_and(|c| c.saved.queued.iter().any(|q| q.id == qid));
+            return Ok(held.then_some(qid));
+        }
         if c.waiting() >= MAX_QUEUE {
             return Err(Error::Full);
         }
+        let before = c.saved.clone();
+        if let Some(now) = now {
+            c.saved.queued.retain(|q| q.id != now);
+        }
+        c.saved.queue_paused = false;
         let s = &mut c.saved;
-        let before = (s.history.clone(), s.next_seq, s.busy, s.interrupted, s.title.clone(), s.updated);
         let untitled = s.title.is_empty();
         if untitled {
             let first = if blank { files[0].file.name.as_str() } else { text.trim() };
@@ -1151,7 +1247,7 @@ impl Core {
         let entry = c.add_entry(Role::User, text.clone(), (true, false, None), attached, (Vec::new(), 0));
         let s = &mut c.saved;
         if save(&self.options.dir, s).is_err() {
-            (s.history, s.next_seq, s.busy, s.interrupted, s.title, s.updated) = before;
+            *s = before;
             return Err(Error::Storage);
         }
         if c.queue.is_empty() {
@@ -1169,9 +1265,71 @@ impl Core {
         c.queue.push_back(Job::Say(cli));
         let info = c.info();
         self.notify(id, Update::Message(entry));
-        if untitled {
+        if untitled || now.is_some() || before.queue_paused {
             self.notify(id, Update::Changed(info));
         }
+        Ok(None)
+    }
+
+    /// The stored files of a held message. `None` if one of them is gone.
+    fn held_files(&self, item: &Queued) -> Option<Vec<Stored>> {
+        item.attachments.iter().map(|f| self.store.get(&f.id)).collect()
+    }
+
+    /// Sends the first held message when the conversation is free and the queue is not paused. It then becomes a normal message.
+    /// If that fails, the queue is paused so that it is not retried on every event.
+    fn deliver(&mut self, id: Id) {
+        let Some(c) = self.conversations.get(&id) else {
+            return;
+        };
+        let free = matches!(c.turn, Turn::None) && c.queue.is_empty() && c.stopping.is_none();
+        if !free || c.saved.queue_paused {
+            return;
+        }
+        let Some(item) = c.saved.queued.front().cloned() else {
+            return;
+        };
+        let result = match self.held_files(&item) {
+            Some(files) => self.send(id, item.text, files, false, Some(&item.id)),
+            None => Err(Error::MissingFile),
+        };
+        if result.is_err() {
+            self.pause(id);
+        }
+    }
+
+    /// Pauses the held messages. Saves and reports only when the pause changes.
+    fn pause(&mut self, id: Id) {
+        let Some(c) = self.conversations.get_mut(&id) else {
+            return;
+        };
+        if c.saved.queued.is_empty() || c.saved.queue_paused {
+            return;
+        }
+        c.saved.queue_paused = true;
+        let info = c.info();
+        self.persist(id);
+        self.notify(id, Update::Changed(info));
+    }
+
+    /// Removes a held message (`send` false), or sends it now (`send` true).
+    fn queue_action(&mut self, id: Id, qid: &str, send: bool) -> Result<(), Error> {
+        let c = self.conversations.get(&id).ok_or(Error::NotFound)?;
+        let item = c.saved.queued.iter().find(|q| q.id == qid).cloned().ok_or(Error::NotFound)?;
+        if send {
+            let files = self.held_files(&item).ok_or(Error::MissingFile)?;
+            return self.send(id, item.text, files, false, Some(qid)).map(|_| ());
+        }
+        let c = self.conversations.get_mut(&id).ok_or(Error::NotFound)?;
+        let before = c.saved.clone();
+        c.saved.queued.retain(|q| q.id != qid);
+        c.saved.queue_paused &= !c.saved.queued.is_empty();
+        if save(&self.options.dir, &c.saved).is_err() {
+            c.saved = before;
+            return Err(Error::Storage);
+        }
+        let info = c.info();
+        self.notify(id, Update::Changed(info));
         Ok(())
     }
 
@@ -1213,7 +1371,7 @@ impl Core {
         if c.saved.engine != Engine::Claude {
             return Err(Error::Unsupported);
         }
-        if !matches!(c.turn, Turn::None) || !c.queue.is_empty() {
+        if !matches!(c.turn, Turn::None) || !c.queue.is_empty() || !c.saved.queued.is_empty() {
             return Err(Error::Busy);
         }
         self.ticket += 1;
@@ -1226,6 +1384,8 @@ impl Core {
 
     fn interrupt(&mut self, id: Id) -> Result<(), Error> {
         let grace = self.options.interrupt_grace;
+        // Held messages stay and the queue pauses until the user sends something new or calls `send`.
+        self.pause(id);
         let c = self.conversations.get_mut(&id).ok_or(Error::NotFound)?;
         let dropped = !c.queue.is_empty();
         c.queue.clear();
@@ -1297,7 +1457,7 @@ impl Core {
         effort: Option<String>,
     ) -> Result<Info, Error> {
         let c = self.conversations.get_mut(&id).ok_or(Error::NotFound)?;
-        if !matches!(c.turn, Turn::None) || !c.queue.is_empty() {
+        if !matches!(c.turn, Turn::None) || !c.queue.is_empty() || !c.saved.queued.is_empty() {
             return Err(Error::Busy);
         }
         let s = &mut c.saved;
@@ -1361,6 +1521,8 @@ impl Core {
             next_seq,
             busy: false,
             interrupted: false,
+            queued: VecDeque::new(),
+            queue_paused: false,
             history,
             archived: false,
             usage: None,
@@ -1391,6 +1553,7 @@ impl Core {
             return Err(Error::Busy);
         }
         let config = Config {
+            send: None,
             bin: self.options.bin(s.engine),
             cwd: self.options.cwd.clone(),
             session_id: session,
@@ -1608,6 +1771,12 @@ impl Core {
         let Some(c) = self.conversations.get_mut(&id) else {
             return;
         };
+        // A failed turn pauses the held messages. A stop does not: interrupt paused them already, and a message sent since then has resumed them.
+        if !done.ok && !done.stopped && !c.saved.queued.is_empty() {
+            c.saved.queue_paused = true;
+        }
+        // Push notifications wait while held messages are still to run, and are sent when the queue drains or pauses.
+        let notify = notify && (c.saved.queued.is_empty() || c.saved.queue_paused);
         let engine = c.saved.engine;
         let partial = std::mem::take(&mut c.partial);
         if done.text.is_empty() && !done.ok {
@@ -1640,7 +1809,8 @@ impl Core {
             error: error.clone(),
         });
         let work = (c.work.drain(..).collect(), std::mem::take(&mut c.work_dropped));
-        let entry = c.add_entry(Role::Assistant, done.text.clone(), (done.ok, done.stopped, error), Vec::new(), work);
+        let files = std::mem::take(&mut c.reply_files);
+        let entry = c.add_entry(Role::Assistant, done.text.clone(), (done.ok, done.stopped, error), files, work);
         if let Err(e) = prune_work(&self.options.dir, self.options.work_budget, id, &c.saved.history) {
             eprintln!("대화 {id} 작업 기록 정리 실패: {}", e.kind());
         }
@@ -1687,6 +1857,10 @@ impl Core {
 
     /// Hands over queued messages and, if needed, starts an adapter or closes an idle one. Looks at them in the order they were waiting.
     fn pump(&mut self) {
+        let held: Vec<Id> = self.conversations.values().filter(|c| !c.saved.queued.is_empty()).map(|c| c.saved.id).collect();
+        for id in held {
+            self.deliver(id);
+        }
         let mut waiting: Vec<(u64, Id)> = self
             .conversations
             .values()
@@ -1711,6 +1885,27 @@ impl Core {
         }
     }
 
+    fn agent_file(&mut self, token: &str, name: &str, data: &[u8]) -> Result<Attached, Error> {
+        let (epoch, slot) = self.slots.iter().find(|(_, slot)| slot.send_token.as_deref() == Some(token))
+            .ok_or(Error::Invalid)?;
+        let c = self.conversations.get_mut(&slot.conversation).ok_or(Error::NotFound)?;
+        if c.live != Some(*epoch) || !matches!(c.turn, Turn::Running { .. } | Turn::Sent { .. }) || slot.closing.is_some() {
+            return Err(Error::Busy);
+        }
+        if c.reply_files.len() >= MAX_FILES {
+            return Err(Error::TooMany);
+        }
+        if data.is_empty() {
+            return Err(Error::Invalid);
+        }
+        if data.len() > MAX_BYTES {
+            return Err(Error::TooLarge);
+        }
+        let file = self.store.put(name, data).map_err(|_| Error::Storage)?;
+        c.reply_files.push(file.clone());
+        Ok(file)
+    }
+
     fn start(&mut self, id: Id) {
         let Some(c) = self.conversations.get_mut(&id) else {
             return;
@@ -1722,7 +1917,22 @@ impl Core {
             (None, Some(source)) => (Some(source.session.clone()), true, Some(source.at.clone())),
             (None, None) => (None, false, None),
         };
+        let send = self.options.relay_url.as_ref().and_then(|url| {
+            Some(crate::adapter::SendContext {
+                url: url.clone(),
+                token: attachments::random_id().ok()?,
+                state: std::path::absolute(&self.options.dir).ok()?,
+                attachments: std::path::absolute(&self.options.attachments).ok()?,
+            })
+        });
+        let send_token = send.as_ref().map(|s| s.token.clone());
+        let prompt = if send.is_some() {
+            Some(format!("{}\n{}", self.options.prompt.as_deref().unwrap_or(""), crate::adapter::SEND_GUIDANCE).into())
+        } else {
+            self.options.prompt.clone()
+        };
         let config = Config {
+            send,
             bin: self.options.bin(engine),
             cwd: self.options.cwd.clone(),
             session_id,
@@ -1731,7 +1941,7 @@ impl Core {
             ephemeral: false,
             model: c.saved.model.clone(),
             effort: c.saved.effort.clone(),
-            prompt: self.options.prompt.clone(),
+            prompt,
         };
         self.epoch += 1;
         let epoch = self.epoch;
@@ -1749,6 +1959,7 @@ impl Core {
         self.slots.insert(
             epoch,
             Slot {
+                send_token,
                 conversation: id,
                 engine,
                 task,

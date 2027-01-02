@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use airis_relay::access;
 use airis_relay::api::{self, Config};
+use airis_relay::delegate;
 use airis_relay::models::Sources;
 use airis_relay::serve;
 use airis_relay::push::{Endpoints, Push};
@@ -86,6 +87,7 @@ async fn run() -> Result<(), String> {
         .map_err(|e| format!("푸시 기기 목록을 열 수 없습니다: {state}: {e}"))?;
     let mut options = Options::new(&state, &cwd);
     options.prompt = prompt;
+    options.relay_url = Some(format!("http://{}", listener.local_addr().map_err(|e| e.to_string())?));
     let notifier = push.clone();
     options.finished = Some(Finished(Arc::new(move |ended| notifier.finished(ended))));
     let manager = Manager::open(options, adapters()).map_err(|e| format!("상태 폴더 {state}: {e}"))?;
@@ -96,6 +98,7 @@ async fn run() -> Result<(), String> {
         apk: var("AIRIS_RELAY_APK", "/var/lib/airis-relay/airis.apk").into(),
         updates: var("AIRIS_UPDATES_DIR", "/root/Airis/Relay/dist/updates").into(),
         vault: var("AIRIS_VAULT", "/root/Airis/Airis-Vault").into(),
+        delegate: var("AIRIS_DELEGATE_SOCKET", delegate::DEFAULT_SOCKET).into(),
         stop: stopped,
         models: Sources::new(cwd),
         push,

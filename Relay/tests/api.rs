@@ -99,6 +99,7 @@ fn rig_with(starter: Starter) -> Rig {
         apk: dir.join("airis.apk"),
         updates: dir.join("updates"),
         vault: dir.join("vault"),
+        delegate: dir.join("delegate.sock"),
         stop: stopped,
         models,
         push: Push::open(&dir.join("push"), None, None, Endpoints::default()).unwrap(),
@@ -729,3 +730,96 @@ async fn work_is_streamed_as_summaries_and_detail_is_a_route() {
     assert_eq!((status, error["error"].as_str()), (StatusCode::NOT_FOUND, Some("not_found")));
 }
 
+
+/// An adapter whose turn does not end by itself: it stops only when interrupted.
+fn hanging() -> Starter {
+    Arc::new(|_, _| {
+        Box::pin(async {
+            let (commands, mut command_rx) = mpsc::unbounded_channel();
+            let (tx, events) = mpsc::unbounded_channel();
+            tokio::spawn(async move {
+                while let Some(command) = command_rx.recv().await {
+                    match command {
+                        Command::Send(_) => {
+                            let _ = tx.send(Event::TurnStarted);
+                        }
+                        Command::Interrupt => {
+                            let _ = tx.send(Event::Done(Box::new(Done { stopped: true, ..Done::default() })));
+                        }
+                        _ => break,
+                    }
+                }
+            });
+            Ok(Handle { commands, events })
+        })
+    })
+}
+
+/// The conversation's info as the server now sees it, once `until` holds.
+async fn info_when(rig: &Rig, path: &str, until: impl Fn(&Value) -> bool) -> Value {
+    timeout(WAIT, async {
+        loop {
+            let (_, body) = rig.call("GET", path, "").await;
+            if until(&body["info"]) {
+                return body["info"].clone();
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("state not reached")
+}
+
+#[tokio::test]
+async fn held_messages_over_http() {
+    let rig = rig_with(hanging());
+    let id = rig.create().await;
+    let path = format!("/v1/conversations/{id}");
+    let messages = format!("{path}/messages");
+    let (status, body) = rig.call("POST", &messages, r#"{"text":"go"}"#).await;
+    assert_eq!((status, body), (StatusCode::OK, json!({"ok": true})));
+
+    // Held: the response names it, and the conversation lists it.
+    let (status, body) = rig.call("POST", &messages, r#"{"text":"later","queue":true}"#).await;
+    assert_eq!(status, StatusCode::OK);
+    let first = body["queued"].as_str().unwrap().to_string();
+    assert_eq!((body["ok"].clone(), first.len()), (json!(true), 32));
+    let (_, body) = rig.call("POST", &messages, r#"{"text":"next","queue":true}"#).await;
+    let second = body["queued"].as_str().unwrap().to_string();
+    let info = info_when(&rig, &path, |i| i["queued"].as_array().is_some_and(|q| q.len() == 2)).await;
+    assert_eq!((info["queued"][0]["id"].clone(), info["queued"][0]["text"].clone()), (json!(first), json!("later")));
+    assert!(info["queued"][0]["created"].is_u64() && info["queued"][0]["attachments"].is_array());
+    assert!(info.get("queue_paused").is_none(), "{info}");
+    let (_, history) = rig.call("GET", &path, "").await;
+    assert!(history["entries"].as_array().unwrap().iter().all(|e| e["text"] != "later"));
+
+    // Unknown message or conversation: 404.
+    let unknown = format!("{path}/queue/{}", "0".repeat(32));
+    assert_eq!(rig.call("DELETE", &unknown, "").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(rig.call("POST", &format!("{path}/queue/nope/send"), "").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(rig.call("DELETE", &format!("/v1/conversations/999/queue/{first}"), "").await.0, StatusCode::NOT_FOUND);
+
+    // Remove one.
+    let (status, body) = rig.call("DELETE", &format!("{path}/queue/{first}"), "").await;
+    assert_eq!((status, body), (StatusCode::OK, json!({"ok": true})));
+
+    // Interrupt keeps the held message and pauses the queue.
+    assert_eq!(rig.call("POST", &format!("{path}/interrupt"), "").await.0, StatusCode::OK);
+    let paused = info_when(&rig, &path, |i| i["queue_paused"] == json!(true)).await;
+    assert_eq!(paused["queued"][0]["id"], json!(second));
+
+    // Sending one now resumes the queue and sends it at once.
+    let (status, body) = rig.call("POST", &format!("{path}/queue/{second}/send"), "").await;
+    assert_eq!((status, body), (StatusCode::OK, json!({"ok": true})));
+    let resumed = info_when(&rig, &path, |i| i.get("queued").is_none()).await;
+    assert!(resumed.get("queue_paused").is_none());
+    assert_eq!(resumed["state"], "running");
+
+    // Twenty are held while the turn runs; the 21st is refused.
+    for i in 0..20 {
+        let (status, body) = rig.call("POST", &messages, &json!({"text": format!("m{i}"), "queue": true}).to_string()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let (status, body) = rig.call("POST", &messages, r#"{"text":"21st","queue":true}"#).await;
+    assert_eq!((status, body["error"].as_str()), (StatusCode::TOO_MANY_REQUESTS, Some("full")));
+}

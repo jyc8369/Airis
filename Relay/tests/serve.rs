@@ -48,6 +48,7 @@ async fn rig() -> Rig {
         apk: dir.join("airis.apk"),
         updates: dir.join("updates"),
         vault: dir.join("vault"),
+        delegate: dir.join("delegate.sock"),
         stop: stopped,
         models: Sources::new(&dir),
         push: Push::open(&dir.join("push"), None, None, Endpoints::default()).unwrap(),

@@ -936,3 +936,365 @@ async fn grok_files_are_left_alone_and_other_conversations_load() {
     assert_eq!(std::fs::read(&grok_tmp_file).unwrap(), tmp_before);
     assert!(std::fs::read_to_string(&mixed_file).unwrap().contains("\"engine\":\"claude\""));
 }
+
+/// Waits until a user message with this text is announced for the conversation.
+async fn user_message(r: &mut Rig, id: Id, text: &str) -> Entry {
+    timeout(WAIT, async {
+        loop {
+            let n = r.notices.recv().await.unwrap();
+            if let (true, Update::Message(e)) = (n.id == id, n.update)
+                && e.role == Role::User
+                && e.text == text
+            {
+                return e;
+            }
+        }
+    })
+    .await
+    .expect("no message")
+}
+
+async fn held(r: &Rig, id: Id) -> Vec<String> {
+    r.manager.history(id, 0).await.unwrap().info.queued.iter().map(|q| q.text.clone()).collect()
+}
+
+#[tokio::test]
+async fn held_message_waits_for_the_running_turn_then_becomes_a_normal_message() {
+    let mut r = rig();
+    let (id, mut f) = r.running().await;
+    let qid = r.manager.send_message(id, "later".into(), Vec::new(), true).await.unwrap().expect("held");
+    let snap = r.manager.history(id, 0).await.unwrap();
+    assert_eq!((snap.info.queued.len(), snap.info.queued[0].id.as_str()), (1, qid.as_str()));
+    assert_eq!(snap.info.queued[0].text, "later");
+    assert!(snap.info.queued[0].created > 0);
+    assert!(snap.entries.iter().all(|e| e.text != "later"), "held text is not in the history");
+    // The running turn is the state; held messages also count as working (see the status test).
+    assert_eq!(snap.info.state, State::Running);
+    assert!(!snap.info.queue_paused);
+    assert_eq!(r.manager.busy().await.unwrap(), 1);
+
+    f.quiet().await; // Not handed to the CLI while the turn runs.
+    f.done("first");
+    r.done(id).await;
+    assert_eq!(f.sent().await, "later");
+    user_message(&mut r, id, "later").await;
+    assert!(held(&r, id).await.is_empty());
+    f.turn("second");
+    r.done(id).await;
+    f.quiet().await;
+}
+
+#[tokio::test]
+async fn held_messages_count_as_working_for_status() {
+    let mut r = rig();
+    let (id, mut f) = r.running().await;
+    r.manager.send_message(id, "a".into(), Vec::new(), true).await.unwrap().unwrap();
+    // When the first turn ends, the held message starts at once, so the conversation is running again and counts as busy.
+    assert_eq!(r.manager.busy().await.unwrap(), 1);
+    f.emit(Event::Done(Box::new(Done { ok: true, text: "1".into(), ..Done::default() })));
+    r.done(id).await;
+    assert_eq!(f.sent().await, "a");
+    f.quiet().await;
+    assert_eq!(r.state(id).await, State::Running);
+    f.done("2");
+    r.done(id).await;
+    assert_eq!(r.manager.busy().await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn held_messages_run_one_turn_each_in_order() {
+    let mut r = rig();
+    let (id, mut f) = r.running().await;
+    r.manager.send_message(id, "a".into(), Vec::new(), true).await.unwrap().unwrap();
+    r.manager.send_message(id, "b".into(), Vec::new(), true).await.unwrap().unwrap();
+    f.done("1");
+    r.done(id).await;
+    assert_eq!(f.sent().await, "a");
+    f.quiet().await; // `b` waits for the turn of `a`.
+    f.turn("2");
+    r.done(id).await;
+    assert_eq!(f.sent().await, "b");
+    f.turn("3");
+    r.done(id).await;
+    f.quiet().await;
+    assert_eq!(r.state(id).await, State::Idle);
+}
+
+#[tokio::test]
+async fn plain_message_joins_the_held_line_so_order_is_kept() {
+    let mut r = rig();
+    let (id, mut f) = r.running().await;
+    assert!(r.manager.send_message(id, "a".into(), Vec::new(), true).await.unwrap().is_some());
+    // No `queue` flag, but something is held: it is held too and does not steer the running turn.
+    assert!(r.manager.send_message(id, "b".into(), Vec::new(), false).await.unwrap().is_some());
+    assert_eq!(held(&r, id).await, ["a", "b"]);
+    f.quiet().await;
+    f.done("1");
+    r.done(id).await;
+    assert_eq!(f.sent().await, "a");
+}
+
+#[tokio::test]
+async fn queue_flag_on_an_idle_conversation_is_a_normal_send() {
+    let mut r = rig();
+    let id = r.new_conversation().await;
+    assert_eq!(r.manager.send_message(id, "now".into(), Vec::new(), true).await.unwrap(), None);
+    let mut f = r.fake().await;
+    assert_eq!(f.sent().await, "now");
+    assert!(held(&r, id).await.is_empty());
+}
+
+#[tokio::test]
+async fn plain_message_still_steers_the_running_turn_when_nothing_is_held() {
+    let mut r = rig();
+    let (id, mut f) = r.running().await;
+    assert_eq!(r.manager.send_message(id, "steer".into(), Vec::new(), false).await.unwrap(), None);
+    assert_eq!(f.sent().await, "steer");
+}
+
+#[tokio::test]
+async fn interrupt_keeps_held_messages_and_pauses_until_a_new_message() {
+    let mut r = rig();
+    let (id, mut f) = r.running().await;
+    r.manager.send_message(id, "kept".into(), Vec::new(), true).await.unwrap().unwrap();
+    r.manager.interrupt(id).await.unwrap();
+    assert!(matches!(f.command().await, Command::Interrupt));
+    f.emit(Event::Done(Box::new(Done { stopped: true, ..Done::default() })));
+    assert!(r.done(id).await.stopped);
+    let info = r.manager.history(id, 0).await.unwrap().info;
+    assert_eq!((info.queued.len(), info.queue_paused, info.state), (1, true, State::Idle));
+    f.quiet().await; // Paused: nothing is sent.
+    assert_eq!(r.manager.busy().await.unwrap(), 0);
+
+    // Any new message resumes the queue. The held one goes first.
+    assert!(r.manager.send_message(id, "new".into(), Vec::new(), false).await.unwrap().is_some());
+    assert_eq!(f.sent().await, "kept");
+    assert!(!r.manager.history(id, 0).await.unwrap().info.queue_paused);
+    f.turn("k");
+    r.done(id).await;
+    assert_eq!(f.sent().await, "new");
+}
+
+#[tokio::test]
+async fn send_now_resumes_the_queue_and_goes_into_the_running_turn() {
+    let mut r = rig();
+    let (id, mut f) = r.running().await;
+    let qid = r.manager.send_message(id, "x".into(), Vec::new(), true).await.unwrap().unwrap();
+    r.manager.queue_action(id, qid.clone(), true).await.unwrap();
+    assert_eq!(f.sent().await, "x");
+    assert!(r.manager.history(id, 0).await.unwrap().info.queued.is_empty());
+    assert_eq!(r.manager.queue_action(id, qid, true).await, Err(Error::NotFound));
+}
+
+#[tokio::test]
+async fn send_now_resumes_a_paused_queue() {
+    let mut r = rig();
+    let (id, mut f) = r.running().await;
+    r.manager.send_message(id, "a".into(), Vec::new(), true).await.unwrap().unwrap();
+    let second = r.manager.send_message(id, "b".into(), Vec::new(), true).await.unwrap().unwrap();
+    r.manager.interrupt(id).await.unwrap();
+    assert!(matches!(f.command().await, Command::Interrupt));
+    f.emit(Event::Done(Box::new(Done { stopped: true, ..Done::default() })));
+    r.done(id).await;
+    assert!(r.manager.history(id, 0).await.unwrap().info.queue_paused);
+    // `b` is sent now, so the queue resumes, and `a` stays held behind it.
+    r.manager.queue_action(id, second, true).await.unwrap();
+    assert_eq!(f.sent().await, "b");
+    assert_eq!(held(&r, id).await, ["a"]);
+    assert!(!r.manager.history(id, 0).await.unwrap().info.queue_paused);
+    f.done("b");
+    r.done(id).await;
+    assert_eq!(f.sent().await, "a");
+}
+
+#[tokio::test]
+async fn delete_removes_one_held_message() {
+    let mut r = rig();
+    let (id, mut f) = r.running().await;
+    let a = r.manager.send_message(id, "a".into(), Vec::new(), true).await.unwrap().unwrap();
+    r.manager.send_message(id, "b".into(), Vec::new(), true).await.unwrap().unwrap();
+    r.manager.queue_action(id, a.clone(), false).await.unwrap();
+    assert_eq!(held(&r, id).await, ["b"]);
+    assert_eq!(r.manager.queue_action(id, a, false).await, Err(Error::NotFound));
+    assert_eq!(r.manager.queue_action(9, "x".repeat(32), false).await, Err(Error::NotFound));
+    f.done("1");
+    r.done(id).await;
+    assert_eq!(f.sent().await, "b");
+}
+
+#[tokio::test]
+async fn at_most_twenty_held_messages() {
+    let mut r = rig();
+    let (id, _f) = r.running().await;
+    for i in 0..MAX_QUEUE {
+        r.manager.send_message(id, format!("m{i}"), Vec::new(), true).await.unwrap().unwrap();
+    }
+    assert_eq!(held(&r, id).await.len(), 20);
+    assert_eq!(r.manager.send_message(id, "21st".into(), Vec::new(), true).await, Err(Error::Full));
+    assert_eq!(r.manager.send_message(id, "21st".into(), Vec::new(), false).await, Err(Error::Full));
+    assert_eq!(held(&r, id).await.len(), 20);
+}
+
+#[tokio::test]
+async fn failed_turn_pauses_the_queue() {
+    let mut r = rig();
+    let (id, mut f) = r.running().await;
+    r.manager.send_message(id, "a".into(), Vec::new(), true).await.unwrap().unwrap();
+    f.emit(Event::Done(Box::new(Done { ok: false, error: Some(Failure::Failed), ..Done::default() })));
+    let done = r.done(id).await;
+    assert!(!done.ok);
+    let info = r.manager.history(id, 0).await.unwrap().info;
+    assert_eq!((info.queue_paused, info.queued.len()), (true, 1));
+    f.quiet().await;
+    r.manager.send(id, "new").await.unwrap();
+    assert_eq!(f.sent().await, "a");
+}
+
+#[tokio::test]
+async fn push_waits_until_the_queue_drains_or_pauses() {
+    let (tx, mut ended) = mpsc::unbounded_channel();
+    let mut r = rig_at(temp(), move |o| {
+        o.finished = Some(Finished(Arc::new(move |e: Ended| {
+            let _ = tx.send(e);
+        })));
+    });
+    let (id, mut f) = r.running().await;
+    r.manager.send_message(id, "a".into(), Vec::new(), true).await.unwrap().unwrap();
+    f.done("first");
+    r.done(id).await;
+    assert!(timeout(QUIET, ended.recv()).await.is_err(), "no push while a held message runs");
+    assert_eq!(f.sent().await, "a");
+    f.done("second");
+    r.done(id).await;
+    assert_eq!(timeout(WAIT, ended.recv()).await.unwrap().unwrap().reply, "second");
+}
+
+#[tokio::test]
+async fn compact_and_switch_are_refused_while_messages_are_held() {
+    let mut r = rig();
+    let (id, mut f) = r.running().await;
+    r.manager.send_message(id, "a".into(), Vec::new(), true).await.unwrap().unwrap();
+    r.manager.interrupt(id).await.unwrap();
+    assert!(matches!(f.command().await, Command::Interrupt));
+    f.emit(Event::Done(Box::new(Done { stopped: true, ..Done::default() })));
+    r.done(id).await;
+    // The turn is over and the queue is paused, yet the held message keeps both refused.
+    assert_eq!(r.state(id).await, State::Idle);
+    assert_eq!(r.manager.compact(id).await, Err(Error::Busy));
+    assert_eq!(r.manager.switch(id, Engine::Codex, None, None).await, Err(Error::Busy));
+    // Once the message is gone, they are allowed again.
+    let qid = r.manager.history(id, 0).await.unwrap().info.queued[0].id.clone();
+    r.manager.queue_action(id, qid, false).await.unwrap();
+    assert!(r.manager.compact(id).await.is_ok());
+}
+
+#[tokio::test]
+async fn held_attachments_stay_valid_until_delivery() {
+    let mut r = rig();
+    let file = r.manager.upload("메모.txt", b"hello".to_vec()).await.unwrap();
+    let (id, mut f) = r.running().await;
+    r.manager.send_message(id, String::new(), vec![file.id.clone()], true).await.unwrap().unwrap();
+    f.done("1");
+    r.done(id).await;
+    let sent = f.sent().await;
+    assert!(sent.starts_with("[첨부 파일]"), "{sent}");
+    let path = sent.split("): ").nth(1).unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), b"hello");
+    let delivered = user_message(&mut r, id, "").await;
+    assert_eq!(delivered.attachments, vec![file]);
+}
+
+#[tokio::test]
+async fn deleting_the_conversation_drops_held_messages() {
+    let mut r = rig();
+    let (id, _f) = r.running().await;
+    r.manager.send_message(id, "a".into(), Vec::new(), true).await.unwrap().unwrap();
+    r.manager.delete(id).await.unwrap();
+    assert_eq!(r.manager.history(id, 0).await.err(), Some(Error::NotFound));
+    assert!(!r.dir.join(format!("{id}.json")).exists());
+}
+
+#[tokio::test]
+async fn held_messages_survive_a_restart_and_the_queue_starts_paused() {
+    let mut r = rig();
+    let (id, f) = r.running().await;
+    r.manager.send_message(id, "kept".into(), Vec::new(), true).await.unwrap().unwrap();
+    let manager = r.manager.clone();
+    let stop = tokio::spawn(async move { manager.shutdown().await });
+    let mut f = f;
+    f.closed().await;
+    drop(f);
+    timeout(WAIT, stop).await.unwrap().unwrap();
+
+    let mut r = rig_at(r.dir.clone(), |_| {});
+    let info = r.manager.history(id, 0).await.unwrap().info;
+    assert_eq!((info.queued.len(), info.queue_paused), (1, true));
+    assert_ne!(info.state, State::Queued);
+    r.no_start().await;
+    assert!(r.manager.send_message(id, "new".into(), Vec::new(), false).await.unwrap().is_some());
+    let mut f = r.fake().await;
+    assert_eq!(f.sent().await, "kept");
+    user_message(&mut r, id, "kept").await;
+}
+
+#[tokio::test]
+async fn held_message_waits_out_the_settle_window_after_a_steered_turn() {
+    // A long settle window, so that the checks below run well inside it.
+    let mut r = rig_at(temp(), |o| o.settle = Duration::from_secs(2));
+    let (id, mut f) = r.running().await;
+    // A plain message steers the running turn, so the turn is still settling when it ends.
+    r.manager.send_message(id, "steer".into(), Vec::new(), false).await.unwrap();
+    assert_eq!(f.sent().await, "steer");
+    r.manager.send_message(id, "held".into(), Vec::new(), true).await.unwrap().unwrap();
+    f.done("1");
+    r.done(id).await;
+    assert_eq!(r.state(id).await, State::Queued);
+    // Nothing is sent during the settle window; then the held message starts its own turn.
+    f.quiet().await;
+    assert_eq!(f.sent().await, "held");
+    user_message(&mut r, id, "held").await;
+}
+
+#[tokio::test]
+async fn agent_files_follow_the_active_reply_for_both_engines() {
+    let mut r = rig_at(temp(), |o| o.relay_url = Some("http://127.0.0.1:12345".into()));
+    let mut previous: Option<String> = None;
+    for engine in [Engine::Claude, Engine::Codex] {
+        let id = r.manager.create(engine, None, None, None).await.unwrap().id;
+        r.manager.send(id, "send a file").await.unwrap();
+        let mut f = r.fake().await;
+        f.sent().await;
+        let token = f.config.send.as_ref().unwrap().token.clone();
+        if let Some(old) = previous.replace(token.clone()) {
+            assert_ne!(old, token);
+            assert!(r.manager.agent_file(old, "other".into(), vec![1]).await.is_err());
+        }
+        assert!(r.manager.agent_file("wrong".into(), "x".into(), vec![1]).await.is_err());
+        assert!(r.manager.agent_file(token.clone(), "empty".into(), vec![]).await.is_err());
+        assert!(r.manager.agent_file(token.clone(), "large".into(), vec![0; MAX_BYTES + 1]).await.is_err());
+        f.emit(Event::TurnStarted);
+        let mut files = Vec::new();
+        for _ in 0..10 {
+            files.push(r.manager.agent_file(token.clone(), "picture.png".into(), vec![1, 2]).await.unwrap());
+        }
+        assert!(matches!(r.manager.agent_file(token.clone(), "extra".into(), vec![1]).await, Err(Error::TooMany)));
+        f.emit(Event::Done(Box::new(Done {
+            ok: engine == Engine::Claude,
+            stopped: engine == Engine::Codex,
+            ..Done::default()
+        })));
+        r.done(id).await;
+        let snap = r.manager.history(id, 0).await.unwrap();
+        assert_eq!(snap.entries.last().unwrap().attachments, files);
+        assert_eq!(snap.entries.last().unwrap().text, "");
+        assert_eq!(r.manager.attachment(files[0].id.clone()).await.unwrap().1, vec![1, 2]);
+        assert!(matches!(r.manager.agent_file(token.clone(), "late".into(), vec![1]).await, Err(Error::Busy)));
+        r.manager.send(id, "next turn").await.unwrap();
+        f.sent().await;
+        f.emit(Event::TurnStarted);
+        let failed = r.manager.agent_file(token, "failed.txt".into(), vec![3]).await.unwrap();
+        f.emit(Event::Done(Box::new(Done { error: Some(Failure::Failed), ..Done::default() })));
+        r.done(id).await;
+        assert_eq!(r.manager.history(id, 0).await.unwrap().entries.last().unwrap().attachments, vec![failed]);
+    }
+}

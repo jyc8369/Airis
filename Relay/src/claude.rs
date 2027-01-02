@@ -73,6 +73,9 @@ pub async fn start(config: Config) -> Result<Handle, Failure> {
     }
     let marker = proc::new_marker();
     proc::prepare(&mut cmd, &marker);
+    if let Some(send) = &config.send {
+        send.environment(&mut cmd);
+    }
     cmd.current_dir(&config.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -746,6 +749,17 @@ impl Adapter {
             return Next::Go;
         };
         let ok = line["is_error"] == Value::Bool(false) && line["subtype"] == "success";
+        // Resuming a session with a pending background notice makes the CLI report an empty result for it first.
+        // That is not the answer to the message just sent, so the task stays open.
+        if ok
+            && line["origin"]["kind"] == "task-notification"
+            && line["num_turns"] == 0
+            && line["result"].as_str().unwrap_or("").is_empty()
+            && turn.text.is_empty()
+        {
+            self.turn = Some(turn);
+            return Next::Go;
+        }
         self.succeeded |= ok;
         self.known.retain(|id| self.detached.contains(id));
         let stopped = !ok && self.stopping.is_some();
@@ -759,11 +773,9 @@ impl Adapter {
             note(&mut turn.errors, Some(&error_words(line)));
             self.classify(&turn.errors, "")
         });
-        let text = if ok && !answer.is_empty() {
-            answer
-        } else {
-            turn.text
-        };
+        // The CLI's `result` holds only the last message. What was said before a tool call is part of the reply too,
+        // so the streamed text (every message of the task) is what is kept. `result` is used when nothing was streamed.
+        let text = if turn.text.is_empty() && ok { answer } else { turn.text };
         let effort = self.effort();
         let window = context_window(&line["modelUsage"], self.model.as_deref());
         let cursor = self.cursor.take().filter(|_| ok);

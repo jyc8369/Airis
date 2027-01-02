@@ -18,7 +18,7 @@ use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use futures_util::{StreamExt, stream};
 use serde::Deserialize;
@@ -31,6 +31,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
 use crate::access::{self, Refusal};
 use crate::adapter::{Done, Event};
 use crate::attachments::MAX_BYTES as MAX_UPLOAD;
+use crate::delegate::{self, Delegate, Reading};
+use crate::board::{self, Boards};
 use crate::docs;
 use crate::models::{Models, Sources};
 use crate::push::{self, Platform, Push};
@@ -49,6 +51,8 @@ const PING_DEFAULT: u64 = 60;
 const PING_RANGE: (u64, u64) = (20, 600);
 /// Ping interval (seconds) for the status stream. Fixed by the contract.
 const STATUS_PING: Duration = Duration::from_secs(60);
+/// While a status stream is open, the delegate daemon is read again this often.
+const DELEGATE_RECHECK: Duration = Duration::from_secs(5);
 
 pub struct Config {
     pub manager: Manager,
@@ -65,6 +69,14 @@ pub struct Config {
     pub models: Sources,
     /// Push device list and sending. Left off if there is no config.
     pub push: Push,
+    /// Delegate daemon socket, read by `GET /v1/agents` and the `delegate` status source.
+    pub delegate: PathBuf,
+}
+
+impl axum::extract::FromRef<Arc<App>> for Boards {
+    fn from_ref(app: &Arc<App>) -> Boards {
+        app.boards.clone()
+    }
 }
 
 struct App {
@@ -77,6 +89,8 @@ struct App {
     models: Models,
     usage: Usage,
     push: Push,
+    delegate: Delegate,
+    boards: Boards,
     streams: Arc<Mutex<Streams>>,
     status_streams: Arc<Mutex<Streams>>,
     clock: Arc<Mutex<Clock>>,
@@ -120,22 +134,24 @@ type Shared = State<Arc<App>>;
 
 pub fn router(config: Config) -> Router {
     let clock = Arc::new(Mutex::new(Clock { state: "idle", since: now_ms() }));
+    let delegate = Delegate::new(config.delegate.clone());
     // So that a status change is not missed, the clock is advanced on every notification even when no one is watching.
     if let Ok(mut notices) = config.manager.subscribe() {
-        let (manager, clock) = (config.manager.clone(), clock.clone());
+        let (manager, clock, delegate) = (config.manager.clone(), clock.clone(), delegate.clone());
         tokio::spawn(async move {
             loop {
                 match notices.recv().await {
                     Err(RecvError::Closed) => break,
                     Ok(notice) if !changed(&notice.update) => {}
                     _ => {
-                        read(&manager, &clock).await;
+                        read(&manager, &clock, &delegate).await;
                     }
                 }
             }
         });
     }
     let usage_state = Usage::new(config.models.clone());
+    let manager_dir = config.manager.state_dir().to_path_buf();
     let app = Arc::new(App {
         manager: config.manager,
         bind: config.bind,
@@ -146,6 +162,8 @@ pub fn router(config: Config) -> Router {
         models: Models::new(config.models),
         usage: usage_state,
         push: config.push,
+        delegate,
+        boards: Boards::new(manager_dir.join("boards")),
         streams: Arc::default(),
         status_streams: Arc::default(),
         clock,
@@ -162,6 +180,8 @@ pub fn router(config: Config) -> Router {
         .route("/v1/conversations", get(list).post(create))
         .route("/v1/conversations/{id}", get(history).patch(rename).delete(remove))
         .route("/v1/conversations/{id}/messages", post(send))
+        .route("/v1/conversations/{id}/queue/{qid}", delete(unqueue))
+        .route("/v1/conversations/{id}/queue/{qid}/send", post(send_queued))
         .route("/v1/conversations/{id}/work/{item}", get(work_detail))
         .route("/v1/conversations/{id}/interrupt", post(interrupt))
         .route("/v1/conversations/{id}/engine", post(switch))
@@ -169,14 +189,17 @@ pub fn router(config: Config) -> Router {
         .route("/v1/conversations/{id}/fork", post(fork))
         .route("/v1/conversations/{id}/btw", post(btw))
         .route("/v1/attachments", post(upload))
+        .route("/v1/agent-attachments", post(agent_upload))
         .route("/v1/attachments/{id}", get(download))
         .route("/v1/events", get(events))
         .route("/v1/models", get(models))
         .route("/v1/usage", get(usage))
         .route("/v1/status", get(status_now))
         .route("/v1/status/events", get(status_events))
+        .route("/v1/agents", get(agents))
         .route("/v1/push", get(push_status))
         .route("/v1/push/devices", post(push_register).delete(push_unregister))
+        .merge(board::router())
         .fallback(missing)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
@@ -190,7 +213,7 @@ async fn guard(State(app): Shared, request: Request, next: Next) -> Response {
     if !peer.is_some_and(access::allowed_address) {
         return problem(StatusCode::FORBIDDEN, "forbidden", "Requests from this address are not accepted.");
     }
-    let binary = request.method() == Method::POST && request.uri().path() == "/v1/attachments";
+    let binary = request.method() == Method::POST && matches!(request.uri().path(), "/v1/attachments" | "/v1/agent-attachments");
     match access::browser_refusal(request.headers(), app.bind, binary) {
         None => next.run(request).await,
         Some(Refusal::Media) => {
@@ -284,6 +307,9 @@ struct Message {
     /// Numbers given by `POST /v1/attachments`.
     #[serde(default)]
     attachments: Vec<String>,
+    /// Hold the message until the running turn ends, instead of adding it to that turn.
+    #[serde(default)]
+    queue: bool,
 }
 
 #[derive(Deserialize)]
@@ -354,7 +380,21 @@ async fn work_detail(State(app): Shared, UrlPath((raw, item)): UrlPath<(String, 
 
 async fn send(State(app): Shared, UrlPath(raw): UrlPath<String>, message: Result<Bytes, BytesRejection>) -> Answer {
     let m: Message = body(message)?;
-    app.manager.send_with_files(id(&raw)?, m.text, m.attachments).await?;
+    match app.manager.send_message(id(&raw)?, m.text, m.attachments, m.queue).await? {
+        Some(qid) => Ok(Json(json!({"ok": true, "queued": qid}))),
+        None => Ok(ok()),
+    }
+}
+
+/// Removes a held message. 404 for an unknown conversation or message.
+async fn unqueue(State(app): Shared, UrlPath((raw, qid)): UrlPath<(String, String)>) -> Answer {
+    app.manager.queue_action(id(&raw)?, qid, false).await?;
+    Ok(ok())
+}
+
+/// Sends a held message now. If a turn is running, it goes into that turn.
+async fn send_queued(State(app): Shared, UrlPath((raw, qid)): UrlPath<(String, String)>) -> Answer {
+    app.manager.queue_action(id(&raw)?, qid, true).await?;
     Ok(ok())
 }
 
@@ -387,6 +427,14 @@ async fn compact(State(app): Shared, UrlPath(raw): UrlPath<String>) -> Answer {
 }
 
 /// The body is the raw file (`application/octet-stream`). The name comes in the query `name`.
+async fn agent_upload(State(app): Shared, RawQuery(query): RawQuery, request: Request) -> Answer {
+    let token = request.headers().get("x-airis-send-token").and_then(|v| v.to_str().ok())
+        .ok_or(Error::Invalid)?.to_owned();
+    let name = query_value(query.as_deref(), "name").ok_or(Error::Invalid)?;
+    let data = to_bytes(request.into_body(), MAX_UPLOAD).await.map_err(|_| Failed::from(Error::TooLarge))?;
+    Ok(Json(json!(app.manager.agent_file(token, name, data.to_vec()).await?)))
+}
+
 async fn upload(State(app): Shared, RawQuery(query): RawQuery, request: Request) -> Answer {
     let name = query_value(query.as_deref(), "name").unwrap_or_else(|| "file".into());
     // The file size limit is applied here. The body limit outside (256KiB) does not apply to this address.
@@ -493,14 +541,23 @@ fn notice_json(notice: &Notice) -> Option<Value> {
 async fn events(State(app): Shared, RawQuery(query): RawQuery) -> Result<Response, Failed> {
     let ping = number(query.as_deref(), "ping")?.unwrap_or(PING_DEFAULT).clamp(PING_RANGE.0, PING_RANGE.1);
     let notices = app.manager.subscribe()?;
+    let changes = app.boards.subscribe();
     let (slot, evicted) = admit(&app.streams, MAX_STREAMS);
-    let state = (notices, app.stop.clone(), evicted, slot);
-    let events = stream::unfold(state, |(mut notices, mut stop, mut evicted, slot)| async move {
+    let state = (notices, changes, app.stop.clone(), evicted, slot);
+    let events = stream::unfold(state, |(mut notices, mut changes, mut stop, mut evicted, slot)| async move {
         loop {
             let value = tokio::select! {
                 biased;
                 _ = stop.wait_for(|stop| *stop) => return None,
                 _ = &mut evicted => return None,
+                received = changes.recv() => match received {
+                    Ok(change) => change.json(),
+                    Err(RecvError::Lagged(_)) => {
+                        changes = changes.resubscribe();
+                        json!({"n": 0, "id": 0, "type": "reset"})
+                    }
+                    Err(RecvError::Closed) => return None,
+                },
                 received = notices.recv() => match received {
                     Ok(notice) => match notice_json(&notice) {
                         Some(value) => value,
@@ -514,7 +571,7 @@ async fn events(State(app): Shared, RawQuery(query): RawQuery) -> Result<Respons
                 },
             };
             let event = SseEvent::default().data(value.to_string());
-            return Some((Ok::<_, Infallible>(event), (notices, stop, evicted, slot)));
+            return Some((Ok::<_, Infallible>(event), (notices, changes, stop, evicted, slot)));
         }
     });
     let keep_alive = KeepAlive::new().interval(Duration::from_secs(ping)).text("ping");
@@ -564,12 +621,21 @@ fn changed(update: &Update) -> bool {
     matches!(update, Update::Changed(_) | Update::Deleted)
 }
 
-async fn read(manager: &Manager, clock: &Mutex<Clock>) -> Status {
+async fn read(manager: &Manager, clock: &Mutex<Clock>, delegate: &Delegate) -> Status {
     let source = match manager.busy().await {
         Ok(active) => Source { name: "app", state: if active > 0 { "working" } else { "idle" }, active },
         Err(_) => Source { name: "app", state: "unknown", active: 0 },
     };
-    let sources = vec![source];
+    let mut sources = vec![source];
+    // No socket file: the source is left out. A socket that does not answer: unknown. Queued and held jobs are not active.
+    match delegate.read().await {
+        Reading::Missing => {}
+        Reading::Failed => sources.push(Source { name: "delegate", state: "unknown", active: 0 }),
+        Reading::Read(jobs) => {
+            let state = if jobs.running > 0 { "working" } else { "idle" };
+            sources.push(Source { name: "delegate", state, active: jobs.running });
+        }
+    }
     let state = if sources.iter().any(|s| s.state == "working") {
         "working"
     } else if sources.iter().any(|s| s.state == "unknown") {
@@ -591,7 +657,7 @@ fn no_store(mut response: Response) -> Response {
 }
 
 async fn status_now(State(app): Shared) -> Response {
-    let status = read(&app.manager, &app.clock).await;
+    let status = read(&app.manager, &app.clock, &app.delegate).await;
     no_store(Json(status.json()).into_response())
 }
 
@@ -602,17 +668,20 @@ async fn status_events(State(app): Shared) -> Result<Response, Failed> {
     let state = (app.clone(), notices, app.stop.clone(), evicted, slot, None::<Status>);
     let events = stream::unfold(state, |(app, mut notices, mut stop, mut evicted, slot, mut sent)| async move {
         loop {
-            let now = read(&app.manager, &app.clock).await;
+            let now = read(&app.manager, &app.clock, &app.delegate).await;
             if sent.as_ref() != Some(&now) {
                 let event = SseEvent::default().data(now.json().to_string());
                 sent = Some(now);
                 return Some((Ok::<_, Infallible>(event), (app, notices, stop, evicted, slot, sent)));
             }
+            // The delegate daemon does not send notices, so it is read again every few seconds while this stream is open.
+            let recheck = tokio::time::Instant::now() + DELEGATE_RECHECK;
             loop {
                 tokio::select! {
                     biased;
                     _ = stop.wait_for(|stop| *stop) => return None,
                     _ = &mut evicted => return None,
+                    _ = tokio::time::sleep_until(recheck) => break,
                     received = notices.recv() => match received {
                         Err(RecvError::Closed) => return None,
                         Err(RecvError::Lagged(_)) => break,
@@ -625,6 +694,19 @@ async fn status_events(State(app): Shared) -> Result<Response, Failed> {
     });
     let keep_alive = KeepAlive::new().interval(STATUS_PING).text("ping");
     Ok(no_store(Sse::new(events).keep_alive(keep_alive).into_response()))
+}
+
+/// The delegate jobs the app can list (`GET /v1/agents`). Read-only, and no prompts, logs or messages. `available` is false when the daemon
+/// is missing, does not answer within 2 s, or answers with something unreadable; the list is then empty.
+async fn agents(State(app): Shared) -> Response {
+    let body = match app.delegate.read().await {
+        Reading::Read(snapshot) => {
+            let jobs: Vec<Value> = snapshot.rows.iter().map(delegate::Row::json).collect();
+            json!({"available": true, "jobs": jobs})
+        }
+        Reading::Missing | Reading::Failed => json!({"available": false, "jobs": []}),
+    };
+    no_store(Json(body).into_response())
 }
 
 /// One push device. `sandbox` only matters for APNs.

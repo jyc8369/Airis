@@ -130,6 +130,13 @@ for raw in sys.stdin:
             finish('toolu_bg')
             launch('toolu_send', 'SendMessage', {'to': 'k1'})
             finish('toolu_send')
+        elif t == 'replay':
+            out({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': '', 'num_turns': 0, 'origin': {'kind': 'task-notification'}, 'session_id': sid, 'usage': {}})
+            time.sleep(0.1); init(); text('real'); result('real')
+        elif t == 'twice':
+            text('first part'); say({'type': 'tool_use', 'id': 'toolu_t', 'name': 'Bash', 'input': {'command': 'true'}})
+            out({'type': 'user', 'session_id': sid, 'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'toolu_t', 'content': ''}]}})
+            text('last part'); result('last part')
         elif t == '/compact':
             out({'type': 'system', 'subtype': 'compact_boundary', 'session_id': sid, 'compact_metadata': {'trigger': 'manual', 'pre_tokens': 900}})
             result('')
@@ -284,7 +291,7 @@ async fn message_during_tool_joins_the_turn() {
     until_status(&mut h, "Running command").await;
     send(&h, "absorb");
     let (seen, done) = turn(&mut h).await;
-    assert_eq!((starts(&seen), done.text.as_str()), (0, "both"));
+    assert_eq!((starts(&seen), done.text.as_str()), (0, "first\n\nboth"));
     assert!(seen.contains(&Event::Text("\n\nboth".into())));
     send(&h, "c");
     let (seen, done) = turn(&mut h).await;
@@ -640,7 +647,7 @@ async fn work_items_are_reported_with_their_results() {
     let mut h = fake(&dir("work"), None).await;
     send(&h, "work");
     let (seen, done) = turn(&mut h).await;
-    assert_eq!(done.text, "After.");
+    assert_eq!(done.text, "Before.\n\nAfter.");
     // Each call is sent twice: when it starts, and again with its result (same index).
     let all = works(&seen);
     assert_eq!(all.len(), 10, "{all:?}");
@@ -709,4 +716,20 @@ async fn a_background_agent_ends_by_its_notification_not_by_its_launch() {
     assert_eq!(seen[2], ["start toolu_bg", "detach toolu_bg"]);
     assert_eq!(seen[3], ["end toolu_bg true"]);
     close(h).await;
+}
+
+#[tokio::test]
+async fn a_replayed_task_notice_is_not_the_answer() {
+    let mut handle = fake(&dir("replay"), None).await;
+    send(&handle, "replay");
+    let (_, done) = turn(&mut handle).await;
+    assert_eq!(done.text, "real");
+}
+
+#[tokio::test]
+async fn text_before_a_tool_call_stays_in_the_reply() {
+    let mut handle = fake(&dir("twice"), None).await;
+    send(&handle, "twice");
+    let (_, done) = turn(&mut handle).await;
+    assert_eq!(done.text, "first part\n\nlast part");
 }

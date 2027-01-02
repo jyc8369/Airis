@@ -17,6 +17,8 @@ A relay that keeps AI CLIs (Claude, Codex) running so you can talk to them. It h
 | `src/access.rs` | Access rules: checks on the bind address and the peer address (loopback, Tailscale), rejection of browser requests |
 | `src/api.rs` | HTTP API (the contract is in `API.md`; every route passes `access` first) |
 | `src/bin/airis-relay.rs` | Server |
+| `src/board.rs` | Whiteboards (`/v1/boards`): one JSON file per board under `boards/` in the state folder, validation and limits, atomic writes, trash, board events |
+| `src/bin/airis-board.rs` | `airis-board` CLI for agents: list, get, new, add and remove elements over HTTP (`--help` explains the format) |
 
 ## Conversation manager
 
@@ -34,7 +36,7 @@ Open it with `Manager::open(Options::new(dir, cwd), adapters())`. It provides cr
 
 ```
 cargo build --release
-install -m 755 target/release/airis-relay /usr/local/bin/
+install -m 755 target/release/airis-relay target/release/airis-send /usr/local/bin/
 cp units/airis-relay.service /etc/systemd/system/
 systemctl edit airis-relay   # settings specific to this computer
 systemctl daemon-reload && systemctl enable --now airis-relay
@@ -66,6 +68,7 @@ Access is limited by address.
 | `AIRIS_RELAY_STATE` | `/var/lib/airis-relay` (conversation history) |
 | `AIRIS_RELAY_CWD` | The server's current folder (the CLI's working folder) |
 | `AIRIS_VAULT` | `/root/Airis/Airis-Vault` (`GET /v1/docs`, read-only) |
+| `AIRIS_DELEGATE_SOCKET` | `.airis/delegate/delegate.sock` (the delegate daemon's socket, read by `GET /v1/agents` and the `delegate` status source; read-only) |
 | `AIRIS_RELAY_APK` | `/var/lib/airis-relay/airis.apk` (`GET /apk`, address check only) |
 | `AIRIS_UPDATES_DIR` | `/root/Airis/Relay/dist/updates` (`GET /v1/updates`, app update files. Publishing uses `tools/publish_update.py`) |
 | `AIRIS_RELAY_PROMPT_FILE` | None (see "Extra instructions" below) |

@@ -2,21 +2,22 @@
 
 Base: `http://100.64.0.1:8788` (Tailscale only). `100.64.0.1` is an example; set `AIRIS_RELAY_BIND` on the server to that computer's Tailscale IP (the default is `127.0.0.1:8788`).
 
-No token. Access is decided by network address and by the request's headers, on every route:
+Client access is decided by network address and by the request's headers, on every route. Agent attachment uploads also require an adapter-scoped token:
 - The peer must be loopback (`127.0.0.0/8`, `::1`) or Tailscale (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`); otherwise 403 `forbidden`.
 - A request with an `Origin` header, or with `Sec-Fetch-Site` other than `none`, gets 403 `forbidden`.
 - `Host` must be the bound address (`100.64.0.1:8788`; only the bare address when the port is 80); otherwise 403 `forbidden`.
 - A request with a body must be `Content-Type: application/json`; otherwise 415 `unsupported_media`. An empty POST needs no body or type.
 - An `Authorization` header is ignored.
 
-- The one exception is `POST /v1/attachments`, whose body is the file itself and must be `Content-Type: application/octet-stream`. Every other route takes JSON.
+- The exceptions are `POST /v1/attachments` and `POST /v1/agent-attachments`, whose bodies are the files themselves and must be `Content-Type: application/octet-stream`. Every other route takes JSON.
 
 Anyone who can reach the server's address on the tailnet has full control of the server. JSON bodies are at most 256 KiB. A file upload is at most 20 MiB (the only larger body).
 Errors: `{"error":"<code>","message":"<English, from sessions::Error Display>"}` with
 not_found 404, busy 409, invalid 400, unsupported 400, too_large 413, full 429, storage 500, closed 503, engine 502, timeout 504; plus forbidden 403 and unsupported_media 415 from the checks above.
 
 ## Types
-- Conversation: `{"id":1,"title":"...","engine":"claude|codex","model":null,"effort":null,"state":"idle|queued|running|interrupted","updated":<unix ms>,"archived":false,"context":null,"agents":[]}`
+- Conversation: `{"id":1,"title":"...","engine":"claude|codex","model":null,"effort":null,"state":"idle|queued|running|interrupted","updated":<unix ms>,"archived":false,"context":null,"agents":[],"queued"?:[Held],"queue_paused"?:true}` (`queued` and `queue_paused` are absent when nothing is held or the queue is not paused; see Message queue)
+- Held: `{"id":"<32 hex>","text":"...","attachments":[<attachment>],"created":<unix ms>}` (a message waiting in the queue, see Message queue)
 - Context: `{"used":<tokens>,"window":<tokens|null>,"model":null,"compactions":0,"updated":<unix ms>}` (`context`, see Context and subagents)
 - Agent: `{"id":"...","title":"...","state":"running|done|failed","started":<unix ms>,"ended":<unix ms|null>,"status":null,"parent":null,"model":null}` (`agents`, see Context and subagents)
 - Entry: `{"seq":1,"role":"user|assistant","engine":"claude","text":"...","ok":true,"stopped":false,"error":null,"time":<unix ms>,"attachments":[],"work":[WorkItem],"work_dropped":<n>}`, where each attachment is `{"id":"<32 hex>","name":"...","size":<bytes>}`. `work` and `work_dropped` are present only on assistant entries that did something (see Work log); otherwise both are absent.
@@ -32,15 +33,18 @@ not_found 404, busy 409, invalid 400, unsupported 400, too_large 413, full 429, 
 | POST /v1/conversations | `{"engine":"claude","title"?,"model"?,"effort"?}` | Conversation |
 | GET /v1/conversations/{id}?after=<seq> | | `{"info":Conversation,"entries":[Entry],"partial":"","status":null,"cursor":<n>}` |
 | PATCH /v1/conversations/{id} | `{"title"?,"archived"?}` (at least one; a blank title is 400) | Conversation (as the server now sees it) |
-| POST /v1/conversations/{id}/messages | `{"text"?:"...","attachments"?:["<id>",...]}` (text or attachments required) | `{"ok":true}` (sending while running adds to the running turn) |
+| POST /v1/conversations/{id}/messages | `{"text"?:"...","attachments"?:["<id>",...],"queue"?:bool}` (text or attachments required) | `{"ok":true}` when sent at once. `{"ok":true,"queued":"<id>"}` when held (`queue: true`, or any message while some are already held). Without `queue`, a message sent while a turn runs adds to that turn. 429 `full` beyond 20 held. See Message queue |
+| DELETE /v1/conversations/{id}/queue/{qid} | | `{"ok":true}`. Removes one held message. 404 `not_found` for an unknown conversation or message |
+| POST /v1/conversations/{id}/queue/{qid}/send | | `{"ok":true}`. Sends a held message now (into the running turn if one runs) and resumes a paused queue. 404 `not_found` as above |
 | GET /v1/conversations/{id}/work/{item} | | Detail of one work item, see Work log. `Cache-Control: no-store`. 404 `not_found` for an unknown conversation or item, a hidden item, or detail dropped to keep the budget |
-| POST /v1/conversations/{id}/compact | | `{"ok":true}`. 409 while working; 400 `unsupported` for codex |
+| POST /v1/conversations/{id}/compact | | `{"ok":true}`. 409 while working, while messages are queued, or while messages are held; 400 `unsupported` for codex |
 | POST /v1/conversations/{id}/fork | `{"title"?:"..."}` (`{}` if none) | 201 Conversation (the new one). 400 `unsupported` when the engine cannot split here (see Forks and side questions). Never 409 for claude and codex |
 | POST /v1/conversations/{id}/btw | `{"text":"...","history"?:[{"question":"...","answer":"..."}]}` | `{"answer":"..."}`. Side question, see Forks and side questions. `history` up to 20 pairs (400 `invalid` beyond, or a blank question), 64,000 characters in all (413 `too_large` beyond); 409 `busy` when there is no finished turn to ask from while it is working; 429 `full` when two are already running; 400 `unsupported` for codex; 504 `timeout` after 5 minutes (502 `engine` when the CLI fails) |
 | POST /v1/attachments?name=<percent-encoded> | raw file bytes, `Content-Type: application/octet-stream` | `{"id":"<32 hex>","name":"...","size":<bytes>}` |
+| POST /v1/agent-attachments?name=<percent-encoded> | raw file bytes, `Content-Type: application/octet-stream`, `X-Airis-Send-Token` | attachment metadata for the active assistant turn (see Attachments) |
 | GET /v1/attachments/{id} | | the file, `application/octet-stream`, `Content-Disposition: attachment; filename*=UTF-8''<name>`, 404 if unknown |
-| POST /v1/conversations/{id}/interrupt | | `{"ok":true}` |
-| POST /v1/conversations/{id}/engine | `{"engine":"codex","model"?,"effort"?}` | Conversation |
+| POST /v1/conversations/{id}/interrupt | | `{"ok":true}`. Stops the running turn. Held messages are kept and the queue pauses (see Message queue) |
+| POST /v1/conversations/{id}/engine | `{"engine":"codex","model"?,"effort"?}` | Conversation. 409 `busy` while working, while messages are queued, or while messages are held |
 | DELETE /v1/conversations/{id} | | `{"ok":true}` |
 | GET /v1/events?ping=<seconds> | | Server-Sent Events, all conversations |
 | GET /v1/usage?refresh=1 | | `{"time","providers":[...]}`, Usage (below) |
@@ -49,6 +53,7 @@ not_found 404, busy 409, invalid 400, unsupported 400, too_large 413, full 429, 
 | DELETE /v1/push/devices | `{"platform","token"}` | `{"ok":true}`. Deleting a device that is not registered also returns `ok` |
 | GET /v1/docs | | `{"revision":"<sha256 hex>","files":[{"path","hash","size","modified"}]}`, Docs (below) |
 | GET /v1/docs/file?path=<percent-encoded> | | File bytes (type depends on extension), Docs (below) |
+| GET /v1/agents | | `{"available":bool,"jobs":[DelegateJob]}`, Delegate jobs (below). `Cache-Control: no-store` |
 | GET /v1/updates | | List of published updates `{"android"?,"windows"?,"macos"?}`, Updates (below) |
 | GET /v1/updates/{android\|windows\|macos} | | Update file bytes (`application/octet-stream`); 404 if absent. Updates (below) |
 
@@ -58,6 +63,10 @@ not_found 404, busy 409, invalid 400, unsupported 400, too_large 413, full 429, 
 2. When sending a message, put those `id`s in `attachments`. Up to 10 per message; each file up to 20 MB.
    A missing id gives 400 `invalid`. 11 or more gives 400 `invalid`.
 3. The entry (`Entry.attachments`) keeps the name and size. Download with `GET /v1/attachments/{id}`.
+
+Assistant entries also carry `attachments`, with the same metadata and download route. They arrive in the normal `message` event and history when the assistant turn ends, including empty-text, stopped and failed replies.
+
+Agents can run `airis-send <path>...` during a turn. The relay supplies `AIRIS_RELAY_URL` and an adapter-scoped `AIRIS_SEND_TOKEN` to both Claude and Codex. The command accepts regular local files only, excluding the relay state and attachment directories and paths under `/etc/airis*`. Each file is sent as raw bytes with `Content-Type: application/octet-stream` to `POST /v1/agent-attachments?name=<percent-encoded>`, with the `X-Airis-Send-Token` header. The normal relay address and Host checks apply. The response is the attachment metadata. The token identifies the conversation automatically and is valid for that adapter's active turn only. A turn accepts at most 10 files in total, each from 1 byte to 20 MB. Invalid tokens and excess counts give 400; inactive turns give 409; oversized files give 413. Successfully sent files are retained even if a later file or the turn fails.
 
 The server stores files in `<state folder>/attachments/<number>/`. The number is 16 random bytes in hex, and the name is written literally in a file called `name`. The stored file is named `data`, or `data.pdf` style when the name ends in a short alphanumeric extension. The name the user gave is never used in a path, so `../` cannot lead outside the folder. Permissions are 0600.
 
@@ -139,6 +148,38 @@ A detail is written when the item starts (the command) and again when the result
 
 Claude's sub-agents: calls made inside a sub-agent are not work items of the reply; they belong to that sub-agent (see `agents`). Only the top-level `Agent` call is an item.
 
+## Message queue
+
+A message can be held until the running turn ends. Clients that do not send `queue` see no change.
+
+**Holding.** A message is held when `"queue": true` is sent and the conversation is not free (a turn is running or settling, or something is waiting to go to the CLI). A plain message is also held when messages are already held, so that the order is kept; it joins the end of the line. Otherwise a plain message is sent as before: while a turn runs, it is added to that turn.
+- A held message is not in `entries`, is not sent to the CLI, and is listed in the conversation's `queued`, in order.
+- The response is `{"ok":true,"queued":"<id>"}`. A message sent at once gets `{"ok":true}`.
+- `queue: true` on an idle conversation with nothing held is a normal send.
+
+**Delivery.** Held messages run one per turn, in order. The next one is delivered when the previous turn has ended (after the settle time, if the turn had steered messages) and the queue is not paused. Delivery makes it a normal user entry, announced with a `message` event, starts a new turn, and removes it from `queued`. Its attachments are given to the CLI the same way as for any message.
+
+**Pausing.** The queue pauses (`queue_paused: true`) when:
+- the user interrupts. The held messages stay;
+- a turn fails (not a stop). The same applies when the CLI cannot start for a held message;
+- the server restarts. A queue saved with held messages is loaded paused.
+
+While paused, nothing is delivered. The conversation is idle, not `queued`.
+It resumes when the user sends any new message (the held ones go first, then the new one) or calls `POST /v1/conversations/{id}/queue/{qid}/send` (which sends that message now, into the running turn if one runs).
+
+**Removing.** `DELETE /v1/conversations/{id}/queue/{qid}` removes one held message. Deleting the conversation drops all its held messages. Their attachment files are not deleted.
+
+**Limits.** At most 20 held messages per conversation. A 21st gets 429 `full`. The limit is on held messages only. Messages that have been delivered are not counted.
+
+**Saving.** Held messages (with their text, attachments, and creation time) are saved with the conversation, so they survive a restart. A file saved before this version has none and loads as before.
+
+**Status and push.** A held message that is not paused makes the conversation `queued` while no turn runs, and counts as working in `GET /v1/status`. A turn that ends while messages are still held to run sends no push notification. The push is sent when the queue drains (its last turn ends) or when a turn fails.
+
+**Other operations.**
+- Compaction and changing the engine are refused with 409 `busy` while messages are held, the same as while a turn or queued work is running. The held messages are not lost. Remove them or send them first.
+- Forking copies only the conversation's history and CLI position, so held messages are not in the fork.
+- Side questions (`btw`) do not read or change the queue.
+
 ## Forks and side questions
 
 `POST /v1/conversations/{id}/fork` splits the current conversation and creates a new one. The new conversation's history is copied only up to the last completed normal turn, and the new conversation's CLI context is split at that same point. This works even while the original is answering; a turn still in progress is not included. Messages added to the original after the fork are not included in the fork, and the fork keeps working even if the original is deleted. The new conversation's title is `title` if one was given; otherwise it is `<original title> (fork)`, .
@@ -156,7 +197,7 @@ At most 2 can run at once (429 `full` beyond that). The time limit for one is 5 
 ## Compaction
 
 `POST /v1/conversations/{id}/compact` works only with Claude. When the conversation is idle, it sends `/compact` to the CLI and records that turn's answer.
-If the answer is empty, it records `Conversation compacted.`. While working, or when messages are queued, it returns 409 `busy`. Codex returns 400 `unsupported`.
+If the answer is empty, it records `Conversation compacted.`. While working, or when messages are queued or held (see Message queue), it returns 409 `busy`. Codex returns 400 `unsupported`.
 Only automatic compaction by Codex is counted in `compactions`.
 
 ## Models
@@ -175,7 +216,7 @@ Each SSE message is one `data:` line of JSON: `{"n":<global seq>,"id":<conversat
 | text | `text` (append) |
 | status | `text` (short activity description in English) |
 | done | `done`: Done |
-| changed | `info`: Conversation (sent when compaction, subagents, name, or archive status changes) |
+| changed | `info`: Conversation (sent when compaction, subagents, name, archive status, or the held messages or their pause change) |
 | work | `index`: number (the item's position in the reply, from 0), `item`: WorkItem (the summary only). Sent when the item starts and again, with the same `index` and `id`, when its result arrives (`ok`, and `path`/`added`/`removed` may then be filled in) |
 | message | `entry`: Entry |
 | deleted | |
@@ -228,12 +269,15 @@ For other programs to see whether Airis is working. There is no token; only the 
 
 | Method, path | Response |
 |---|---|
-| GET /v1/status | `{"version":1,"state":"idle\|working\|unknown","since":<unix ms>,"time":<unix ms>,"sources":[{"name":"app","state":"idle\|working\|unknown","active":<n>}]}` |
-| GET /v1/status/events | Server-Sent Events. On connect, sends the current state; sends the whole state again whenever the state or the number of streams changes |
+| GET /v1/status | `{"version":1,"state":"idle\|working\|unknown","since":<unix ms>,"time":<unix ms>,"sources":[{"name":"app","state":"idle\|working\|unknown","active":<n>},{"name":"delegate","state":"idle\|working\|unknown","active":<n>}]}`. The `delegate` source is left out when there is no daemon socket |
+| GET /v1/status/events | Server-Sent Events. On connect, sends the current state; sends the whole state again whenever the state or the number of streams changes. While a stream is open, the delegate daemon is read again every 5 seconds, so a delegate change is sent without any app change |
 
-- `app`: `working` if at least one conversation is working, has queued messages, or has a sub-agent still running in the background after its turn ended (its conversation `state` is then `idle`). `active` is the number of agents at work: one for each conversation that is working or has queued messages, plus every sub-agent still running (nested ones too). A finished turn with two background sub-agents counts 2; a working turn with two counts 3. `unknown` if the manager does not respond.
+- `app`: `working` if at least one conversation is working, has queued messages (including held messages that are not paused, see Message queue), or has a sub-agent still running in the background after its turn ended (its conversation `state` is then `idle`). `active` is the number of agents at work: one for each conversation that is working or has queued messages, plus every sub-agent still running (nested ones too). A finished turn with two background sub-agents counts 2; a working turn with two counts 3. `unknown` if the manager does not respond.
+- `delegate`: the delegate daemon's running jobs (the daemon's `list_agents`, see Delegate jobs). `active` is the number of jobs in state `running`, from every agent name. Queued and held jobs do not count. `working` when `active` is above 0, otherwise `idle`. `unknown` if the socket exists but the daemon does not answer in 2 seconds or answers with something unreadable. If there is no socket file, the source is left out.
+  A delegate job is counted only here, and an app sub-agent only in `app`; the two are separate sources, so nothing is counted twice.
 - `state`: `working` if any source is `working`; otherwise `unknown` if any source is `unknown`; otherwise `idle` when all are `idle`.
 - `since`: when the overall `state` last changed. Counted from when the server started.
+- `since` for `delegate` is when the server first saw the change. Without an open stream, the daemon is read only when a request comes in, so `since` can be later than the job's real start.
 - No titles or contents are included. The response has `Cache-Control: no-store`.
 - `: ping` arrives every 60 seconds. Up to 4 streams can be open at once; opening a fifth closes the oldest.
 
@@ -241,9 +285,27 @@ For other programs to see whether Airis is working. There is no token; only the 
 curl http://100.64.0.1:8788/v1/status
 ```
 
+## Delegate jobs (read-only)
+
+For the app to list the delegate daemon's jobs (Claude and Codex jobs run through `delegate`). The "No token" rules above apply as written. Nothing is changed.
+
+- The daemon socket is `AIRIS_DELEGATE_SOCKET`. Default: `.airis/delegate/delegate.sock`, the daemon's own default, relative to the server's working folder.
+- `GET /v1/agents` returns `{"available":bool,"jobs":[DelegateJob]}`.
+  - `DelegateJob`: `{"id":"<job id>","task_id":"...","agent":"claude|codex","model":"...|null","state":"queued|running|held|succeeded|failed|cancelled|blocked|dropped","workdir":"...|null","depends_on":["<job id>",...],"depth":<n>,"created":<unix ms>,"updated":<unix ms>}`.
+  - Listed: every `queued`, `running` and `held` job, plus jobs whose `updated` is within the last 24 hours. Newest `updated` first, at most 200. Jobs whose `agent` is not `claude` or `codex` are left out.
+  - `workdir` is only the last two components of the job's folder (for example `work/Relay`). If the daemon does not send the folder, it is `null`.
+  - Never included: prompts, instructions, commands, verification commands, logs, summaries, final messages, and error text. Only the fields above are sent.
+  - `available` is `false`, with `"jobs":[]`, when the socket file is missing, the daemon does not answer within 2 seconds, or its answer cannot be read.
+- The daemon's answer is reused for 2 seconds.
+- `Cache-Control: no-store`. Only `GET` is a route; other methods are refused.
+
+```
+curl http://100.64.0.1:8788/v1/agents
+```
+
 ## Push notifications
 
-When a conversation's turn ends, a notification is sent to the registered devices. Both success and failure send one; a turn the owner stopped does not. Sending does not make the turn wait, and a failed send does not change how the turn ends.
+When a conversation's turn ends, a notification is sent to the registered devices. Both success and failure send one; a turn the owner stopped does not. A turn that ends while held messages are still to run sends none; the notification comes when the queue drains or the turn fails (see Message queue). Sending does not make the turn wait, and a failed send does not change how the turn ends.
 
 - Up to 20 devices. When exceeded, the longest-registered one is dropped first. If the token shape is wrong, 400 `invalid`.
   - `fcm`: 32 to 4096 characters, letters and digits plus `:`, `_`, `-`.
@@ -297,3 +359,36 @@ Where the app gets new versions. Distribution is handled by this server (GitHub 
 curl 'http://100.64.0.1:8788/v1/updates'
 curl -o airis.apk 'http://100.64.0.1:8788/v1/updates/android'
 ```
+
+## Boards
+
+A whiteboard is a list of drawing elements, kept one JSON file per board under `boards/` in the relay state folder (mode 600; the folder is mode 700). Writes are atomic. A deleted board moves to `boards/.trash/` and is no longer listed or readable. The "No token" rules above apply as written.
+
+Board: `{"id":"<32 lowercase hex>","title":"...","rev":<int>,"created":<unix ms>,"updated":<unix ms>,"elements":[Element]}`. `rev` starts at 1 and goes up by one on every write.
+Element: `{"id":"<1-64 chars of A-Z a-z 0-9 _ ->","type":"rect|ellipse|line|arrow|path|text|note","x","y","w","h","points","text","color"}`. Unknown fields are refused. Which fields a type takes:
+- `rect`, `ellipse`, `text`, `note`: `x`, `y`, `w`, `h` required (numbers). `text` optional (a label, or the content of a text or note). No `points`.
+- `line`, `arrow`: `points` required, exactly 2 `[x,y]` pairs. No `x`, `y`, `w`, `h`, `text`.
+- `path`: `points` required, 2 to 2000 `[x,y]` pairs. No `x`, `y`, `w`, `h`, `text`.
+- `color` optional: `default|red|orange|yellow|green|blue|purple`.
+- Coordinates are finite numbers with `|value| <= 1000000`, in absolute board coordinates. Element ids are unique within a board. Array order is the drawing order.
+
+Limits: 200 boards (the trash does not count; beyond that 429 `full`), 2000 elements per board, 1 MiB per board file (413 `too_large` beyond), title 1 to 200 characters with no control characters (surrounding spaces are trimmed), `text` 4000 characters. A board request body may be up to 2 MiB; larger is 413 `too_large`. Board routes do not use the 256 KiB JSON limit above. Invalid fields are 400 `invalid`.
+
+| Method, path | Body | Response |
+|---|---|---|
+| GET /v1/boards | | `[{"id","title","rev","updated"}]`, newest first |
+| POST /v1/boards | `{"title"?}` (an empty body is fine) | 201 Board. Without a title, `Untitled board` |
+| GET /v1/boards/{id} | | Board. 404 `not_found` for an unknown or malformed id |
+| PUT /v1/boards/{id} | `{"rev":<the rev you read>,"title"?,"elements"?}` (at least one of `title` and `elements`) | Board with rev+1. `elements` replaces the whole list. 409 `conflict` when `rev` is not the current rev; nothing is written |
+| DELETE /v1/boards/{id} | | `{"ok":true}` |
+
+Errors use the usual shape, `{"error":"<code>","message":"..."}`: 400 `invalid`, 404 `not_found`, 409 `conflict`, 413 `too_large`, 429 `full`, 500 `storage`.
+
+Events: `/v1/events` also sends a board line on every accepted write, including delete: `{"type":"board","id":0,"board":"<id>","rev":<int>}`, plus `"deleted":true` on delete. `id` is always 0 for boards. Conversation events are unchanged.
+
+```
+curl -X POST 'http://100.64.0.1:PORT/v1/boards' -H 'Content-Type: application/json' -d '{"title":"Plan"}'
+curl -X PUT 'http://100.64.0.1:PORT/v1/boards/<id>' -H 'Content-Type: application/json' -d '{"rev":1,"elements":[{"id":"a","type":"rect","x":0,"y":0,"w":120,"h":60,"text":"Hi"}]}'
+```
+
+The `airis-board` command (`src/bin/airis-board.rs`) does these calls for agents: `airis-board --url <relay> list | get <id> | new <title> | add <id> < elements.json | remove <id> <element-id>...`. Run `airis-board --help` for the element format and an example. `add` replaces an element with the same id and appends the rest. `add` and `remove` read the board, write it with the rev they read, and on 409 start again (up to 5 tries). The URL comes from `--url` or `AIRIS_RELAY_URL`.
