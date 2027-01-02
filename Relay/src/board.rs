@@ -336,7 +336,7 @@ fn read_file(path: &Path) -> Result<Board, Error> {
     })
 }
 
-fn ensure_dir(dir: &Path) -> Result<(), Error> {
+pub(crate) fn ensure_dir(dir: &Path) -> Result<(), Error> {
     fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| {
         eprintln!("보드 폴더 {}를 만들 수 없습니다: {e}", dir.display());
         Error::Storage
@@ -344,7 +344,7 @@ fn ensure_dir(dir: &Path) -> Result<(), Error> {
 }
 
 /// Writes through a temporary file in the same folder, so a reader never sees a half-written board.
-fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), Error> {
+pub(crate) fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), Error> {
     let temp = dir.join(format!(".{name}.{}.tmp", random_hex(8)?));
     let result = write_temp(&temp, &dir.join(name), bytes);
     if result.is_err() {
@@ -373,7 +373,7 @@ fn sync_dir(dir: &Path) {
     }
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())).unwrap_or(u64::MAX)
 }
 

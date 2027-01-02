@@ -447,6 +447,7 @@ dialog { width: 460px; max-width: calc(100vw - 32px); }
 }
 
 /* ---- Docs tab (html[data-tab="docs"], set by app.js): the tree takes the sidebar, the pane fills the rest of the window ---- */
+html[data-tab="docs"] #sidebar { width: max(20vw, 250px); }
 html[data-tab="docs"] #main, html[data-tab="docs"] #new-chat, html[data-tab="docs"] #sessions { display: none; }
 html[data-tab="docs"] #docs-pane {
   flex: 1 1 auto !important; width: auto !important; min-width: 0; position: relative !important;

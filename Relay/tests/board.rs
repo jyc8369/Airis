@@ -473,3 +473,43 @@ async fn access_rules_apply_to_board_routes() {
     let response = rig.router.clone().oneshot(request("GET", "/v1/boards", [100, 64, 0, 9], &[], "")).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn dashboard_script_updates_and_layout() {
+    let rig = rig();
+    let root = "/v1/dashboards/download";
+    let block = "/v1/dashboards/download/blocks/percent";
+    let value = format!("{block}/value");
+    assert_eq!(rig.call("PUT", root, json!({"title":"Download"})).await.0, StatusCode::NO_CONTENT);
+    let mut layout = json!({"title":"Percent","kind":"progress","x":0,"y":0,"w":6,"h":2,"stale_after_ms":1000});
+    assert_eq!(rig.call("PUT", block, layout.clone()).await.0, StatusCode::NO_CONTENT);
+    let (_, initial) = rig.raw("GET", root, "").await;
+    assert_eq!(initial["blocks"]["percent"]["stale"], true);
+    assert_eq!(rig.call("POST", &value, json!({"value":101})).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(rig.call("POST", &value, json!({"value":42})).await.0, StatusCode::NO_CONTENT);
+    layout["x"] = json!(6);
+    assert_eq!(rig.call("PUT", block, layout).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(rig.call("POST", &value, json!({"error":"network"})).await.0, StatusCode::NO_CONTENT);
+    let (_, saved) = rig.raw("GET", root, "").await;
+    assert_eq!(saved["blocks"]["percent"]["value"], 42);
+    assert_eq!(saved["blocks"]["percent"]["x"], 6);
+    assert_eq!(saved["blocks"]["percent"]["error"], "network");
+    assert!(saved["blocks"]["percent"]["updated_at"].is_number());
+    assert_eq!(rig.call("POST", &value, json!({"value":100})).await.0, StatusCode::NO_CONTENT);
+    let (_, recovered) = rig.raw("GET", root, "").await;
+    assert!(recovered["blocks"]["percent"]["error"].is_null());
+    assert!(recovered["rev"].as_u64() > saved["rev"].as_u64());
+    let (_, list) = rig.raw("GET", "/v1/dashboards", "").await;
+    assert_eq!(list[0]["rev"], recovered["rev"]);
+
+    let persisted = rig.dir.parent().unwrap().join("dashboards");
+    let fresh = airis_relay::dashboard::Dashboards::new(persisted);
+    let app = airis_relay::dashboard::router().with_state(fresh);
+    let response = app.oneshot(Request::builder().uri(root).body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let stored: Value = serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap()).unwrap();
+    assert_eq!(stored["blocks"]["percent"]["value"], 100);
+    assert_eq!(stored["rev"], recovered["rev"]);
+    assert_eq!(rig.raw("DELETE", root, "").await.0, StatusCode::NO_CONTENT);
+    assert_eq!(rig.raw("GET", root, "").await.0, StatusCode::NOT_FOUND);
+}

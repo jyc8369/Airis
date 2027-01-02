@@ -3,12 +3,12 @@
 
     cargo build -p airis && xvfb-run -a python3 tools/e2e.py [screenshot folder]
 """
-import base64, json, os, pathlib, shutil, subprocess, sys, tempfile, time, urllib.request
+import base64, json, os, pathlib, shutil, socket, subprocess, sys, tempfile, time, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 APP = pathlib.Path(os.environ.get("AIRIS_APP") or ROOT / "target" / "debug" / "Airis")  # AIRIS_APP: a binary built elsewhere
 SHOTS = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp())
-DRIVER = "http://127.0.0.1:4555"
+DRIVER = None
 home = tempfile.mkdtemp()
 # AIRIS_UPDATE_PLATFORM: on the Linux test, imitates the desktop update path (download, banner) as windows.
 env = {**os.environ, "HOME": home, "XDG_CONFIG_HOME": home + "/config", "XDG_DATA_HOME": home + "/data",
@@ -21,6 +21,30 @@ def wd(method, path, body=None):
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=60) as r:
         return json.load(r)["value"]
+
+
+def start_driver(driver_env):
+    global DRIVER
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    DRIVER = f"http://127.0.0.1:{port}"
+    proc = subprocess.Popen(["WebKitWebDriver", f"--port={port}"], env=driver_env,
+                            stdout=subprocess.DEVNULL)
+    try:
+        for _ in range(100):
+            if proc.poll() is not None:
+                raise RuntimeError("WebKitWebDriver exited before listening")
+            try:
+                wd("GET", "/status")
+                return proc
+            except urllib.error.URLError:
+                time.sleep(.1)
+        raise RuntimeError("WebKitWebDriver did not start")
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
 
 
 def js(script, *a):
@@ -162,8 +186,7 @@ def titlebar_check(kind, height):
     with open(home2 + "/config/dev.airis.desktop/config.json", "w") as f:
         json.dump({"server": server}, f)
     env2 = {**env, "HOME": home2, "XDG_CONFIG_HOME": home2 + "/config", "XDG_DATA_HOME": home2 + "/data", "AIRIS_TITLEBAR": kind}
-    DRIVER = "http://127.0.0.1:4556"
-    drv = subprocess.Popen(["WebKitWebDriver", "--port=4556"], env=env2, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    drv = start_driver(env2)
     try:
         time.sleep(1)
         sid = wd("POST", "/session", {"capabilities": {"alwaysMatch": {
@@ -251,8 +274,7 @@ relay = subprocess.Popen([sys.executable, str(ROOT / "tools/fake_relay.py"), "--
 server = relay.stdout.readline().strip()
 # Debug build: the update check reads releases from the fake relay (GitHub-shaped) instead of api.github.com.
 env["AIRIS_RELEASES_API"] = server
-driver = subprocess.Popen(["WebKitWebDriver", "--port=4555"], env=env,
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+driver = start_driver(env)
 sid = None
 try:
     time.sleep(1)
@@ -273,7 +295,7 @@ try:
          " && document.getElementById('tab-chat').getAttribute('aria-selected') === 'true'", "Linux: OS title bar kept, bar shows only the tabs, Chat selected")
     shot("tabs-native")
     # Update: downloads and verifies the new version 9.9.9; the restart button is in Settings. On Linux the files are not actually replaced, so a notice appears.
-    wait("document.getElementById('update-current').textContent === '0.1.27'", "Settings shows current version 0.1.27")
+    wait("document.getElementById('update-current').textContent === '0.1.28'", "Settings shows current version 0.1.28")
     wait("document.getElementById('open-settings').classList.contains('has-update')", "a dot on the Settings button")
     js("document.getElementById('open-settings').click()")
     wait("document.getElementById('settings').open && !document.getElementById('update-apply').hidden && document.getElementById('update-apply').textContent === 'Restart to update to 9.9.9'", "Settings: restart button for the new version")
@@ -862,8 +884,9 @@ try:
     js("document.querySelectorAll('#queue-rows .queue-row')[0].querySelector('[aria-label=\"Delete queued message\"]').click()")
     wait("document.querySelectorAll('#queue-rows .queue-row').length === 4 && ![...document.querySelectorAll('#queue-rows .queue-text')].some(x => x.textContent === '큐 하나')", "the trash button removes one message")
     # Edit on the attachment row: it leaves the queue, and its text and file come back into the composer
-    js("document.querySelectorAll('#queue-rows .queue-row')[0].querySelector('.queue-more').click()")
-    wait("!document.getElementById('menu').hidden && [...document.querySelectorAll('#menu button')].map(b => b.textContent).join('|') === 'Edit|Copy'", "the row menu offers Edit and Copy")
+    wait("(() => { if (document.getElementById('menu').hidden) document.querySelectorAll('#queue-rows .queue-row')[0].querySelector('.queue-more').click();"
+         " return !document.getElementById('menu').hidden && [...document.querySelectorAll('#menu button')].map(b => b.textContent).join('|') === 'Edit|Copy'; })()",
+         "the row menu offers Edit and Copy")
     menu_click("Edit")
     wait("document.querySelectorAll('#queue-rows .queue-row').length === 3 && document.querySelectorAll('.file-chip .fname')[0].textContent === '메모.txt' && document.getElementById('input').value === ''", "Edit takes the message out of the queue; its file goes back into the composer")
     js("window.__copied = null; navigator.clipboard.writeText = t => { window.__copied = t; return Promise.resolve(); }")
@@ -1109,6 +1132,9 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
     tree("Airis")
     wait(f"{title} === 'Airis' && !document.getElementById('docs-note').hidden", "tabs: a doc opens from the tree in Docs")
     wait("JSON.parse(localStorage.getItem('airis.docs')).open === false", "tabs: opening a doc in Docs does not open the chat-side pane")
+    wd("POST", f"/session/{sid}/window/rect", {"width": 1500, "height": 950})
+    wait("innerWidth >= 1400 && Math.abs(document.getElementById('sidebar').getBoundingClientRect().width - innerWidth * 0.2) < 1",
+         "wide Docs: tree takes 20% of the window")
     shot("tab-docs")
     js("[...document.querySelectorAll('#docs-note a.wiki')].find(a=>a.textContent==='보류 문서').click()")
     wait(f"{title} === '보류' && document.querySelector('#docs-tabs .side-tab.preview')", "tabs: a wikilink from a pinned tab opens the note in the preview tab")
@@ -1130,6 +1156,8 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
     js("document.getElementById('tab-chat').click()")
     wait(tab_state + " === 'true,false,false' && document.getElementById('input').value === '보내지 않은 글' && document.querySelectorAll('.file-chip .fsize').length === 1"
          " && document.getElementById('docs-pane').hidden", "tabs: Chat keeps the draft text and the attachment")
+    wait("Math.abs(document.getElementById('sidebar').getBoundingClientRect().width - 250) < 1", "wide Chat: sidebar keeps its original width")
+    wd("POST", f"/session/{sid}/window/rect", {"width": 1100, "height": 760})
     shot("tab-chat")
     js("window.__pad = document.createElement('div'); __pad.style.height = '3000px'; document.getElementById('chat').append(__pad);"
        "document.getElementById('scroll').scrollTop = 400")
@@ -1163,6 +1191,7 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
          "narrow 640: the note is readable")
     wait("document.getElementById('docs-tree').getBoundingClientRect().width >= 200 && document.getElementById('docs-graph-btn').getBoundingClientRect().right <= innerWidth",
          "narrow 640: tree and Graph button fit")
+    wait("Math.abs(document.getElementById('sidebar').getBoundingClientRect().width - 250) < 1", "narrow Docs: tree keeps its 250px minimum")
     shot("tab-docs-narrow")
     wd("POST", f"/session/{sid}/window/rect", {"width": win["width"], "height": win["height"]})
     # Ctrl+N from Docs: Chat comes back with a new chat; the draft of the other conversation is still there

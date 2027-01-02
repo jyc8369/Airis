@@ -79,6 +79,10 @@ impl axum::extract::FromRef<Arc<App>> for Boards {
     }
 }
 
+impl axum::extract::FromRef<Arc<App>> for crate::dashboard::Dashboards {
+    fn from_ref(app: &Arc<App>) -> Self { app.dashboards.clone() }
+}
+
 struct App {
     manager: Manager,
     bind: SocketAddr,
@@ -91,6 +95,7 @@ struct App {
     push: Push,
     delegate: Delegate,
     boards: Boards,
+    dashboards: crate::dashboard::Dashboards,
     streams: Arc<Mutex<Streams>>,
     status_streams: Arc<Mutex<Streams>>,
     clock: Arc<Mutex<Clock>>,
@@ -164,6 +169,7 @@ pub fn router(config: Config) -> Router {
         push: config.push,
         delegate,
         boards: Boards::new(manager_dir.join("boards")),
+        dashboards: crate::dashboard::Dashboards::new(manager_dir.join("dashboards")),
         streams: Arc::default(),
         status_streams: Arc::default(),
         clock,
@@ -181,6 +187,8 @@ pub fn router(config: Config) -> Router {
         .route("/v1/conversations/{id}", get(history).patch(rename).delete(remove))
         .route("/v1/conversations/{id}/messages", post(send))
         .route("/v1/conversations/{id}/delegate-notices", post(delegate_notice))
+        .route("/v1/conversations/{id}/schedules", get(schedule_list).post(schedule_add))
+        .route("/v1/conversations/{id}/schedules/{sid}", delete(schedule_cancel))
         .route("/v1/conversations/{id}/queue/{qid}", delete(unqueue))
         .route("/v1/conversations/{id}/queue/{qid}/send", post(send_queued))
         .route("/v1/conversations/{id}/work/{item}", get(work_detail))
@@ -201,6 +209,7 @@ pub fn router(config: Config) -> Router {
         .route("/v1/push", get(push_status))
         .route("/v1/push/devices", post(push_register).delete(push_unregister))
         .merge(board::router())
+        .merge(crate::dashboard::router())
         .fallback(missing)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
@@ -214,9 +223,10 @@ async fn guard(State(app): Shared, request: Request, next: Next) -> Response {
     if !peer.is_some_and(access::allowed_address) {
         return problem(StatusCode::FORBIDDEN, "forbidden", "Requests from this address are not accepted.");
     }
-    if request.uri().path().ends_with("/delegate-notices")
+    if (request.uri().path().ends_with("/delegate-notices")
+        || request.uri().path().split('/').nth(4) == Some("schedules"))
         && !peer.is_some_and(|ip| ip.is_loopback() || ip == app.bind.ip()) {
-        return problem(StatusCode::FORBIDDEN, "forbidden", "Delegate notices must originate on the relay host.");
+        return problem(StatusCode::FORBIDDEN, "forbidden", "Automatic conversation requests must originate on the relay host.");
     }
     let binary = request.method() == Method::POST && matches!(request.uri().path(), "/v1/attachments" | "/v1/agent-attachments");
     match access::browser_refusal(request.headers(), app.bind, binary) {
@@ -412,6 +422,33 @@ async fn delegate_notice(State(app): Shared, UrlPath(raw): UrlPath<String>, Json
     );
     app.manager.delegate_notice(id(&raw)?, n.job_id, text).await?;
     Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+struct ScheduleInput {
+    delay_seconds: Option<u64>,
+    at: Option<u64>,
+    text: String,
+}
+
+async fn schedule_add(State(app): Shared, UrlPath(raw): UrlPath<String>, Json(input): Json<ScheduleInput>) -> Answer {
+    use crate::sessions::ScheduleWhen;
+    let when = match (input.delay_seconds, input.at) {
+        (Some(seconds), None) => ScheduleWhen::Delay(seconds.checked_mul(1000).ok_or(Error::Invalid)?),
+        (None, Some(at)) => ScheduleWhen::At(at),
+        _ => return Err(Error::Invalid.into()),
+    };
+    let schedule = app.manager.schedule_add(id(&raw)?, when, input.text).await?;
+    Ok(Json(json!(schedule)))
+}
+
+async fn schedule_list(State(app): Shared, UrlPath(raw): UrlPath<String>) -> Answer {
+    Ok(Json(json!(app.manager.schedule_list(id(&raw)?).await?)))
+}
+
+async fn schedule_cancel(State(app): Shared, UrlPath((raw, sid)): UrlPath<(String, String)>) -> Answer {
+    app.manager.schedule_cancel(id(&raw)?, sid).await?;
+    Ok(ok())
 }
 
 async fn unqueue(State(app): Shared, UrlPath((raw, qid)): UrlPath<(String, String)>) -> Answer {

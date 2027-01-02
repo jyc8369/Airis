@@ -36,7 +36,7 @@ Open it with `Manager::open(Options::new(dir, cwd), adapters())`. It provides cr
 
 ```
 cargo build --release
-install -m 755 target/release/airis-relay target/release/airis-send /usr/local/bin/
+install -m 755 target/release/airis-relay target/release/airis-send target/release/airis-schedule /usr/local/bin/
 cp units/airis-relay.service /etc/systemd/system/
 systemctl edit airis-relay   # settings specific to this computer
 systemctl daemon-reload && systemctl enable --now airis-relay

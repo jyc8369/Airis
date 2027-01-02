@@ -840,3 +840,21 @@ async fn delegate_notice_endpoint_checks_state_and_deduplicates() {
     assert_eq!(snapshot.entries.iter().filter(|e| e.role == airis_relay::sessions::Role::User).count(), 1);
     assert!(snapshot.entries[0].text.contains("승인이 아닙니다"));
 }
+
+#[tokio::test]
+async fn schedule_endpoints_validate_list_and_cancel() {
+    let r = rig();
+    let id = r.manager.create(Engine::Claude, None, None, None).await.unwrap().id;
+    let path = format!("/v1/conversations/{id}/schedules");
+    for input in [json!({"delay_seconds":1,"text":"early"}),
+        json!({"delay_seconds":60,"at":123,"text":"ambiguous"}), json!({"delay_seconds":60,"text":""})] {
+        assert_eq!(r.call("POST", &path, &input.to_string()).await.0, StatusCode::BAD_REQUEST);
+    }
+    let (status, _) = r.call("POST", &path, &json!({"delay_seconds":60,"text":"check"}).to_string()).await;
+    assert_eq!(status, StatusCode::OK);
+    let items = r.manager.schedule_list(id).await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(r.call("GET", &path, "").await.0, StatusCode::OK);
+    assert_eq!(r.call("DELETE", &format!("{path}/{}", items[0].id), "").await.0, StatusCode::OK);
+    assert!(r.manager.schedule_list(id).await.unwrap().is_empty());
+}
