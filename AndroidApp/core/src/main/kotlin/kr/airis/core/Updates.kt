@@ -2,47 +2,21 @@ package kr.airis.core
 
 import java.io.File
 import java.security.MessageDigest
-import kotlinx.serialization.Serializable
-
-/** The platforms the server can publish an app for. [wire] is the path part of GET /v1/updates/{wire}. */
-enum class UpdatePlatform(val wire: String) { ANDROID("android"), WINDOWS("windows"), MACOS("macos") }
-
-/** One platform's published build. [code] is only sent for Android. */
-@Serializable
-data class PlatformUpdate(val version: String, val code: Long? = null, val size: Long, val sha256: String)
-
-/** GET /v1/updates. A platform with nothing published has no key, so its field is null. */
-@Serializable
-data class UpdateManifest(
-    val android: PlatformUpdate? = null,
-    val windows: PlatformUpdate? = null,
-    val macos: PlatformUpdate? = null,
-) {
-    fun of(platform: UpdatePlatform): PlatformUpdate? = when (platform) {
-        UpdatePlatform.ANDROID -> android
-        UpdatePlatform.WINDOWS -> windows
-        UpdatePlatform.MACOS -> macos
-    }
-}
 
 /** How an Android update is installed: without asking the user, or with the system confirmation. */
 enum class InstallMode { SILENT, CONFIRM }
 
 object UpdatePolicy {
-    /** The app asks the server at most this often when it comes back to the front. */
+    /** The app checks for a new release at most this often when it comes back to the front. */
     const val RESUME_INTERVAL_MS = 60L * 60 * 1000
 
     /** True when a check is due: never checked, the last check is an hour old, or the clock went back. */
     fun checkDue(lastCheckedMs: Long?, nowMs: Long): Boolean =
         lastCheckedMs == null || nowMs < lastCheckedMs || nowMs - lastCheckedMs >= RESUME_INTERVAL_MS
 
-    /** Android: the offered versionCode must be greater than the installed one. */
-    fun androidNewer(offered: PlatformUpdate, installedCode: Long): Boolean =
-        offered.code != null && offered.code > installedCode
-
-    /** Desktop: an A.B.C comparison where the offer is strictly greater. Nothing is ever lowered. */
-    fun desktopNewer(offered: String, current: String): Boolean =
-        (compareApiVersions(offered, current) ?: 0) > 0
+    /** True when [offered] is strictly greater than [installed], both A.B.C. Nothing is ever lowered. */
+    fun isNewer(offered: String, installed: String): Boolean =
+        (compareReleaseVersions(offered, installed) ?: 0) > 0
 
     /**
      * Silent install needs Android 12+ (setRequireUserAction), the UPDATE_PACKAGES_WITHOUT_USER_ACTION
@@ -52,9 +26,27 @@ object UpdatePolicy {
         if (sdk >= 31 && silentPermission && installerOfRecord == self) InstallMode.SILENT else InstallMode.CONFIRM
 }
 
-/** True when [file] has exactly the size and SHA-256 the server promised. A missing file is not valid. */
-fun verifyDownload(file: File, expected: PlatformUpdate): Boolean =
-    file.isFile && file.length() == expected.size && sha256Hex(file).equals(expected.sha256, ignoreCase = true)
+/**
+ * Compares two strict A.B.C versions (digits only). Returns null when either one is not A.B.C,
+ * so that a malformed name is never treated as newer.
+ */
+fun compareReleaseVersions(a: String, b: String): Int? {
+    val pa = parseReleaseVersion(a) ?: return null
+    val pb = parseReleaseVersion(b) ?: return null
+    for (i in 0..2) if (pa[i] != pb[i]) return pa[i].compareTo(pb[i])
+    return 0
+}
+
+private val RELEASE_VERSION = Regex("""(\d{1,6})\.(\d{1,6})\.(\d{1,6})""")
+
+private fun parseReleaseVersion(text: String): IntArray? {
+    val m = RELEASE_VERSION.matchEntire(text) ?: return null
+    return IntArray(3) { m.groupValues[it + 1].toInt() }
+}
+
+/** True when [file] has exactly the size and SHA-256 that were promised. A missing file is not valid. */
+fun verifyDownload(file: File, size: Long, sha256: String): Boolean =
+    file.isFile && file.length() == size && sha256Hex(file).equals(sha256, ignoreCase = true)
 
 fun sha256Hex(file: File): String {
     val digest = MessageDigest.getInstance("SHA-256")

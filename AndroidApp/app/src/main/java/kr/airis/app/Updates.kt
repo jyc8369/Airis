@@ -17,17 +17,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kr.airis.core.GitHubReleases
 import kr.airis.core.InstallMode
-import kr.airis.core.PlatformUpdate
-import kr.airis.core.RelayClient
-import kr.airis.core.ServerAddress
-import kr.airis.core.ServerConfig
-import kr.airis.core.UpdatePlatform
+import kr.airis.core.ReleaseOffer
 import kr.airis.core.UpdatePolicy
+import kr.airis.core.compareReleaseVersions
 import kr.airis.core.verifyDownload
 
 /** A downloaded, verified Android build waiting to be installed. */
-data class ReadyUpdate(val version: String, val code: Long, val file: File)
+data class ReadyUpdate(val version: String, val file: File)
 
 data class UpdateUi(
     val checking: Boolean = false,
@@ -38,7 +36,7 @@ data class UpdateUi(
 )
 
 /**
- * Checks the Airis server for a newer Android build, downloads it, and installs it through PackageInstaller.
+ * Checks GitHub Releases for a newer Android build, downloads it, and installs it through PackageInstaller.
  * Failures are kept quiet (the app keeps working); a manual check reports them in [UpdateUi.notice].
  */
 class UpdateController(
@@ -59,14 +57,12 @@ class UpdateController(
     }
 
     private fun newestDownload(): ReadyUpdate? = File(app.noBackupFilesDir, "updates").listFiles()
-        ?.mapNotNull { file -> DOWNLOAD_NAME.matchEntire(file.name)?.let { m ->
-            ReadyUpdate(m.groupValues[2], m.groupValues[1].toLongOrNull() ?: return@let null, file)
-        } }
-        ?.filter { it.code > installedCode && it.file.isFile }
-        ?.maxByOrNull { it.code }
+        ?.mapNotNull { file -> DOWNLOAD_NAME.matchEntire(file.name)?.let { m -> ReadyUpdate(m.groupValues[1], file) } }
+        ?.filter { UpdatePolicy.isNewer(it.version, installedName) && it.file.isFile }
+        ?.maxWithOrNull { a, b -> compareReleaseVersions(a.version, b.version) ?: 0 }
 
     /** The downloaded build when it is newer than the running one; the band shows only this. */
-    fun pending(ui: UpdateUi = _state.value): ReadyUpdate? = ui.ready?.takeIf { it.code > installedCode }
+    fun pending(ui: UpdateUi = _state.value): ReadyUpdate? = ui.ready?.takeIf { UpdatePolicy.isNewer(it.version, installedName) }
 
     /** Called at start and when the app comes back to the front; asks the server at most about hourly. */
     fun checkIfDue() {
@@ -81,22 +77,11 @@ class UpdateController(
         val now = System.currentTimeMillis()
         if (!manual && !UpdatePolicy.checkDue(settings.lastUpdateCheck, now)) return@withLock
         settings.lastUpdateCheck = now
-        val address = ServerAddress.parse(settings.address) as? ServerAddress.Result.Ok
-        if (address == null) {
-            if (manual) _state.update { it.copy(notice = "Save a server address first.") }
-            return@withLock
-        }
         _state.update { it.copy(checking = true) }
-        val client = RelayClient(ServerConfig(address.url))
         try {
-            val manifest = client.updates()
-            val offer = manifest?.android
-            when {
-                manifest == null -> notice(manual, "This server has no update feature.")
-                offer == null || !UpdatePolicy.androidNewer(offer, installedCode) ->
-                    notice(manual, "You're up to date. (current $installedName)")
-                else -> fetch(client, offer)
-            }
+            val offer = GitHubReleases().androidOffer(installedName)
+            if (offer == null) notice(manual, "You're up to date. (current $installedName)")
+            else fetch(offer)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -111,16 +96,15 @@ class UpdateController(
     }
 
     /** Keeps one verified copy per version: a file that already matches is reused, the rest are removed. */
-    private suspend fun fetch(client: RelayClient, offer: PlatformUpdate) {
-        val code = offer.code ?: return
+    private suspend fun fetch(offer: ReleaseOffer) {
         val dir = File(app.noBackupFilesDir, "updates").apply { mkdirs() }
-        val target = File(dir, "airis-$code-${offer.version}.apk")
-        if (!verifyDownload(target, offer)) {
-            val part = File(dir, "airis-$code.part")
+        val target = File(dir, "airis-${offer.version}.apk")
+        if (!verifyDownload(target, offer.size, offer.sha256)) {
+            val part = File(dir, "airis-${offer.version}.part")
             try {
-                client.downloadUpdate(UpdatePlatform.ANDROID, part)
-                if (!verifyDownload(part, offer)) {
-                    throw IllegalStateException("The downloaded file doesn't match the server's info.")
+                GitHubReleases().download(offer.url, part, offer.size)
+                if (!verifyDownload(part, offer.size, offer.sha256)) {
+                    throw IllegalStateException("The downloaded file doesn't match the release's checksum.")
                 }
                 if (!part.renameTo(target)) throw IllegalStateException("Couldn't save the downloaded file.")
             } finally {
@@ -129,7 +113,7 @@ class UpdateController(
         }
         dir.listFiles()?.filter { it.name != target.name }?.forEach { it.delete() }
         _state.update {
-            it.copy(ready = ReadyUpdate(offer.version, code, target), notice = "New version ${offer.version} downloaded.")
+            it.copy(ready = ReadyUpdate(offer.version, target), notice = "New version ${offer.version} downloaded.")
         }
     }
 
@@ -195,8 +179,8 @@ class UpdateController(
     }
 }
 
-/** File name of a verified download: airis-<versionCode>-<version>.apk */
-private val DOWNLOAD_NAME = Regex("""airis-(\d+)-(.+)\.apk""")
+/** File name of a verified download: airis-<version>.apk (releases carry no versionCode). */
+private val DOWNLOAD_NAME = Regex("""airis-(\d+\.\d+\.\d+)\.apk""")
 
 /** Receives the PackageInstaller status; asks the user to confirm when the system requires it. */
 class UpdateReceiver : android.content.BroadcastReceiver() {
