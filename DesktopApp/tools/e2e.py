@@ -224,7 +224,7 @@ try:
          " && document.getElementById('tab-chat').getAttribute('aria-selected') === 'true'", "Linux: OS title bar kept, bar shows only the tabs, Chat selected")
     shot("tabs-native")
     # Update: downloads and verifies the new version 9.9.9; the restart button is in Settings. On Linux the files are not actually replaced, so a notice appears.
-    wait("document.getElementById('update-current').textContent === '0.1.22'", "Settings shows current version 0.1.22")
+    wait("document.getElementById('update-current').textContent === '0.1.23'", "Settings shows current version 0.1.23")
     wait("document.getElementById('open-settings').classList.contains('has-update')", "a dot on the Settings button")
     js("document.getElementById('open-settings').click()")
     wait("document.getElementById('settings').open && !document.getElementById('update-apply').hidden && document.getElementById('update-apply').textContent === 'Restart to update to 9.9.9'", "Settings: restart button for the new version")
@@ -459,6 +459,15 @@ try:
     wait("document.querySelectorAll('.file-chip .fsize').length === 1 && document.querySelector('.file-chip img')", "pasted image attached", 30)
     js("document.querySelector('.file-chip button').click()")
     wait("document.querySelectorAll('.file-chip').length === 0", "pasted attachment removed")
+
+    # The webview's own right-click menu and reload shortcuts are off, except where text is typed
+    menu_blocked = ("const e=new MouseEvent('contextmenu',{bubbles:true,cancelable:true});"
+                    "document.querySelector(arguments[0]).dispatchEvent(e); return e.defaultPrevented")
+    assert js(menu_blocked, "#sidebar") and js(menu_blocked, "#entries"), "FAIL empty area shows the webview menu"
+    assert not js(menu_blocked, "#input"), "FAIL the composer lost its edit menu"
+    assert js("const e=new KeyboardEvent('keydown',{key:'r',code:'KeyR',ctrlKey:true,bubbles:true,cancelable:true});"
+              "document.body.dispatchEvent(e); return e.defaultPrevented"), "FAIL Ctrl+R reloads"
+    print("ok   no webview menu on empty areas, no reload shortcut")
 
     # Archive, rename, compact
     js("document.getElementById('chat-more').click()")

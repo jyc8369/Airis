@@ -1347,6 +1347,20 @@
     }
   }
 
+  // The webview's own menu (Back, Refresh, Print...) does not belong in the app. It stays only where it edits or copies text.
+  // The app's own menus call preventDefault themselves, before this runs.
+  document.addEventListener("contextmenu", (e) => {
+    const at = e.target;
+    const typing = at.closest && at.closest("textarea, input:not([type=file]):not([type=checkbox]):not([type=radio])");
+    const selection = window.getSelection();
+    const onSelection = selection && !selection.isCollapsed && selection.containsNode(at, true) && at !== document.body;
+    if (!typing && !onSelection) e.preventDefault();
+  });
+  // Reload and print are webview shortcuts as well; a reload would drop drafts.
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "F5" || ((e.ctrlKey || e.metaKey) && (e.code === "KeyR" || e.code === "KeyP"))) e.preventDefault();
+  });
+
   // Ctrl+V of an image or a copied file attaches it. Text wins when the clipboard holds both (Office copies add a picture).
   document.addEventListener("paste", (e) => {
     const data = e.clipboardData;
