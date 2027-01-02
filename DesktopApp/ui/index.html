@@ -14,6 +14,7 @@
     <button id="tab-chat" class="tb-tab" type="button" role="tab" aria-selected="true" aria-controls="app" tabindex="0">Chat</button>
     <button id="tab-docs" class="tb-tab" type="button" role="tab" aria-selected="false" aria-controls="app" tabindex="-1">Docs</button>
     <button id="tab-agents" class="tb-tab" type="button" role="tab" aria-selected="false" aria-controls="app" tabindex="-1">Agents</button>
+    <button id="tab-dashboard" class="tb-tab" type="button" role="tab" aria-selected="false" aria-controls="app" tabindex="-1">Dashboard</button>
   </div>
   <div id="tb-controls" class="tb-controls">
     <button id="tb-min" class="tb-btn" type="button" aria-label="Minimize" title="Minimize">
@@ -144,6 +145,16 @@
       <div id="agents-root" class="ag-root"></div>
       <div id="agents-projects" class="ag-projects"></div>
     </div>
+  </div>
+</section>
+
+<!-- The Dashboard tab (dashboard.js fills it): blocks that agents create, on a grid of 12 columns. Hidden outside the tab. -->
+<section id="dashboard-screen" class="dash-screen" aria-label="Dashboard" hidden>
+  <div id="dash-list" class="dash-list" role="group" aria-label="Dashboards"></div>
+  <p id="dash-note" class="dash-note" role="status" hidden></p>
+  <div id="dash-scroll" class="dash-scroll">
+    <p id="dash-empty" class="dash-empty" hidden></p>
+    <div id="dash-grid" class="dash-grid"></div>
   </div>
 </section>
 
@@ -310,6 +321,8 @@
 <script src="graph.js"></script>
 <script src="diagrams.js"></script>
 <script src="docs.js"></script>
+<script src="dashboard_model.js"></script>
+<script src="dashboard.js"></script>
 <script src="titlebar.js"></script>
 <script src="app.js"></script>
 </body>

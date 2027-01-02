@@ -5,6 +5,8 @@ use reqwest::{Client, Method, StatusCode, Url, redirect};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::dashboard::Layout;
+
 /// A pair of earlier messages from the side conversation. Sent along with follow-up questions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Turn {
@@ -62,6 +64,18 @@ pub fn normalize_server(input: &str) -> Result<String, Error> {
         return Err(bad());
     }
     Ok(url.as_str().trim_end_matches('/').to_string())
+}
+
+/// A dashboard or block id as the relay accepts it. Checked before it becomes part of a path.
+fn dashboard_id(id: &str) -> Result<&str, Error> {
+    let ok = !id.is_empty()
+        && id.len() <= 64
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if ok { Ok(id) } else { Err(Error::Refused("Invalid dashboard or block id.".into())) }
+}
+
+fn block_path(id: &str, block: &str) -> Result<String, Error> {
+    Ok(format!("/v1/dashboards/{}/blocks/{}", dashboard_id(id)?, dashboard_id(block)?))
 }
 
 /// Percent-encoding for query values. Only ASCII letters, digits and `-._~` are left as they are.
@@ -183,6 +197,62 @@ impl Api {
             .json()
             .await
             .map_err(|_| Error::Refused("Can't read the server's reply.".into()))
+    }
+
+    /// Dashboard summaries (GET /v1/dashboards). A 404 means an older server without dashboards.
+    pub async fn dashboards(&self) -> Result<Value, Error> {
+        self.get_or_missing("/v1/dashboards").await
+    }
+
+    /// One dashboard with its blocks. A 404 means it was deleted.
+    pub async fn dashboard(&self, id: &str) -> Result<Value, Error> {
+        let path = format!("/v1/dashboards/{}", dashboard_id(id)?);
+        self.get_or_missing(&path).await
+    }
+
+    /// Moves or resizes a block. The relay wants the whole layout, and keeps the block's value.
+    pub async fn dashboard_layout(&self, id: &str, block: &str, layout: &Layout) -> Result<(), Error> {
+        let path = block_path(id, block)?;
+        self.no_content(Method::PUT, &path, Some(json!(layout))).await
+    }
+
+    pub async fn dashboard_delete_block(&self, id: &str, block: &str) -> Result<(), Error> {
+        let path = block_path(id, block)?;
+        self.no_content(Method::DELETE, &path, None).await
+    }
+
+    async fn get_or_missing(&self, path: &str) -> Result<Value, Error> {
+        let response = self
+            .http
+            .get(format!("{}{path}", self.base))
+            .timeout(Duration::from_secs(8))
+            .send()
+            .await
+            .map_err(|_| Error::Offline)?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Err(Error::Missing);
+        }
+        check(response)
+            .await?
+            .json()
+            .await
+            .map_err(|_| Error::Refused("Can't read the server's reply.".into()))
+    }
+
+    /// A request whose successful reply has no body (204).
+    async fn no_content(&self, method: Method, path: &str, body: Option<Value>) -> Result<(), Error> {
+        let mut request = self
+            .http
+            .request(method, format!("{}{path}", self.base))
+            .timeout(Duration::from_secs(15));
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request.send().await.map_err(|_| Error::Offline)?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Err(Error::Refused("That block no longer exists.".into()));
+        }
+        check(response).await.map(|_| ())
     }
 
     pub async fn create(

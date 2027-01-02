@@ -563,8 +563,8 @@
     return name;
   }
 
-  // The top tabs: Chat (the default) and Docs. A missing or unknown saved value means Chat.
-  const VIEWS = ["chat", "docs", "agents"];
+  // The top tabs: Chat (the default), Docs, Agents and Dashboard. A missing or unknown saved value means Chat.
+  const VIEWS = ["chat", "docs", "agents", "dashboard"];
   function parseView(text) {
     return VIEWS.includes(text) ? text : "chat";
   }

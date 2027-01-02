@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use airis_core::api::{Api, DEFAULT_SERVER, Error, Turn, normalize_server};
 use airis_core::attachments;
 use airis_core::contract::{self, Verdict};
-use airis_core::{agents, md, sse, usage};
+use airis_core::{agents, dashboard, md, sse, usage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::ipc::{InvokeBody, Request, Response};
@@ -286,6 +286,27 @@ async fn delete_conversation(app: AppHandle, id: u64) -> Result<Value, String> {
 async fn agent_jobs(app: AppHandle) -> Result<agents::View, String> {
     let result = api(&app)?.agents().await;
     Ok(agents::view(result))
+}
+
+/// Dashboard tab: the summaries, one dashboard, and the owner's arranging and deleting of blocks.
+#[tauri::command]
+async fn dashboards(app: AppHandle) -> Result<dashboard::View, String> {
+    Ok(dashboard::view(api(&app)?.dashboards().await))
+}
+
+#[tauri::command]
+async fn dashboard_get(app: AppHandle, id: String) -> Result<dashboard::View, String> {
+    Ok(dashboard::view(api(&app)?.dashboard(&id).await))
+}
+
+#[tauri::command]
+async fn dashboard_layout(app: AppHandle, id: String, block: String, layout: dashboard::Layout) -> Result<(), String> {
+    api(&app)?.dashboard_layout(&id, &block, &layout).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn dashboard_delete_block(app: AppHandle, id: String, block: String) -> Result<(), String> {
+    api(&app)?.dashboard_delete_block(&id, &block).await.map_err(|e| e.to_string())
 }
 
 /// Subscription usage. Returns the result the screen draws directly.
@@ -681,6 +702,10 @@ fn main() {
             delete_conversation,
             usage,
             agent_jobs,
+            dashboards,
+            dashboard_get,
+            dashboard_layout,
+            dashboard_delete_block,
             markdown,
             open_link,
             rename_conversation,

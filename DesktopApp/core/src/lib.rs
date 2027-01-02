@@ -4,6 +4,7 @@ pub mod api;
 pub mod attachments;
 pub mod browser_setup;
 pub mod contract;
+pub mod dashboard;
 pub mod docs;
 pub mod github;
 pub mod md;

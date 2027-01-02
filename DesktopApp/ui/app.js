@@ -46,9 +46,9 @@
   const side = Airis.createSide(); // side conversation tabs (memory only)
   let sideOpen = false; // whether the side conversation panel is open
   const SIDE_KEY = "airis.sideWidth";
-  const VIEW_KEY = "airis.view"; // the tab last shown: "chat", "docs" or "agents"
+  const VIEW_KEY = "airis.view"; // the tab last shown: "chat", "docs", "agents" or "dashboard"
   const root = document.documentElement;
-  let mainTab = "chat"; // the top tab on screen: Chat (conversation, side chat, usage), Docs (tree and documents) or Agents (the board)
+  let mainTab = "chat"; // the top tab on screen: Chat (conversation, side chat, usage), Docs, Agents (the board) or Dashboard
   let chatScroll = 0; // conversation scroll position while the Docs tab is shown (the hidden screen loses it)
 
   function el(tag, cls, text) {
@@ -1592,10 +1592,10 @@
     renderSide();
   }
 
-  // ---- Top tabs: Chat and Docs. Both screens stay in the DOM, so switching keeps the draft, the attachments, the open
+  // ---- Top tabs. All screens stay in the DOM, so switching keeps the draft, the attachments, the open
   // conversation and the document tabs. Only the screen is hidden (html[data-tab] in style.css). Nothing of the pane
   // state (sideOpen, the docs pane's open state) changes when switching.
-  const TAB_BUTTONS = { chat: "tab-chat", docs: "tab-docs", agents: "tab-agents" };
+  const TAB_BUTTONS = { chat: "tab-chat", docs: "tab-docs", agents: "tab-agents", dashboard: "tab-dashboard" };
 
   function renderTabs() {
     for (const [name, id] of Object.entries(TAB_BUTTONS)) {
@@ -1619,6 +1619,8 @@
     mainTab = next;
     root.dataset.tab = next;
     $("agents-screen").hidden = next !== "agents";
+    $("dashboard-screen").hidden = next !== "dashboard";
+    AirisDashboard.show(next === "dashboard" && !document.hidden);
     if (Airis.delegatePollingShown(next, document.hidden)) {
       startBoard();
       renderBoard();
@@ -1653,6 +1655,7 @@
   $("tab-chat").addEventListener("click", () => setTab("chat"));
   $("tab-docs").addEventListener("click", () => setTab("docs"));
   $("tab-agents").addEventListener("click", () => setTab("agents"));
+  $("tab-dashboard").addEventListener("click", () => setTab("dashboard"));
   // Arrow keys, Home and End move between the tabs and select the one reached (as in the ARIA tabs pattern).
   $("tabs").addEventListener("keydown", (e) => {
     const names = Object.keys(TAB_BUTTONS);
@@ -2668,7 +2671,7 @@
     renderControls();
   }
 
-  // The usage screen belongs to Chat: from the Docs or Agents tab it brings Chat back and shows the screen (it does not close a screen left open).
+  // The usage screen belongs to Chat: from another tab it brings Chat back and shows the screen (it does not close a screen left open).
   $("open-usage").addEventListener("click", () => {
     if (mainTab !== "chat") {
       setTab("chat");
@@ -2692,6 +2695,7 @@
     // The Agents board asks the relay only while the window is in front.
     if (document.hidden) stopBoard();
     else startBoard();
+    AirisDashboard.show(mainTab === "dashboard" && !document.hidden);
     if (document.hidden) return;
     if (hasServer) connect();
     if (usageOpen) loadUsage(false);
@@ -2762,6 +2766,7 @@
     hasServer = true;
     $("settings").close();
     store.reset();
+    AirisDashboard.reset();
     drafts.clear();
     files = [];
     catalog = {};
@@ -2774,6 +2779,7 @@
 
   async function start() {
     await listen("relay", onRelay);
+    AirisDashboard.init({ confirm: confirmDialog, ready: () => hasServer });
     applyTab(savedTab());
     render();
     renderSide();

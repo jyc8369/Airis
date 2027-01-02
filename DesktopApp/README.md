@@ -30,11 +30,17 @@ On first launch, enter the relay server address in the settings window (for exam
 
 When a task finishes while the window is not in front, an OS notification appears.
 
+## Dashboard tab
+
+The fourth top tab draws the dashboards the relay serves (`/v1/dashboards`, see `Relay/API.md`): number, progress, line chart, table and text blocks on a grid of 12 columns. Agents create dashboards and blocks; the owner drags a block by its header to move it, drags its corner to resize it (or uses the arrow keys and Shift+arrows on a focused block), and deletes it with ✕ after a confirmation. The relay is asked every 2 seconds while the tab is on screen. Blocks show when they are stale, failed or still without data, and when the server is unreachable the last data stays with editing off. Block content is untrusted and is only ever drawn as plain text; charts are drawn by the app itself, with no library.
+
 ## Tests
 
 ```sh
 cargo test -p airis-core
-node --test tests/state.test.js
+node --test tests/*.test.js
+# Dashboard tab in the real window against the real relay on a throwaway port (needs webkit2gtk-driver and xvfb)
+(cd ../Relay && cargo build) && cargo build -p airis && xvfb-run -a python3 tools/e2e_dashboard.py /tmp/shots-dashboard
 # Full Linux test run (needs webkit2gtk-driver, xvfb and openbox; openbox is the window manager for the title bar maximize check)
 cargo build -p airis && xvfb-run -a python3 tools/e2e.py /tmp/shots
 ```

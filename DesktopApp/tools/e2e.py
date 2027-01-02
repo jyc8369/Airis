@@ -288,14 +288,14 @@ try:
        "document.getElementById('settings-form').requestSubmit()", server)
     wait("document.getElementById('conn').textContent.includes('Connected')", "connected after save")
     # Linux keeps the OS title bar (the custom bar is only for Windows and macOS, or the AIRIS_TITLEBAR imitation below)
-    # The app's bar stays on Linux but shows only the Chat and Docs tabs (no name, no window buttons)
+    # The app's bar stays on Linux but shows only the tabs (no name, no window buttons)
     wait("!document.getElementById('titlebar').hidden && document.documentElement.dataset.titlebar === 'native'"
          " && getComputedStyle(document.querySelector('#titlebar .tb-title')).display === 'none'"
-         " && document.getElementById('tb-controls').hidden && document.querySelectorAll('#tabs [role=tab]').length === 3"
+         " && document.getElementById('tb-controls').hidden && document.querySelectorAll('#tabs [role=tab]').length === 4"
          " && document.getElementById('tab-chat').getAttribute('aria-selected') === 'true'", "Linux: OS title bar kept, bar shows only the tabs, Chat selected")
     shot("tabs-native")
     # Update: downloads and verifies the new version 9.9.9; the restart button is in Settings. On Linux the files are not actually replaced, so a notice appears.
-    wait("document.getElementById('update-current').textContent === '0.1.28'", "Settings shows current version 0.1.28")
+    wait("document.getElementById('update-current').textContent === '0.1.29'", "Settings shows current version 0.1.29")
     wait("document.getElementById('open-settings').classList.contains('has-update')", "a dot on the Settings button")
     js("document.getElementById('open-settings').click()")
     wait("document.getElementById('settings').open && !document.getElementById('update-apply').hidden && document.getElementById('update-apply').textContent === 'Restart to update to 9.9.9'", "Settings: restart button for the new version")
@@ -1106,8 +1106,8 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
     wait(pane_shown, "reopen docs pane")
 
     # Top tabs: Chat (the default) and Docs. Switching keeps the chat state and the docs pane's own state.
-    tab_state = "[document.getElementById('tab-chat'), document.getElementById('tab-docs'), document.getElementById('tab-agents')].map(b => b.getAttribute('aria-selected')).join()"
-    wait(tab_state + " === 'true,false,false' && document.documentElement.dataset.tab === 'chat' && document.getElementById('tab-chat').tabIndex === 0"
+    tab_state = "[document.getElementById('tab-chat'), document.getElementById('tab-docs'), document.getElementById('tab-agents'), document.getElementById('tab-dashboard')].map(b => b.getAttribute('aria-selected')).join()"
+    wait(tab_state + " === 'true,false,false,false' && document.documentElement.dataset.tab === 'chat' && document.getElementById('tab-chat').tabIndex === 0"
          " && document.getElementById('tab-docs').tabIndex === -1", "tabs: Chat is selected by default, and Tab reaches it")
     js("const i = document.getElementById('input'); i.value = '보내지 않은 글'; i.dispatchEvent(new Event('input', {bubbles: true}))")
     js(UPLOAD, [["메모.txt", list(b"memo")]])
@@ -1122,7 +1122,7 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
     js("document.getElementById('docs-pane-close').click()")
     wait("document.getElementById('docs-pane').hidden && JSON.parse(localStorage.getItem('airis.docs')).open === false", "tabs: chat-side docs pane closed")
     js("document.getElementById('tab-docs').click()")
-    wait("document.documentElement.dataset.tab === 'docs' && " + tab_state + " === 'false,true,false'", "tabs: Docs shows the documents")
+    wait("document.documentElement.dataset.tab === 'docs' && " + tab_state + " === 'false,true,false,false'", "tabs: Docs shows the documents")
     wait("document.getElementById('main').offsetParent === null && document.getElementById('new-chat').offsetParent === null"
          " && document.getElementById('sessions').offsetParent === null && document.getElementById('side').hidden", "tabs: conversation, list and side chat are not shown")
     wait("(p => Math.abs(p.getBoundingClientRect().right - innerWidth) < 1 && Math.abs(p.getBoundingClientRect().left - document.getElementById('sidebar').getBoundingClientRect().right) < 1"
@@ -1154,7 +1154,7 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
          "tabs: Ctrl+\\ does nothing in Docs")
     # Back in Chat: the draft and the attachment are kept, the scroll position too, and the closed pane stays closed
     js("document.getElementById('tab-chat').click()")
-    wait(tab_state + " === 'true,false,false' && document.getElementById('input').value === '보내지 않은 글' && document.querySelectorAll('.file-chip .fsize').length === 1"
+    wait(tab_state + " === 'true,false,false,false' && document.getElementById('input').value === '보내지 않은 글' && document.querySelectorAll('.file-chip .fsize').length === 1"
          " && document.getElementById('docs-pane').hidden", "tabs: Chat keeps the draft text and the attachment")
     wait("Math.abs(document.getElementById('sidebar').getBoundingClientRect().width - 250) < 1", "wide Chat: sidebar keeps its original width")
     wd("POST", f"/session/{sid}/window/rect", {"width": 1100, "height": 760})
@@ -1197,7 +1197,7 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
     # Ctrl+N from Docs: Chat comes back with a new chat; the draft of the other conversation is still there
     js("document.getElementById('tab-docs').click()")
     key("KeyN", key="ㅜ", ctrlKey=True)
-    wait(tab_state + " === 'true,false,false' && document.getElementById('title').textContent === 'New chat' && document.getElementById('input').value === ''",
+    wait(tab_state + " === 'true,false,false,false' && document.getElementById('title').textContent === 'New chat' && document.getElementById('input').value === ''",
          "tabs: Ctrl+N from Docs brings Chat back to a new chat")
     js("[...document.querySelectorAll('#sessions .open')].find(b => b.textContent.includes('(fork) (fork)')).click()")
     wait("document.getElementById('input').value === '보내지 않은 글' && document.querySelectorAll('.file-chip .fsize').length === 1",
@@ -1224,10 +1224,10 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
         wait("document.getElementById('conn').textContent.includes('Connected')", "restarted: connected", 30)
     js("document.getElementById('tab-docs').click()")
     restart()
-    wait("document.documentElement.dataset.tab === 'docs' && " + tab_state + " === 'false,true,false'", "restart: the Docs tab is remembered")
+    wait("document.documentElement.dataset.tab === 'docs' && " + tab_state + " === 'false,true,false,false'", "restart: the Docs tab is remembered")
     js("document.getElementById('tab-chat').click()")
     restart()
-    wait("document.documentElement.dataset.tab === 'chat' && " + tab_state + " === 'true,false,false'", "restart: the Chat tab is remembered")
+    wait("document.documentElement.dataset.tab === 'chat' && " + tab_state + " === 'true,false,false,false'", "restart: the Chat tab is remembered")
     # The pane was open before the restart, so it is still open (pressing Docs would close it)
     wait(pane_shown + " && JSON.parse(localStorage.getItem('airis.docs')).open === true", "restart: chat-side docs pane still open")
     shot("tab-chat-docs-pane")
