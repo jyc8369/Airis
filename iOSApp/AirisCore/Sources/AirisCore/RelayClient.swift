@@ -43,7 +43,7 @@ public protocol RelayAPI: PushAPI {
     func compact(_ id: Int) async throws
     /// Splits the conversation at its last finished turn. 400 `unsupported` for engines that cannot split.
     func fork(_ id: Int, title: String?) async throws -> Conversation
-    /// One side question, answered without changing the conversation. 400 `unsupported` for codex and grok.
+    /// One side question, answered without changing the conversation. 400 `unsupported` for codex.
     func btw(_ id: Int, text: String, history: [SideExchange]) async throws -> String
     func upload(name: String, data: Data) async throws -> UploadedAttachment
     /// The file as it was uploaded (`GET /v1/attachments/{id}`).

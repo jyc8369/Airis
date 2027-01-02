@@ -60,12 +60,11 @@ final class NewFieldsTests: XCTestCase {
         {"providers":[
           {"engine":"claude","ok":true,"limits":[{"name":"5-hour","used_percent":94},{"name":"Weekly","used_percent":23}]},
           {"engine":"codex","ok":false,"error":"로그인이 필요합니다.","limits":[]},
-          {"engine":"grok","ok":true,"limits":[{"name":"Weekly","used_percent":61.3}]}
+          {"engine":"other","ok":true,"limits":[{"name":"Weekly","used_percent":61.3}]}
         ]}
         """
         let bars = usageBars(try JSONDecoder().decode(UsageResponse.self, from: Data(body.utf8)))
-        XCTAssertEqual(bars, [UsageBar(engine: .claude, percent: 94), UsageBar(engine: .codex, percent: nil),
-                              UsageBar(engine: .grok, percent: 61.3)])
+        XCTAssertEqual(bars, [UsageBar(engine: .claude, percent: 94), UsageBar(engine: .codex, percent: nil)])
     }
 
     func testAttachmentIdDecodesAndOldEntriesStillWork() throws {

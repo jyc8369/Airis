@@ -52,7 +52,7 @@ class ReducerTest {
 
     @Test fun listAndFinishDetection() {
         val a = info
-        val b = Conversation(2, engine = Engine.GROK, updated = 5)
+        val b = Conversation(2, engine = Engine.CODEX, updated = 5)
         var list = emptyList<Conversation>().upsert(a).upsert(b)
         assertEquals(listOf(2L, 1L), list.map { it.id })
         list = list.apply(event(1, ServerEvent.Body.Changed(a.copy(updated = 9))))

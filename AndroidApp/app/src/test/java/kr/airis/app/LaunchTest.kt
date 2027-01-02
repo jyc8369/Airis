@@ -41,7 +41,7 @@ class LaunchTest {
             service.destroy()
 
             shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
-            Notifications.finished(app, Conversation(5, "점검", Engine.GROK), Done(text = "끝"))
+            Notifications.finished(app, Conversation(5, "점검", Engine.CODEX), Done(text = "끝"))
         }
         val manager = app.getSystemService(NotificationManager::class.java)
         val posted = shadowOf(manager).getNotification("5", 2)

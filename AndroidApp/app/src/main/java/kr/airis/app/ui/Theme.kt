@@ -31,7 +31,6 @@ val Engine.color
     get() = when (this) {
         Engine.CLAUDE -> Color(0xFFE8894A)
         Engine.CODEX -> Color(0xFFFFFFFF)
-        Engine.GROK -> Color(0xFFA678F0)
     }
 
 @Composable

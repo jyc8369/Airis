@@ -4,6 +4,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -34,6 +35,12 @@ fun parseEvent(data: String): ServerEvent? = runCatching {
     }
     ServerEvent(n, id, body)
 }.getOrNull()
+
+/** Conversations this app can read. One with an engine it does not know is skipped; the rest still load. */
+fun parseConversationList(body: String): List<Conversation> =
+    json.parseToJsonElement(body).jsonArray.mapNotNull { item ->
+        runCatching { json.decodeFromJsonElement(Conversation.serializer(), item) }.getOrNull()
+    }
 
 /** Engines this app does not know are skipped. */
 fun parseModels(body: String): ModelCatalog {

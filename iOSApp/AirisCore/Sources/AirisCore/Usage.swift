@@ -199,16 +199,17 @@ public struct UsageBar: Equatable, Sendable {
     public var percent: Double?
 }
 
-/// Bars for the engines the server reports in its usage, in engine order. Grok has a bar only when the server reports it.
+/// One bar per engine, in engine order. Unknown or failed engines have no percent.
 public func usageBars(_ response: UsageResponse) -> [UsageBar] {
-    Engine.allCases.compactMap { engine in
-        guard let provider = response.providers.first(where: { $0.engine == engine.rawValue }) else { return nil }
-        let top = provider.ok ? provider.limits.map { clampPercent($0.usedPercent) }.max() : nil
+    Engine.allCases.map { engine in
+        let provider = response.providers.first { $0.engine == engine.rawValue }
+        guard let provider, provider.ok else { return UsageBar(engine: engine, percent: nil) }
+        let top = provider.limits.map { clampPercent($0.usedPercent) }.max()
         return UsageBar(engine: engine, percent: top)
     }
 }
 
-/// Bars shown before the usage loads, or when it fails: Claude and Codex without a percent.
+/// Bars shown before the usage loads, or when it fails: every engine without a percent.
 public func placeholderBars() -> [UsageBar] {
-    [Engine.claude, Engine.codex].map { UsageBar(engine: $0, percent: nil) }
+    Engine.allCases.map { UsageBar(engine: $0, percent: nil) }
 }

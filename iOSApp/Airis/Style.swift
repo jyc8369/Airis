@@ -23,7 +23,6 @@ extension Engine {
         switch self {
         case .claude: .orange
         case .codex: .white
-        case .grok: .purple
         }
     }
 }

@@ -10,8 +10,6 @@ struct EngineSheet: View {
 
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
-    /// The engine the sheet opened with. It stays listed even when the server no longer offers it, so an existing chat can still show its choice.
-    private let initial: Engine
     @State private var engine: Engine
     @State private var model: String?
     @State private var effort: String?
@@ -22,7 +20,6 @@ struct EngineSheet: View {
         self.confirm = confirm
         self.onConfirm = onConfirm
         // Starts from the current choice, so confirming unchanged does not reset it.
-        self.initial = engine
         _engine = State(initialValue: engine)
         _model = State(initialValue: model)
         _effort = State(initialValue: effort)
@@ -31,7 +28,6 @@ struct EngineSheet: View {
     var body: some View {
         let options = app.session.models[engine] ?? []
         let chosen = options.first { $0.id == model }
-        let offered = offeredEngines(app.session.models)
         let efforts = chosen?.efforts ?? []
 
         ScrollView {
@@ -39,7 +35,7 @@ struct EngineSheet: View {
                 Text(title).font(.title3.weight(.semibold)).padding(.bottom, 8)
 
                 section("Engine") {
-                    ForEach(Engine.allCases.filter { offered.contains($0) || $0 == initial }) { item in
+                    ForEach(Engine.allCases) { item in
                         choice(item.label, selected: item == engine, id: "engine-\(item.rawValue)",
                                leading: { EngineDot(engine: item) }) {
                             if item != engine {

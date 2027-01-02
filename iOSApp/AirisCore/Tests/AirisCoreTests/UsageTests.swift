@@ -38,7 +38,8 @@ final class UsageTests: XCTestCase {
         XCTAssertEqual(resetLabel(now: now, at: at(2027, 1, 8, 10, 14), timeZone: seoul), "Resets Jan 8 at 10:14 · in 6d 12h")
         XCTAssertEqual(resetLabel(now: now, at: at(2027, 1, 2, 20, 31), timeZone: seoul), "Resets Jan 2 at 20:31 · in 22h 17m")
         XCTAssertEqual(resetLabel(now: at(2027, 1, 1, 20, 31), at: at(2027, 1, 2, 20, 31), timeZone: seoul), "Resets Jan 2 at 20:31 · in 1d")
-        XCTAssertEqual(resetLabel(now: at(2026, 12, 30, 10, 0), at: at(2027, 1, 2, 9, 0), timeZone: seoul), "Resets Jan 2 at 09:00 · in 2d 23h")
+        // Dec 30 2026 to Jan 2 2027 crosses a year, so the year is shown.
+        XCTAssertEqual(resetLabel(now: at(2026, 12, 30, 10, 0), at: at(2027, 1, 2, 9, 0), timeZone: seoul), "Resets Jan 2, 2027 at 09:00 · in 2d 23h")
         XCTAssertEqual(resetLabel(now: at(2027, 12, 31, 9, 0), at: at(2028, 1, 1, 9, 0), timeZone: seoul), "Resets Jan 1, 2028 at 09:00 · in 1d")
     }
 
@@ -60,12 +61,14 @@ final class UsageTests: XCTestCase {
           {"engine":"claude","ok":true,"error":null,"plan":null,"fetched":1,
            "limits":[{"name":"5-hour","used_percent":96.0,"resets_at":\(now + 3_600_000)},{"name":"Weekly","used_percent":23.4,"resets_at":null}]},
           {"engine":"codex","ok":false,"error":"로그인이 필요합니다.","plan":null,"fetched":1,"limits":[]},
-          {"engine":"grok","ok":true,"error":null,"plan":"Premium","fetched":1,"limits":[{"name":"주간 · Opus","used_percent":150,"resets_at":null}]}
+          {"engine":"other","ok":true,"error":null,"plan":"Premium","fetched":1,"limits":[{"name":"주간 · Opus","used_percent":150,"resets_at":null}]}
         ]}
         """
         let response = try JSONDecoder().decode(UsageResponse.self, from: Data(body.utf8))
         let cards = usageCards(response)
-        XCTAssertEqual(cards.map(\.engine), [.claude, .codex, .grok])
+        // An engine this app does not know keeps its wire name and gets no engine colour or bar.
+        XCTAssertEqual(cards.map(\.engine), [.claude, .codex, nil])
+        XCTAssertEqual(cards[2].name, "other")
         XCTAssertEqual(cards[0].rows[0].percentText, "96% used")
         XCTAssertEqual(cards[0].rows[0].level, .danger)
         XCTAssertEqual(cards[0].rows[0].resetsAt, now + 3_600_000)
@@ -76,6 +79,16 @@ final class UsageTests: XCTestCase {
         XCTAssertTrue(cards[1].rows.isEmpty)
         XCTAssertEqual(cards[2].plan, "Premium")
         XCTAssertEqual(cards[2].rows[0].percent, 100)
+    }
+
+    func testUsageBarsHaveOneEntryPerEngine() throws {
+        let response = try JSONDecoder().decode(UsageResponse.self, from: Data(#"""
+        {"providers":[{"engine":"claude","ok":true,"limits":[{"name":"Weekly","used_percent":10}]},
+                      {"engine":"codex","ok":false,"error":"x","limits":[]},
+                      {"engine":"other","ok":true,"limits":[{"name":"Weekly","used_percent":61}]}]}
+        """#.utf8))
+        XCTAssertEqual(usageBars(response), [UsageBar(engine: .claude, percent: 10), UsageBar(engine: .codex, percent: nil)])
+        XCTAssertEqual(placeholderBars(), [UsageBar(engine: .claude, percent: nil), UsageBar(engine: .codex, percent: nil)])
     }
 
     func testFailuresBecomeStates() {

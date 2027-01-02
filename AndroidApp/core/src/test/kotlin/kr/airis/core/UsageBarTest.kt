@@ -19,11 +19,13 @@ class UsageBarTest {
         assertNull(bars[1].percent)
     }
 
-    @Test fun grokHasABarOnlyWhenTheServerReportsIt() {
+    @Test fun unknownEngineCardsGetNoBar() {
         val claude = UsageCard(Engine.CLAUDE, "Claude", null, null, listOf(UsageRow("Weekly", 10.0, "10% used", UsageLevel.NORMAL, null)))
-        val grok = UsageCard(Engine.GROK, "Grok", null, null, listOf(UsageRow("Weekly", 61.0, "61% used", UsageLevel.NORMAL, null)))
-        assertEquals(listOf(Engine.CLAUDE, Engine.GROK), usageBars(UsageState.Ready(listOf(claude, grok))).map { it.engine })
-        assertEquals(listOf(Engine.CLAUDE), usageBars(UsageState.Ready(listOf(claude))).map { it.engine })
+        val other = UsageCard(null, "other", null, null, listOf(UsageRow("Weekly", 61.0, "61% used", UsageLevel.NORMAL, null)))
+        val bars = usageBars(UsageState.Ready(listOf(claude, other)))
+        assertEquals(listOf(Engine.CLAUDE, Engine.CODEX), bars.map { it.engine })
+        assertEquals(10.0, bars[0].percent!!, 0.001)
+        assertNull(bars[1].percent)
     }
 
     @Test fun beforeTheUsageLoadsClaudeAndCodexShowDashes() {

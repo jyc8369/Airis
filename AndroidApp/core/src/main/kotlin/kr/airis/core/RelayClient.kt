@@ -11,7 +11,6 @@ import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
@@ -108,10 +107,7 @@ class RelayClient(private val config: ServerConfig) {
         },
     )
 
-    suspend fun list(): List<Conversation> = json.decodeFromString(
-        ListSerializer(Conversation.serializer()),
-        call(request("/v1/conversations").build()),
-    )
+    suspend fun list(): List<Conversation> = parseConversationList(call(request("/v1/conversations").build()))
 
     /**
      * GET /v1/health. A server without the route (404) or a body that is not JSON is an old server
