@@ -93,7 +93,7 @@ try:
        "document.getElementById('settings-form').requestSubmit()", server)
     wait("document.getElementById('conn').textContent.includes('Connected')", "connected after save")
     # Update banner: downloads and verifies the new version 9.9.9 and shows the "restart" button. On Linux the files are not actually replaced, so a notice appears.
-    wait("document.getElementById('update-current').textContent === '0.1.15'", "Settings shows current version 0.1.15")
+    wait("document.getElementById('update-current').textContent === '0.1.16'", "Settings shows current version 0.1.16")
     wait("!document.getElementById('update-band').hidden && document.getElementById('update-apply').textContent === 'Restart to update to 9.9.9'", "update band: restart button for the new version")
     js("document.getElementById('update-apply').click()")
     wait("document.getElementById('update-band-text').textContent.includes('This operating system does not update automatically.')", "failed restart is explained in the band")
@@ -106,10 +106,27 @@ try:
     wait("(r => r.width === 24 && r.height === 10)(document.getElementById('ctx-meter').getBoundingClientRect())", "meter size 24x10")
     wait("(f => Math.abs(f.getBoundingClientRect().width / document.getElementById('ctx-meter').getBoundingClientRect().width - 0.42) < 0.03)(document.querySelector('#ctx-meter .fill'))", "meter fill width 42%")
     wait("document.querySelector('#sessions .name').textContent === '첫 질문'", "list title")
+    # Readability: 24px between entries, 1.55 line height in replies, 24px above a heading that is not the first child
+    wait("(es => es.length > 1 && es.slice(1).every((e, i) => e.getBoundingClientRect().top - es[i].getBoundingClientRect().bottom >= 23.5))([...document.querySelectorAll('#entries > .entry')])", "at least 24px between entries")
+    wait("Math.abs(parseFloat(getComputedStyle(document.querySelector('#entries .md p')).lineHeight) - 21.7) < 0.2", "reply body line-height 1.55")
+    wait("getComputedStyle(document.querySelector('#entries .md h2')).marginTop === '0px' && getComputedStyle(document.querySelector('#entries .md h3')).marginTop === '24px'", "heading: no space above the first child, 24px above the others")
+    # Tables: no header fill, no vertical rules; the narrow table spans the text column; the wide one scrolls
+    wait("(t => getComputedStyle(t.querySelector('th')).backgroundColor === 'rgba(0, 0, 0, 0)' && getComputedStyle(t.querySelector('td')).borderLeftWidth === '0px')(document.querySelector('#entries .md .table-wrap table'))", "table: no header fill, no vertical rules")
+    wait("(w => Math.abs(w.querySelector('table').getBoundingClientRect().width - w.clientWidth) < 2)(document.querySelector('#entries .md .table-wrap'))", "narrow table spans the text width")
+    wait("(w => w.scrollWidth > w.clientWidth + 10)(document.querySelectorAll('#entries .md .table-wrap')[1])", "wide table scrolls sideways")
+    # Copy row under the finished reply: Copy and the time, copies the raw markdown, Copied for a moment
+    wait("document.querySelectorAll('#entries .reply-footer').length === 1 && document.querySelector('#entries .reply-footer .copy-reply').textContent === 'Copy'", "reply has a Copy row")
+    wait("/\\d:\\d\\d/.test(document.querySelector('#entries .reply-footer .reply-time').textContent)", "copy row shows the reply time")
+    wait("!document.querySelector('#entries .user').parentElement.querySelector('.reply-footer')", "user messages have no copy row")
+    js("window.__copied = null; navigator.clipboard.writeText = t => { window.__copied = t; return Promise.resolve(); };"
+       "document.querySelector('#entries .reply-footer .copy-reply').click()")
+    wait("window.__copied && window.__copied.startsWith('## Answer') && window.__copied.includes('|---|--:|') && window.__copied.includes('```sh')", "Copy puts the raw markdown on the clipboard")
+    wait("document.querySelector('#entries .reply-footer .copy-reply').textContent === 'Copied'", "button shows Copied")
     shot("chat")
 
     say("느리게 해줘")
     wait("document.getElementById('send').classList.contains('stop') && !document.getElementById('streaming').hidden", "running: stop button, streaming answer")
+    wait("!document.getElementById('streaming').querySelector('.reply-footer') && document.querySelectorAll('#entries .reply-footer').length === 1", "streaming reply has no copy row")
     wait("document.querySelector('#sessions h2').textContent === 'In progress'", "In progress group")
     say("이것도")
     wait("[...document.querySelectorAll('.user')].some(u=>u.textContent==='이것도') && document.getElementById('input').value===''", "adds a message with Enter while running")

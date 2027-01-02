@@ -50,21 +50,32 @@ h1 { font-size: 14px; margin: 0; white-space: nowrap; overflow: hidden; text-ove
 #empty { color: var(--dim); text-align: center; margin-top: 22vh; font-size: 18px; }
 .user { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 10px 14px; margin: 16px 0 16px auto; width: fit-content; max-width: 85%; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .assistant { margin: 12px 0; overflow-wrap: anywhere; user-select: text; }
+/* At least 24px between consecutive chat entries. Child margins collapse into this one. */
+.entry + .entry { margin-top: 24px; }
+.reply-footer { margin: 0 0 6px; font-size: 12px; }
+.copy-reply { padding: 2px 8px; font-size: 12px; color: var(--dim); }
+.copy-reply:hover { color: var(--text); }
 .row { display: flex; align-items: center; gap: 8px; color: var(--dim); font-size: 12px; margin: 6px 0; }
 .row.bad, .bad { color: var(--bad); }
 .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--claude); }
 
-.md p, .md ul, .md ol, .md blockquote, .md pre, .md table { margin: 0 0 10px; }
+/* Chat replies: body text 1.55 (the page body is 1.65). */
+.md { line-height: 1.55; }
+.md p, .md ul, .md ol, .md blockquote, .md pre, .md .table-wrap { margin: 0 0 10px; }
 .md p { white-space: pre-line; }
-.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { font-size: 15px; margin: 16px 0 8px; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { font-size: 15px; margin: 24px 0 8px; }
+.md > :first-child { margin-top: 0; }
 .md h1 { font-size: 19px; } .md h2 { font-size: 17px; }
 .md code { font: 12.5px/1.6 ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; background: var(--panel); border-radius: 5px; padding: 1px 5px; }
 .md pre { background: var(--side); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .md pre .bar { display: flex; justify-content: space-between; padding: 2px 6px 2px 12px; border-bottom: 1px solid var(--line); color: var(--dim); font-size: 11px; }
 .md pre code { display: block; background: none; padding: 10px 12px; overflow-x: auto; white-space: pre; }
-.md table { border-collapse: collapse; display: block; overflow-x: auto; }
-.md th, .md td { border: 1px solid var(--line); padding: 4px 10px; text-align: left; }
-.md th { background: var(--panel); }
+/* Tables: horizontal rules only, no grid and no header fill. The wrapper scrolls when a wide table does not fit. */
+.md .table-wrap { overflow-x: auto; }
+.md table { border-collapse: collapse; width: 100%; }
+/* overflow-wrap: normal keeps the reply's "anywhere" from shrinking cells, so a wide table overflows and scrolls. */
+.md th, .md td { border: 0; border-bottom: 1px solid var(--line); padding: 5px 10px; text-align: left; vertical-align: top; overflow-wrap: normal; }
+.md th { font-weight: 600; }
 .md .center { text-align: center; } .md .right { text-align: right; }
 .md blockquote { border-left: 3px solid var(--line); padding-left: 12px; color: var(--dim); }
 .md a { color: var(--claude); }

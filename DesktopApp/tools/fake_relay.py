@@ -24,6 +24,12 @@ echo "<hi>"
 |---|--:|
 | One | 1 |
 
+### Details
+
+| Alpha | Bravo | Charlie | Delta | Echo | Foxtrot | Golf |
+|---|---|---|---|---|---|---|
+| abcdefghijklmnopqrstuvwxyzabcdefghijklmnop | abcdefghijklmnopqrstuvwxyzabcdefghijklmnop | abcdefghijklmnopqrstuvwxyzabcdefghijklmnop | abcdefghijklmnopqrstuvwxyzabcdefghijklmnop | abcdefghijklmnopqrstuvwxyzabcdefghijklmnop | abcdefghijklmnopqrstuvwxyzabcdefghijklmnop | abcdefghijklmnopqrstuvwxyzabcdefghijklmnop |
+
 [Link](https://example.com)
 """
 

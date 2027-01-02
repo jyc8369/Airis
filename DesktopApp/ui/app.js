@@ -82,6 +82,13 @@
     } else if (node.t === "ol") out.start = Number(node.a);
     else if (node.a === "center" || node.a === "right") out.className = node.a;
     for (const child of node.c) out.appendChild(build(child));
+    if (node.t === "table") {
+      // The wrapper scrolls sideways when a wide table is wider than the text column.
+      const wrap = document.createElement("div");
+      wrap.className = "table-wrap";
+      wrap.append(out);
+      return wrap;
+    }
     return out;
   }
 
@@ -217,6 +224,25 @@
     return box;
   }
 
+  // Row under a finished reply: Copy puts the raw markdown on the clipboard. The time is shown because entries carry one (unix ms).
+  function replyFooter(entry) {
+    const row = el("div", "row reply-footer");
+    const copy = el("button", "copy-reply", "Copy");
+    copy.type = "button";
+    copy.addEventListener("click", () => {
+      navigator.clipboard.writeText(entry.text).then(() => {
+        copy.textContent = "Copied";
+        setTimeout(() => (copy.textContent = "Copy"), 1500);
+      }, () => showError("Couldn't copy the reply."));
+    });
+    row.append(copy);
+    if (typeof entry.time === "number" && entry.time > 0) {
+      const when = new Date(entry.time).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+      row.append(el("span", "reply-time", when));
+    }
+    return row;
+  }
+
   function entryNode(entry) {
     const wrap = el("div", "entry");
     if (entry.role === "user") {
@@ -229,6 +255,7 @@
     renderMarkdown(body, entry.text);
     if (entry.stopped) wrap.append(el("div", "row", "■ Stopped"));
     if (!entry.ok && !entry.stopped) wrap.append(el("div", "row bad", "✕ " + (entry.error || "The task failed.")));
+    if (entry.text) wrap.append(replyFooter(entry));
     return wrap;
   }
 
