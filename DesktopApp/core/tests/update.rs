@@ -2,11 +2,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use airis_core::update::{
-    Attempts, Entry, Manifest, check_bytes, newer_code, newer_desktop, offered, reverse, same_team, sha256_hex,
-    swap, team_id,
-};
-use serde_json::json;
+use airis_core::update::{Attempts, Entry, check_bytes, newer_desktop, reverse, same_team, sha256_hex, swap, team_id};
 
 /// An empty folder used only by this test. The process number and the name are mixed so names do not collide.
 fn scratch(name: &str) -> PathBuf {
@@ -17,7 +13,7 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn entry(version: &str, bytes: &[u8]) -> Entry {
-    Entry { version: version.into(), code: None, size: bytes.len() as u64, sha256: sha256_hex(bytes) }
+    Entry { version: version.into(), size: bytes.len() as u64, sha256: sha256_hex(bytes) }
 }
 
 #[test]
@@ -35,21 +31,6 @@ fn desktop_only_moves_up() {
 }
 
 #[test]
-fn android_uses_version_code() {
-    assert!(newer_code(5, 6));
-    assert!(!newer_code(6, 6));
-    assert!(!newer_code(6, 5));
-}
-
-#[test]
-fn offered_filters_older_and_equal() {
-    let e = entry("0.1.2", b"x");
-    assert_eq!(offered("0.1.1", Some(&e)), Some(&e));
-    assert_eq!(offered("0.1.2", Some(&e)), None);
-    assert_eq!(offered("0.1.1", None), None);
-}
-
-#[test]
 fn verify_checks_size_and_hash() {
     let good = b"airis binary".to_vec();
     let e = entry("0.1.2", &good);
@@ -60,21 +41,6 @@ fn verify_checks_size_and_hash() {
     assert!(check_bytes(&bad, &e).is_err(), "내용이 다르면 거절");
     let upper = Entry { sha256: e.sha256.to_ascii_uppercase(), ..e.clone() };
     assert!(check_bytes(&good, &upper).is_ok(), "검증값 대소문자는 가리지 않는다");
-}
-
-#[test]
-fn manifest_parses_the_contract_shape() {
-    let value = json!({
-        "android": {"version": "0.1.2", "code": 6, "size": 3, "sha256": "aa"},
-        "windows": {"version": "0.1.2", "size": 4, "sha256": "bb"},
-    });
-    let m = Manifest::from_value(&value).unwrap();
-    assert_eq!(m.android.as_ref().unwrap().code, Some(6));
-    assert_eq!(m.windows.as_ref().unwrap().code, None);
-    assert!(m.macos.is_none(), "게시되지 않은 플랫폼은 없다");
-    assert!(m.entry("macos").is_none());
-    assert!(m.entry("linux").is_none());
-    assert!(Manifest::from_value(&json!({"windows": {"version": "0.1.2"}})).is_none(), "필드가 빠지면 읽지 않는다");
 }
 
 #[test]

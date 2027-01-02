@@ -27,15 +27,26 @@ echo "<hi>"
 [Link](https://example.com)
 """
 
-# Test file for desktop update. The sha256 and size in /v1/updates must match this, or the app will not use it.
-UPDATE_FILES = {"windows": b"AIRIS-FAKE-EXE\n" * 64, "macos": b"AIRIS-FAKE-DMG\n" * 64}
-UPDATE_VERSION = "9.9.9"
+# Fake GitHub releases for the desktop update test. The app reads them from AIRIS_RELEASES_API (debug builds only).
+# The draft and the prerelease have higher versions, so a client that ignores them would pick them wrongly.
+SUMS_NAME = "SHA256SUMS.txt"
+RELEASE_TAGS = [("windows-v9.9.9", False, False), ("macos-v9.9.9", False, False),
+                ("v99.0.0", True, False), ("windows-v9.9.10", False, True)]
+RELEASE_FILES = {}  # tag -> {file name: bytes}, SHA256SUMS included
+for tag, _, _ in RELEASE_TAGS:
+    files = {f"airis-{tag}-windows-x64.exe": b"AIRIS-FAKE-EXE\n" * 64,
+             f"airis-{tag}-macos-universal.dmg": b"AIRIS-FAKE-DMG\n" * 64}
+    files[SUMS_NAME] = "".join(f"{hashlib.sha256(d).hexdigest()}  {n}\n" for n, d in files.items()).encode()
+    RELEASE_FILES[tag] = files
 
 
-def update_manifest():
-    out = {}
-    for key, data in UPDATE_FILES.items():
-        out[key] = {"version": UPDATE_VERSION, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+def releases_body(host):
+    """Same shape as GET /repos/{owner}/{repo}/releases. Download addresses point back at this server."""
+    out = []
+    for tag, draft, prerelease in RELEASE_TAGS:
+        assets = [{"name": n, "size": len(d), "browser_download_url": f"http://{host}/downloads/{tag}/{n}"}
+                  for n, d in RELEASE_FILES[tag].items()]
+        out.append({"tag_name": tag, "draft": draft, "prerelease": prerelease, "assets": assets})
     return out
 
 
@@ -226,12 +237,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, body)
         if path == ["v1", "events"]:
             return self.events()
-        if path[:2] == ["v1", "updates"] and self.command == "GET":
-            if args.no_updates:
-                return self.reply(404, {"error": "not_found", "message": "Not found."})
-            if len(path) == 2:
-                return self.reply(200, update_manifest())
-            data = UPDATE_FILES.get(path[2])
+        if path == ["repos", "jyc8369", "Airis", "releases"] and self.command == "GET":
+            # --no-updates imitates a repository with no releases yet.
+            return self.reply(200, [] if args.no_updates else releases_body(self.headers.get("Host", "")))
+        if len(path) == 3 and path[0] == "downloads" and self.command == "GET":
+            data = RELEASE_FILES.get(path[1], {}).get(path[2])
             if data is None:
                 return self.reply(404, {"error": "not_found", "message": "Not found."})
             self.send_response(200)
@@ -410,7 +420,7 @@ parser.add_argument("--flaky", action="store_true")
 parser.add_argument("--refuse", action="store_true")
 parser.add_argument("--no-models", action="store_true")
 parser.add_argument("--no-usage", action="store_true")
-# Answers the update list with 404 (imitates an old server). By default announces the new version 9.9.9 for windows/macos.
+# Answers the release list with no releases. By default, releases 9.9.9 for windows and macos are served.
 parser.add_argument("--no-updates", action="store_true")
 # API contract version. `--api 0.2` imitates a mismatch; `--no-api` imitates an old server (no field).
 parser.add_argument("--api", default="0.1")

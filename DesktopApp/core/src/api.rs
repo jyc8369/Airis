@@ -166,49 +166,6 @@ impl Api {
             .map_err(|_| Error::Refused("Can't read the server's reply.".into()))
     }
 
-    /// Update list (GET /v1/updates). A 404 means the server has no update feature, so None.
-    pub async fn updates(&self) -> Result<Option<Value>, Error> {
-        let response = self
-            .http
-            .get(format!("{}/v1/updates", self.base))
-            .timeout(Duration::from_secs(10))
-            .send()
-            .await
-            .map_err(|_| Error::Offline)?;
-        if response.status() == StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        check(response)
-            .await?
-            .json()
-            .await
-            .map(Some)
-            .map_err(|_| Error::Refused("Can't read the server's reply.".into()))
-    }
-
-    /// Update file content (GET /v1/updates/{platform}). Rejected if larger than the limit.
-    pub async fn update_file(&self, platform: &str) -> Result<Vec<u8>, Error> {
-        if !matches!(platform, "android" | "windows" | "macos") {
-            return Err(Error::Refused("The update type is not valid.".into()));
-        }
-        let response = self
-            .http
-            .get(format!("{}/v1/updates/{platform}", self.base))
-            .timeout(Duration::from_secs(600))
-            .send()
-            .await
-            .map_err(|_| Error::Offline)?;
-        let response = check(response).await?;
-        if response.content_length().is_some_and(|n| n > crate::update::MAX_BYTES) {
-            return Err(Error::Refused("The update file is too large.".into()));
-        }
-        let bytes = response.bytes().await.map_err(|_| Error::Offline)?;
-        if bytes.len() as u64 > crate::update::MAX_BYTES {
-            return Err(Error::Refused("The update file is too large.".into()));
-        }
-        Ok(bytes.to_vec())
-    }
-
     pub async fn create(
         &self,
         engine: &str,

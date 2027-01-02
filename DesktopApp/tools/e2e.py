@@ -76,6 +76,8 @@ def key(code, **extra):
 relay = subprocess.Popen([sys.executable, str(ROOT / "tools/fake_relay.py"), "--port", "0"],
                          stdout=subprocess.PIPE, text=True)
 server = relay.stdout.readline().strip()
+# Debug build: the update check reads releases from the fake relay (GitHub-shaped) instead of api.github.com.
+env["AIRIS_RELEASES_API"] = server
 driver = subprocess.Popen(["WebKitWebDriver", "--port=4555"], env=env,
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 sid = None
@@ -91,7 +93,7 @@ try:
        "document.getElementById('settings-form').requestSubmit()", server)
     wait("document.getElementById('conn').textContent.includes('Connected')", "connected after save")
     # Update banner: downloads and verifies the new version 9.9.9 and shows the "restart" button. On Linux the files are not actually replaced, so a notice appears.
-    wait("document.getElementById('update-current').textContent === '0.1.12'", "Settings shows current version 0.1.12")
+    wait("document.getElementById('update-current').textContent === '0.1.13'", "Settings shows current version 0.1.13")
     wait("!document.getElementById('update-band').hidden && document.getElementById('update-apply').textContent === 'Restart to update to 9.9.9'", "update band: restart button for the new version")
     js("document.getElementById('update-apply').click()")
     wait("document.getElementById('update-band-text').textContent.includes('This operating system does not update automatically.')", "failed restart is explained in the band")

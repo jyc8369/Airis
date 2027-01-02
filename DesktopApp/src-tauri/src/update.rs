@@ -8,7 +8,8 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use airis_core::update::{self, Attempts, Manifest};
+use airis_core::github::{self, GitHub};
+use airis_core::update::{self, Attempts, Chosen};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -113,6 +114,25 @@ fn attempts_path(app: &AppHandle) -> Result<PathBuf, String> {
         .app_config_dir()
         .map(|d| d.join("update-attempts.json"))
         .map_err(|_| "Can't find the settings folder.".to_string())
+}
+
+/// Where releases are read from. Release builds always use GitHub. Debug builds can point AIRIS_RELEASES_API at a test server (the e2e uses tools/fake_relay.py).
+fn github_base() -> (String, Option<String>) {
+    #[cfg(debug_assertions)]
+    {
+        if let Ok(base) = std::env::var("AIRIS_RELEASES_API") {
+            let base = base.trim().to_string();
+            if !base.is_empty() {
+                return (base.clone(), Some(base));
+            }
+        }
+    }
+    (update::GITHUB_API.to_string(), None)
+}
+
+fn github_client() -> Result<GitHub, github::Error> {
+    let (base, local) = github_base();
+    GitHub::new(&base, local)
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -376,10 +396,10 @@ pub async fn check(app: AppHandle, force: bool, startup: bool) -> Status {
 }
 
 async fn refresh(app: &AppHandle, key: &'static str) {
-    let Ok(api) = crate::api(app) else { return };
-    let Ok(Some(value)) = api.updates().await else { return };
-    let Some(manifest) = Manifest::from_value(&value) else { return };
-    let Some(entry) = update::offered(CURRENT, manifest.entry(key)).cloned() else {
+    let Ok(github) = github_client() else { return };
+    // Offline, rate limit and no releases are quiet: the app keeps working as before.
+    let Ok(releases) = github.releases().await else { return };
+    let Some(chosen) = update::choose(&releases, key, CURRENT) else {
         // No new version: also withdraws the one announced earlier.
         let state = app.state::<Updates>();
         let mut inner = state.0.lock().unwrap();
@@ -392,7 +412,7 @@ async fn refresh(app: &AppHandle, key: &'static str) {
     {
         let state = app.state::<Updates>();
         let inner = state.0.lock().unwrap();
-        let same = inner.version.as_deref() == Some(entry.version.as_str());
+        let same = inner.version.as_deref() == Some(chosen.version.as_str());
         if same && matches!(inner.phase, "ready" | "manual") && inner.staged.as_ref().is_some_and(|p| p.exists()) {
             return;
         }
@@ -401,7 +421,7 @@ async fn refresh(app: &AppHandle, key: &'static str) {
         let s = {
             let state = app.state::<Updates>();
             let mut inner = state.0.lock().unwrap();
-            inner.version = Some(entry.version.clone());
+            inner.version = Some(chosen.version.clone());
             inner.staged = None;
             inner.phase = "manual";
             inner.message = Some(reason);
@@ -413,7 +433,7 @@ async fn refresh(app: &AppHandle, key: &'static str) {
     {
         let state = app.state::<Updates>();
         let mut inner = state.0.lock().unwrap();
-        inner.version = Some(entry.version.clone());
+        inner.version = Some(chosen.version.clone());
         inner.staged = None;
         inner.phase = "downloading";
         inner.message = None;
@@ -421,7 +441,7 @@ async fn refresh(app: &AppHandle, key: &'static str) {
         drop(inner);
         publish(app, &s);
     }
-    let outcome = download(app, key, &entry).await;
+    let outcome = download(app, &github, &chosen).await;
     let state = app.state::<Updates>();
     let mut inner = state.0.lock().unwrap();
     match outcome {
@@ -444,13 +464,18 @@ async fn refresh(app: &AppHandle, key: &'static str) {
     publish(app, &s);
 }
 
-async fn download(app: &AppHandle, key: &str, entry: &airis_core::update::Entry) -> Result<PathBuf, Failure> {
-    let api = crate::api(app).map_err(Failure::Failed)?;
-    let bytes = api
-        .update_file(key)
+/// Reads the checksum list and the platform file from the release. The file is used only if it matches the listed checksum and size.
+async fn download(app: &AppHandle, github: &GitHub, chosen: &Chosen) -> Result<PathBuf, Failure> {
+    let sums = github
+        .download(&chosen.sums.browser_download_url, update::MAX_SUMS_BYTES)
         .await
         .map_err(|e| Failure::Failed(e.to_string()))?;
-    update::check_bytes(&bytes, entry).map_err(Failure::Failed)?;
+    let entry = update::entry_for(chosen, &String::from_utf8_lossy(&sums)).map_err(Failure::Failed)?;
+    let bytes = github
+        .download(&chosen.file.browser_download_url, update::MAX_BYTES)
+        .await
+        .map_err(|e| Failure::Failed(e.to_string()))?;
+    update::check_bytes(&bytes, &entry).map_err(Failure::Failed)?;
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || stage(&handle, &bytes))
         .await
