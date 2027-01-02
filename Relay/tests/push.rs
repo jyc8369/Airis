@@ -11,7 +11,7 @@ use airis_relay::adapter::{Command as Cmd, Done, Event, Failure, Handle};
 use airis_relay::api::{Config, router};
 use airis_relay::models::Sources;
 use airis_relay::push::{Device, Endpoints, Platform, Push};
-use airis_relay::sessions::{Engine, Finished, Manager, Options, Starter, State};
+use airis_relay::sessions::{Ended, Engine, Finished, Manager, Options, Starter, State};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::ConnectInfo;
@@ -207,6 +207,11 @@ fn device(platform: &str, token: &str, sandbox: bool) -> Device {
     Device::parse(platform, token, sandbox).unwrap()
 }
 
+/// Reports a turn that ended without a reply text (so the body is the engine's fallback line).
+fn finish(push: &Push, conversation: u64, engine: Engine, ok: bool) {
+    push.finished(Ended { conversation, engine, ok, title: String::new(), reply: String::new(), error: None });
+}
+
 // ---- Adapter and conversation manager ---------------------------------------------------------
 
 /// `hang` waits forever, `fail` fails when started, and anything else succeeds.
@@ -247,7 +252,7 @@ fn scripted() -> Starter {
 fn manager(dir: &Path, push: &Push) -> Manager {
     let mut options = Options::new(dir.join("state"), dir);
     let notifier = push.clone();
-    options.finished = Some(Finished(Arc::new(move |id, engine, ok| notifier.finished(id, engine, ok))));
+    options.finished = Some(Finished(Arc::new(move |ended| notifier.finished(ended))));
     Manager::open(options, scripted()).unwrap()
 }
 
@@ -434,7 +439,8 @@ async fn fcm_sends_on_done_and_on_failure_without_the_text() {
     push.register(device("fcm", &fcm_token(1), false)).unwrap();
     let manager = manager(&dir, &push);
 
-    turn(&manager, "비밀 본문 secret-text-123").await;
+    // The reply repeats a secret-looking line, which must not reach the notification.
+    turn(&manager, "비밀 본문\ntoken=secret-text-123").await;
     wait_for(&log, "messages:send", 1).await;
     turn(&manager, "fail please").await;
     wait_for(&log, "messages:send", 2).await;
@@ -449,13 +455,13 @@ async fn fcm_sends_on_done_and_on_failure_without_the_text() {
     assert_eq!(first["message"]["token"], fcm_token(1));
     assert!(first["message"].get("notification").is_none());
     assert_eq!(first["message"]["android"]["priority"], "high");
-    assert_eq!(first["message"]["data"]["title"], "Airis");
-    assert_eq!(first["message"]["data"]["body"], "Claude finished its work");
+    assert_eq!(first["message"]["data"]["title"], "비밀 본문");
+    assert_eq!(first["message"]["data"]["body"], "비밀 본문");
     assert!(first["message"]["data"]["conversation"].is_string());
     assert!(first["message"]["android"]["collapse_key"].as_str().unwrap().starts_with("conversation-"));
     assert!(!sends[0].body.contains("secret-text"), "본문이 알림에 들어갔습니다");
     let second: Value = serde_json::from_str(&sends[1].body).unwrap();
-    assert_eq!(second["message"]["data"]["body"], "Claude work failed");
+    assert_eq!(second["message"]["data"]["body"], "Claude work failed: The CLI failed to run.");
 
     // The access token request is signed with RS256, and the signature matches the public key.
     let request = seen.iter().find(|s| s.path == "/token").unwrap();
@@ -464,6 +470,46 @@ async fn fcm_sends_on_done_and_on_failure_without_the_text() {
     assert_eq!(claims["iss"], "relay@demo.iam.test");
     assert_eq!(claims["aud"], format!("{base}/token"));
     assert_eq!(claims["scope"], "https://www.googleapis.com/auth/firebase.messaging");
+}
+
+#[tokio::test]
+async fn notification_has_a_plain_title_and_a_short_preview() {
+    let dir = temp();
+    let (rsa, _) = keys(&dir);
+    let (base, log) = fake(|seen| {
+        if seen.path == "/token" {
+            (200, json!({"access_token": "t", "expires_in": 3600}).to_string())
+        } else {
+            (200, "{}".into())
+        }
+    })
+    .await;
+    let config = fcm_file(&dir, &rsa, &format!("{base}/token"));
+    let push = Push::open(&dir.join("push"), Some(&config), None, endpoints(&base, &base, &base)).unwrap();
+    push.register(device("fcm", &fcm_token(1), false)).unwrap();
+    let manager = manager(&dir, &push);
+
+    // The scripted adapter answers with the same text, so the reply is the message itself.
+    turn(&manager, "# 배포 **계획**\n\n- 서버 `v2` 적용\n\n| 항목 | 값 |\n|---|---|\n| 상태 | 완료 |").await;
+    wait_for(&log, "messages:send", 1).await;
+    turn(&manager, &"가".repeat(200)).await;
+    wait_for(&log, "messages:send", 2).await;
+
+    let seen = log.lock().unwrap().clone();
+    let sends: Vec<Value> = seen
+        .iter()
+        .filter(|s| s.path.ends_with("messages:send"))
+        .map(|s| serde_json::from_str(&s.body).unwrap())
+        .collect();
+    let bodies: Vec<String> = sends.iter().map(|v| v["message"]["data"]["body"].as_str().unwrap().to_string()).collect();
+    let titles: Vec<String> = sends.iter().map(|v| v["message"]["data"]["title"].as_str().unwrap().to_string()).collect();
+    let plain = "배포 계획 서버 v2 적용 항목 값 상태 완료".to_string();
+    assert!(bodies.contains(&plain), "본문이 다릅니다: {bodies:?}");
+    assert!(titles.contains(&"배포 계획".to_string()), "제목이 다릅니다: {titles:?}");
+    let long = bodies.iter().find(|b| b.starts_with("가")).expect("긴 답의 알림이 없습니다");
+    assert_eq!(long.chars().count(), 150);
+    assert!(long.ends_with('…'));
+    assert!(sends.iter().all(|v| v["message"]["data"]["title"].as_str().unwrap().chars().count() <= 60));
 }
 
 #[tokio::test]
@@ -519,7 +565,7 @@ async fn apns_uses_the_sandbox_host_per_device_and_drops_rejected_tokens() {
         push.register(device("apns", &token, sandboxed)).unwrap();
     }
 
-    push.finished(9, Engine::Grok, true);
+    finish(&push, 9, Engine::Grok, true);
     wait_for(&prod_log, "/3/device/", 3).await;
     wait_for(&sandbox_log, "/3/device/", 1).await;
     assert_eq!(count(&sandbox_log, &apns_token(0xcc)), 1);
@@ -571,7 +617,7 @@ async fn fcm_drops_unregistered_tokens_only() {
     for n in 1..=3 {
         push.register(device("fcm", &fcm_token(n), false)).unwrap();
     }
-    push.finished(4, Engine::Codex, true);
+    finish(&push, 4, Engine::Codex, true);
     wait_for(&log, "messages:send", 3).await;
     let dir_push = dir.join("push");
     eventually("UNREGISTERED 토큰이 남았습니다", || {
@@ -619,7 +665,7 @@ async fn everything_stays_off_without_config_files() {
 
     // Even with devices registered, if there is nowhere to send, nothing happens and the turn still completes normally.
     push.register(device("fcm", &fcm_token(1), false)).unwrap();
-    push.finished(1, Engine::Claude, true);
+    finish(&push, 1, Engine::Claude, true);
     let (router, _manager) = app(&dir, push);
     let (status, body) = call(&router, "GET", "/v1/push", "").await;
     assert_eq!(status, StatusCode::OK);

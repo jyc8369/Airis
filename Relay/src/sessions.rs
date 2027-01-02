@@ -53,9 +53,21 @@ pub type Id = u64;
 pub type Starting = Pin<Box<dyn Future<Output = Result<Handle, Failure>> + Send>>;
 pub type Starter = Arc<dyn Fn(Engine, Config) -> Starting + Send + Sync>;
 
-/// Called when a turn ends (push notifications). Gives the conversation number, the engine, and whether it succeeded. The caller does not wait.
+/// What the end-of-turn hook (push notifications) is told. `reply` is the reply text as the CLI gave it, before redaction;
+/// `error` is the short failure message, if the turn failed. The caller does not wait.
+#[derive(Debug, Clone)]
+pub struct Ended {
+    pub conversation: Id,
+    pub engine: Engine,
+    pub ok: bool,
+    pub title: String,
+    pub reply: String,
+    pub error: Option<String>,
+}
+
+/// Called when a turn ends (push notifications). The caller does not wait.
 #[derive(Clone)]
-pub struct Finished(pub Arc<dyn Fn(Id, Engine, bool) + Send + Sync>);
+pub struct Finished(pub Arc<dyn Fn(Ended) + Send + Sync>);
 
 impl fmt::Debug for Finished {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1624,6 +1636,14 @@ impl Core {
         let (done_ok, done_stopped) = (done.ok, done.stopped);
         let cursor = done.cursor.take();
         let error = done.error.map(|f| f.message().to_string());
+        let ended = (notify && !done_stopped && self.options.finished.is_some()).then(|| Ended {
+            conversation: id,
+            engine,
+            ok: done_ok,
+            title: c.saved.title.clone(),
+            reply: done.text.clone(),
+            error: error.clone(),
+        });
         let work = (c.work.drain(..).collect(), std::mem::take(&mut c.work_dropped));
         let entry = c.add_entry(Role::Assistant, done.text.clone(), (done.ok, done.stopped, error), Vec::new(), work);
         if let Err(e) = prune_work(&self.options.dir, self.options.work_budget, id, &c.saved.history) {
@@ -1637,8 +1657,8 @@ impl Core {
         self.notify(id, Update::Message(entry));
         self.notify(id, Update::Event(Event::Done(Box::new(done))));
         self.notify(id, Update::Changed(info));
-        if let Some(hook) = self.options.finished.as_ref().filter(|_| notify && !done_stopped) {
-            (hook.0)(id, engine, done_ok);
+        if let (Some(hook), Some(ended)) = (self.options.finished.as_ref(), ended) {
+            (hook.0)(ended);
         }
     }
 

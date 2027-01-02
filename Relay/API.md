@@ -253,12 +253,14 @@ When a conversation's turn ends, a notification is sent to the registered device
 - The device list is saved as `push.devices` in the state folder, with 0600 permissions. Tokens the server is told are invalid (FCM `UNREGISTERED`, APNs 410 and `BadDeviceToken`) are removed automatically.
 - Config files are set by environment variables (see `README.md`). A target without config stays off, and the server runs normally. Check whether it is on with `GET /v1/push`.
 
-Notification content (passes through Google and Apple). Conversation titles and text are not included.
+Notification content. The title and a reply preview pass through Apple and Google and show on the lock screen.
 
-- Title `Airis`, body such as `Claude finished its work` / `Codex work failed`. The engine name is `Claude`, `Codex`, or `Grok`.
-- FCM data: `{"conversation":"<conversation number, as a string>"}`. Notifications are grouped into one per conversation (`collapse_key` `conversation-<number>`).
+- Title: the conversation title as one line, at most 60 characters (`…` when cut). Markup is stripped and it is redacted. If there is no title, it is `Airis`.
+- Body on success: the start of the final reply as plain text, at most 150 characters (`…` when cut). Headings, emphasis, code marks, quote marks, list markers, table pipes, and link addresses are removed, and whitespace is collapsed. Redaction runs first, and a private key block or a fenced code block or line that looks like a secret is dropped. If nothing is left, the body is `Claude finished its work` (the engine name is `Claude`, `Codex`, or `Grok`).
+- Body on failure: `Claude work failed: <short error message>`, or `Claude work failed` when there is no message. The error message is one of the fixed messages from the server (such as `The CLI failed to run.`), redacted.
+- Limits are in characters, so Korean text stays under the 4 KB APNs limit.
+- FCM data: `{"title":…, "body":…, "conversation":"<conversation number, as a string>"}`. Notifications are grouped into one per conversation (`collapse_key` `conversation-<number>`).
 - APNs: the same title and body in `aps.alert`, and the same number in the top-level key `conversation`. `apns-collapse-id` is `conversation-<number>`.
-
 ```
 curl -X POST http://100.64.0.1:8788/v1/push/devices -H 'Content-Type: application/json' \
   -d '{"platform":"fcm","token":"<token the app received>"}'

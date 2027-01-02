@@ -1,7 +1,8 @@
 //! Push notifications sent when a conversation turn ends. Handles the device list, FCM and APNs sending, and the config files.
 //!
 //! Notifications are sent separately after the turn ends and are not awaited. Even if sending is slow or fails, the turn still ends normally.
-//! Notification content holds only the engine name and the conversation number (no title or text, since it passes through Google and Apple).
+//! The notification title is the conversation title and the body is the start of the reply as plain text (markup stripped, secret-looking
+//! blocks dropped, redacted, and cut to length). Both pass through Google and Apple and show on the lock screen.
 //! The device list is stored as `push.devices` in the state folder, with mode 0600.
 //!
 //! Config is two files (see `README.md`). If a file is missing, that sending route stays off and the server runs normally.
@@ -22,11 +23,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::sessions::Engine;
+use crate::sessions::{Ended, Engine};
+use crate::work::redact;
 
 /// Devices are capped at this count. Beyond it, the longest-registered ones are dropped first.
 pub const MAX_DEVICES: usize = 20;
-const TITLE: &str = "Airis";
+/// Used as the title when the conversation has none.
+const FALLBACK_TITLE: &str = "Airis";
+/// Title and preview lengths, in characters (Korean is 3 bytes per character, so the payload stays far below the 4 KB APNs limit).
+const TITLE_CHARS: usize = 60;
+const PREVIEW_CHARS: usize = 150;
 const DEVICES_FILE: &str = "push.devices";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -153,21 +159,161 @@ enum Outcome {
     Failed,
 }
 
+/// What one notification says. Title and body are already redacted, plain, and cut to length.
 struct Message {
     conversation: u64,
+    title: String,
     body: String,
 }
 
 impl Message {
-    fn new(conversation: u64, engine: Engine, ok: bool) -> Message {
-        let name = match engine {
+    fn new(ended: &Ended) -> Message {
+        let name = match ended.engine {
             Engine::Claude => "Claude",
             Engine::Codex => "Codex",
             Engine::Grok => "Grok",
         };
-        let body = if ok { format!("{name} finished its work") } else { format!("{name} work failed") };
-        Message { conversation, body }
+        let body = if !ended.ok {
+            failure_body(name, ended.error.as_deref())
+        } else {
+            match preview(&ended.reply) {
+                preview if preview.is_empty() => format!("{name} finished its work"),
+                preview => preview,
+            }
+        };
+        Message { conversation: ended.conversation, title: title(&ended.title), body }
     }
+}
+
+/// The conversation title as one plain line, at most `TITLE_CHARS` characters. Empty becomes the fallback.
+fn title(text: &str) -> String {
+    let clean = plain_line(&redact(&strip_line(text)));
+    if clean.is_empty() { FALLBACK_TITLE.to_string() } else { cut(&clean, TITLE_CHARS) }
+}
+
+/// The start of a reply as plain text. Secret-looking blocks are dropped first, then markup is stripped, then the result is
+/// redacted again and cut. Empty when nothing is left.
+fn preview(reply: &str) -> String {
+    let kept = drop_secret_blocks(reply).lines().map(strip_line).collect::<Vec<_>>().join(" ");
+    cut(&plain_line(&redact(&kept)), PREVIEW_CHARS)
+}
+
+/// The failure body: the short error message after the colon, if there is one.
+fn failure_body(name: &str, error: Option<&str>) -> String {
+    match error.map(|e| plain_line(&redact(e))).filter(|e| !e.is_empty()) {
+        Some(error) => cut(&format!("{name} work failed: {error}"), PREVIEW_CHARS),
+        None => format!("{name} work failed"),
+    }
+}
+
+/// Removes private key blocks, fenced code blocks that hold anything redaction would change (and lines that redaction would
+/// change outside a block). Everything else is kept as it is.
+fn drop_secret_blocks(reply: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut in_key = false;
+    let mut fence: Option<Vec<&str>> = None;
+    let mut fence_secret = false;
+    for line in reply.lines() {
+        if in_key {
+            in_key = !line.contains("-----END");
+            continue;
+        }
+        if line.contains("-----BEGIN") && line.contains("PRIVATE KEY") {
+            in_key = !line.contains("-----END");
+            continue;
+        }
+        let secret = redact(line) != line;
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            match fence.take() {
+                Some(block) => {
+                    if !fence_secret {
+                        kept.extend(block);
+                    }
+                }
+                None => {
+                    fence = Some(Vec::new());
+                    fence_secret = false;
+                }
+            }
+            continue;
+        }
+        match fence.as_mut() {
+            Some(block) => {
+                fence_secret |= secret;
+                block.push(line);
+            }
+            None if !secret => kept.push(line),
+            None => {}
+        }
+    }
+    // A block that is still open at the end (not finished) is kept unless it looks secret.
+    if let Some(block) = fence.filter(|_| !fence_secret) {
+        kept.extend(block);
+    }
+    kept.join("\n")
+}
+
+/// Strips markdown marks from one line: heading, quote, and list markers, table pipes, horizontal rules, links (keeps the label),
+/// emphasis, and code marks.
+fn strip_line(line: &str) -> String {
+    let text = line.trim();
+    if text.chars().all(|c| matches!(c, '-' | '*' | '_' | '|' | ':' | ' ')) {
+        return String::new();
+    }
+    let text = text.trim_start_matches(|c: char| c == '#' || c == '>' || c.is_whitespace());
+    let text = strip_list_marker(text).replace('|', " ");
+    let text = strip_links(&text).replace("~~", "").replace(['*', '`'], "");
+    text.split_whitespace().map(|word| word.trim_matches('_')).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+fn strip_list_marker(text: &str) -> &str {
+    if let Some(rest) = text.strip_prefix("- ").or_else(|| text.strip_prefix("+ ")).or_else(|| text.strip_prefix("* ")) {
+        return rest;
+    }
+    // Digits are ASCII, so the byte count is the character count.
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    match text[digits..].strip_prefix(". ").or_else(|| text[digits..].strip_prefix(") ")) {
+        Some(rest) if digits > 0 => rest,
+        _ => text,
+    }
+}
+
+/// `[label](url)` becomes `label`, and a bare `[label]` becomes `label`.
+fn strip_links(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let Some(close) = after.find(']') else {
+            rest = &rest[open..];
+            break;
+        };
+        out.push_str(&after[..close]);
+        let tail = &after[close + 1..];
+        rest = match tail.strip_prefix('(').and_then(|t| t.find(')').map(|end| &t[end + 1..])) {
+            Some(next) => next,
+            None => tail,
+        };
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Collapses all whitespace (including line breaks) into single spaces.
+fn plain_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Cuts to at most `max` characters, ending with `…` when cut. Never splits a character.
+fn cut(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max - 1).collect();
+    out.push('…');
+    out
 }
 
 impl Push {
@@ -227,12 +373,12 @@ impl Push {
 
     /// Tells all devices that a turn ended. Sends to each device separately without waiting.
     /// Does not call this for a stopped turn (the caller filters it out).
-    pub fn finished(&self, conversation: u64, engine: Engine, ok: bool) {
+    pub fn finished(&self, ended: Ended) {
         let devices = lock(&self.inner.store).devices.clone();
         if devices.is_empty() {
             return;
         }
-        let message = Arc::new(Message::new(conversation, engine, ok));
+        let message = Arc::new(Message::new(&ended));
         for device in devices {
             let push = self.clone();
             let message = message.clone();
@@ -397,7 +543,7 @@ impl Fcm {
             "message": {
                 "token": device.token,
                 // Sent as a data message. A notification message would be shown directly by Android when the app is in the background and would overlap the app's own notifications.
-                "data": {"title": TITLE, "body": message.body, "conversation": message.conversation.to_string()},
+                "data": {"title": message.title, "body": message.body, "conversation": message.conversation.to_string()},
                 "android": {"priority": "high", "collapse_key": format!("conversation-{}", message.conversation)},
             }
         });
@@ -482,7 +628,7 @@ impl Apns {
         let base = if device.sandbox { &inner.endpoints.apns_sandbox } else { &inner.endpoints.apns_production };
         let url = format!("{base}/3/device/{}", device.token);
         let payload = json!({
-            "aps": {"alert": {"title": TITLE, "body": message.body}, "sound": "default"},
+            "aps": {"alert": {"title": message.title, "body": message.body}, "sound": "default"},
             "conversation": message.conversation.to_string(),
         });
         let response = inner
@@ -539,11 +685,86 @@ mod tests {
         assert!(Device::parse("web", &apns, false).is_none());
     }
 
+    fn ended(engine: Engine, ok: bool, title: &str, reply: &str, error: Option<&str>) -> Ended {
+        Ended {
+            conversation: 7,
+            engine,
+            ok,
+            title: title.into(),
+            reply: reply.into(),
+            error: error.map(str::to_string),
+        }
+    }
+
     #[test]
-    fn message_names_engine_and_outcome_only() {
-        let m = Message::new(7, Engine::Grok, false);
-        assert_eq!(m.conversation, 7);
-        assert_eq!(m.body, "Grok work failed");
-        assert_eq!(Message::new(1, Engine::Claude, true).body, "Claude finished its work");
+    fn empty_reply_and_missing_title_fall_back() {
+        let m = Message::new(&ended(Engine::Claude, true, "", "", None));
+        assert_eq!((m.title.as_str(), m.body.as_str()), ("Airis", "Claude finished its work"));
+        let m = Message::new(&ended(Engine::Grok, true, " \n ", "# \n\n`` ``", None));
+        assert_eq!((m.title.as_str(), m.body.as_str()), ("Airis", "Grok finished its work"));
+        assert_eq!(Message::new(&ended(Engine::Claude, true, "", "", None)).conversation, 7);
+    }
+
+    #[test]
+    fn failure_names_the_short_error_only() {
+        let m = Message::new(&ended(Engine::Grok, false, "t", "partial output", Some("The CLI failed to run.")));
+        assert_eq!(m.body, "Grok work failed: The CLI failed to run.");
+        assert_eq!(Message::new(&ended(Engine::Codex, false, "t", "partial", None)).body, "Codex work failed");
+        // A secret in the error message is redacted too.
+        let m = Message::new(&ended(Engine::Claude, false, "", "", Some("login failed token=abc123")));
+        assert_eq!(m.body, "Claude work failed: login failed token=***");
+    }
+
+    #[test]
+    fn preview_is_plain_text_from_the_start_of_the_reply() {
+        let reply = "## 배포 **결과**\n\n> 인용문 *기울임* `코드`\n- 목록 [링크](https://example.invalid/x)\n\n| 항목 | 값 |\n|---|---|\n| 서버 | 정상 |";
+        let m = Message::new(&ended(Engine::Claude, true, "", reply, None));
+        assert_eq!(m.body, "배포 결과 인용문 기울임 코드 목록 링크 항목 값 서버 정상");
+        assert!(!m.body.contains(['#', '*', '`', '|', '[', '>']));
+    }
+
+    #[test]
+    fn preview_and_title_are_cut_on_character_boundaries() {
+        let long = "가".repeat(200);
+        let m = Message::new(&ended(Engine::Claude, true, &long, &long, None));
+        assert_eq!(m.body.chars().count(), PREVIEW_CHARS);
+        assert!(m.body.ends_with('…'));
+        assert_eq!(m.title.chars().count(), TITLE_CHARS);
+        assert!(m.title.ends_with('…'));
+        // Short text is not cut or marked.
+        let m = Message::new(&ended(Engine::Claude, true, "짧은 제목", "짧은 답", None));
+        assert_eq!((m.title.as_str(), m.body.as_str()), ("짧은 제목", "짧은 답"));
+        // Exactly the limit is kept whole.
+        let exact = "나".repeat(PREVIEW_CHARS);
+        assert_eq!(preview(&exact), exact);
+    }
+
+    #[test]
+    fn secrets_are_redacted_and_secret_blocks_dropped() {
+        let reply = "결과입니다.\nAuthorization: Bearer abc.def.ghi\n```env\nDB_PASSWORD=hunter2\nnote here\n```\n\
+                     ```\nplain code line\n```\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\n끝";
+        let body = preview(reply);
+        assert_eq!(body, "결과입니다. plain code line 끝");
+        assert!(!body.contains("hunter2") && !body.contains("abc.def") && !body.contains("MIIE"));
+        // A secret that is the whole reply leaves the fallback, with nothing of the secret.
+        let m = Message::new(&ended(Engine::Codex, true, "title password=x", "password=hunter2", None));
+        assert_eq!(m.body, "Codex finished its work");
+        assert_eq!(m.title, "title password=***");
+        // A private key with no end line drops everything after it.
+        assert_eq!(preview("앞\n-----BEGIN RSA PRIVATE KEY-----\nMIIE\nMIIF"), "앞");
+        // A block still open at the end is dropped when it looks secret, and kept when it does not.
+        assert_eq!(preview("앞\n```\nsecret=1"), "앞");
+        assert_eq!(preview("앞\n```\nlet x = 1;"), "앞 let x = 1;");
+    }
+
+    #[test]
+    fn largest_payload_stays_under_4_kb() {
+        let long = "한".repeat(500);
+        let m = Message::new(&ended(Engine::Claude, false, &long, "", Some(&long)));
+        let apns = json!({"aps": {"alert": {"title": m.title, "body": m.body}, "sound": "default"}, "conversation": "7"});
+        assert!(apns.to_string().len() < 4096);
+        let ok = Message::new(&ended(Engine::Claude, true, &long, &long, None));
+        assert!(ok.title.chars().count() <= TITLE_CHARS && ok.body.chars().count() <= PREVIEW_CHARS);
+        assert!(json!({"title": ok.title, "body": ok.body}).to_string().len() < 4096);
     }
 }

@@ -87,7 +87,7 @@ async fn run() -> Result<(), String> {
     let mut options = Options::new(&state, &cwd);
     options.prompt = prompt;
     let notifier = push.clone();
-    options.finished = Some(Finished(Arc::new(move |id, engine, ok| notifier.finished(id, engine, ok))));
+    options.finished = Some(Finished(Arc::new(move |ended| notifier.finished(ended))));
     let manager = Manager::open(options, adapters()).map_err(|e| format!("상태 폴더 {state}: {e}"))?;
     let (stop, stopped) = watch::channel(false);
     let router = api::router(Config {
