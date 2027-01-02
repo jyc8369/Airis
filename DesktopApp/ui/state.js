@@ -2,24 +2,49 @@
 (function (root) {
   "use strict";
 
+  // A conversation is busy while a reply runs or messages wait for it.
+  const isBusy = (c) => c.state === "running" || c.state === "queued";
+
   function createStore() {
     const convs = new Map();
     const deleted = new Set();
     const meta = new Map(); // id -> model, effort, context seen in the last job
+    const since = new Map(); // id -> time (ms) the conversation was first seen busy; drives the running timer
     let open = null; // { id, loading, buffer, entries, partial, status, cursor }
+
+    // Remembers when a conversation became busy, and forgets it when it is idle again.
+    function track(info) {
+      if (isBusy(info)) {
+        if (!since.has(info.id)) since.set(info.id, Date.now());
+      } else since.delete(info.id);
+    }
 
     function putInfo(info) {
       if (deleted.has(info.id)) return;
       const old = convs.get(info.id);
       // A stale list that arrives late does not overwrite new information.
-      if (!old || info.updated >= old.updated) convs.set(info.id, info);
+      if (!old || info.updated >= old.updated) {
+        convs.set(info.id, info);
+        track(info);
+      }
     }
 
     function setList(list) {
       const ids = new Set(list.map((i) => i.id));
-      for (const id of convs.keys()) if (!ids.has(id)) convs.delete(id);
-      for (const info of list) convs.set(info.id, info);
-      for (const id of deleted) convs.delete(id);
+      for (const id of convs.keys()) {
+        if (!ids.has(id)) {
+          convs.delete(id);
+          since.delete(id);
+        }
+      }
+      for (const info of list) {
+        convs.set(info.id, info);
+        track(info);
+      }
+      for (const id of deleted) {
+        convs.delete(id);
+        since.delete(id);
+      }
     }
 
     // Starts (re)reading the open conversation. Notifications that arrive during the read are collected.
@@ -67,6 +92,7 @@
       else if (ev.type === "deleted") {
         deleted.add(ev.id);
         convs.delete(ev.id);
+        since.delete(ev.id);
         if (open && open.id === ev.id) open = null;
       } else if (ev.type === "done") {
         const d = ev.done;
@@ -83,7 +109,11 @@
       convs, meta, apply, setList, putInfo, beginLoad, finishLoad,
       get open() { return open; },
       close() { open = null; },
-      reset() { convs.clear(); deleted.clear(); meta.clear(); open = null; },
+      reset() { convs.clear(); deleted.clear(); meta.clear(); since.clear(); open = null; },
+      // When the conversation was first seen busy (ms), or null when it is idle.
+      runningSince(id) {
+        return since.has(id) ? since.get(id) : null;
+      },
       // When settings change, the old confirmed values are not shown until the next action.
       forgetMeta(id) { meta.delete(id); },
       isRunning(id) {
@@ -93,11 +123,10 @@
       // Archived conversations show only in the archive section. A running one stays in the running section even if archived.
       grouped() {
         const all = [...convs.values()].sort((a, b) => b.updated - a.updated || b.id - a.id);
-        const busy = (c) => c.state === "running" || c.state === "queued";
         return {
-          running: all.filter(busy),
-          recent: all.filter((c) => !busy(c) && !c.archived),
-          archived: all.filter((c) => !busy(c) && c.archived),
+          running: all.filter(isBusy),
+          recent: all.filter((c) => !isBusy(c) && !c.archived),
+          archived: all.filter((c) => !isBusy(c) && c.archived),
         };
       },
     };
@@ -187,17 +216,58 @@
     return `${d.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" })} ${h12}:${p(d.getMinutes())} ${ampm}`;
   }
 
-  // Sub-agent time: "4m 48s"; one hour or more: "1h 2m". No start time gives "" (nothing to show).
-  function agentElapsed(agent, now) {
-    if (!Number.isFinite(agent.started)) return "";
-    const end = agent.ended == null ? now : agent.ended;
-    const total = Math.max(Math.floor((end - agent.started) / 1000), 0);
+  // Elapsed time as text: "42s", "4m 48s"; one hour or more: "1h 2m". Negative or missing values count as 0.
+  function formatDuration(seconds) {
+    const total = Math.max(Math.floor(Number(seconds) || 0), 0);
     const h = Math.floor(total / 3600);
     const m = Math.floor((total % 3600) / 60);
     const s = total % 60;
     if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
     if (m > 0) return `${m}m ${s}s`;
     return `${s}s`;
+  }
+
+  // Sub-agent time: "4m 48s". No start time gives "" (nothing to show).
+  function agentElapsed(agent, now) {
+    if (!Number.isFinite(agent.started)) return "";
+    const end = agent.ended == null ? now : agent.ended;
+    return formatDuration((end - agent.started) / 1000);
+  }
+
+  // Timer of a running reply: "Running 42s". Without a start time the timer is not shown ("").
+  function runningText(since, now) {
+    if (since == null) return "";
+    return `Running ${formatDuration((now - since) / 1000)}`;
+  }
+
+  // Time since an idle conversation was last updated: "Just now", "5 min ago", "2 h ago", "3 d ago", then a date.
+  function relativeTime(ms, now) {
+    const minutes = Math.floor(Math.max(now - ms, 0) / 60000);
+    if (minutes < 1) return "Just now";
+    if (minutes < 60) return `${minutes} min ago`;
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return `${hours} h ago`;
+    const days = Math.floor(hours / 24);
+    if (days < 7) return `${days} d ago`;
+    return new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  }
+
+  // One line per conversation in the list, as on the phone apps: "Claude · Running 42s · 2 sub-agents".
+  // Busy conversations show the time since they started (since, in ms); idle ones show the relative update time.
+  function sessionLine(c, now, since) {
+    const parts = [ENGINE_LABEL[c.engine] || c.engine];
+    if (c.state === "running" || c.state === "queued") {
+      const label = c.state === "running" ? "Running" : "Queued";
+      const elapsed = since == null ? "" : ` ${formatDuration((now - since) / 1000)}`;
+      parts.push(label + elapsed);
+    } else if (c.state === "interrupted") {
+      parts.push("Interrupted");
+    } else {
+      parts.push(relativeTime(c.updated, now));
+    }
+    const agents = runningAgentCount(c);
+    if (agents > 0) parts.push(`${agents} sub-agents`);
+    return parts.join(" · ");
   }
 
   const AGENT_LABEL = { running: "Running", done: "Done", failed: "Failed" };
@@ -545,7 +615,8 @@
     createSide, clampSideWidth, defaultSideWidth, SIDE_NARROW,
     clampDocsWidth, defaultDocsWidth, rightSlot, parseView,
     docTabsFrom, docTabsSaved, docTabOpen, docTabClose, docTabNavigate, docTabBack, parseDocsSaved,
-    contextPercent, contextLevel, contextRows, agentElapsed, agentStateLabel, runningAgentCount, agentsLineText,
+    contextPercent, contextLevel, contextRows, formatDuration, agentElapsed, runningText, relativeTime, sessionLine,
+    agentStateLabel, runningAgentCount, agentsLineText,
     buildAgentTree, agentColumn, agentCardLeft, agentTrunk,
     attachmentProblem, attachmentKind, attachmentExtension, formatBytes, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES,
   };

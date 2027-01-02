@@ -38,6 +38,8 @@
   let quick = null; // large view { owned, url, savable, id, name }
   let noticePath = null;
   let noticeTimer = null;
+  let agentPicked = null; // id of the sub-agent whose detail is open in the tree dialog
+  const thumbUrls = new Map(); // attachment id -> promise of a blob URL for its inline thumbnail (kept while the window is open)
   const side = Airis.createSide(); // side conversation tabs (memory only)
   let sideOpen = false; // whether the side conversation panel is open
   const SIDE_KEY = "airis.sideWidth";
@@ -208,28 +210,59 @@
   const drawn = new Map(); // seq -> element
   let drawnId = null;
 
-  // Attachment list from the server. Message text is inserted only with textContent.
+  // Attachment list from the server. Images show inline; other files (and images the server can't send again) keep the card.
+  // Message text is inserted only with textContent.
   function attachmentList(list) {
     const box = el("div", "msg-files");
     for (const a of list) {
-      const card = el("button", "attach-card");
-      card.type = "button";
-      const meta = el("span", "meta");
-      meta.append(el("span", "fname", a.name || "File"), el("span", "fsize", Airis.formatBytes(a.size || 0)));
-      card.append(el("span", "ext-tile", Airis.attachmentExtension(a.name)), meta);
-      if (!a.id) {
-        card.disabled = true;
-        card.title = "This server can't send the file again.";
-      } else if (Airis.attachmentKind(a.name) === "image") {
-        card.title = "View larger";
-        card.addEventListener("click", () => quicklookServer(a));
-      } else {
-        card.title = "Download and open";
-        card.addEventListener("click", () => saveAndOpen(a));
-      }
-      box.append(card);
+      box.append(a.id && Airis.attachmentKind(a.name) === "image" ? imageThumb(a) : attachmentCard(a));
     }
     return box;
+  }
+
+  function attachmentCard(a) {
+    const card = el("button", "attach-card");
+    card.type = "button";
+    const meta = el("span", "meta");
+    meta.append(el("span", "fname", a.name || "File"), el("span", "fsize", Airis.formatBytes(a.size || 0)));
+    card.append(el("span", "ext-tile", Airis.attachmentExtension(a.name)), meta);
+    if (!a.id) {
+      card.disabled = true;
+      card.title = "This server can't send the file again.";
+    } else if (Airis.attachmentKind(a.name) === "image") {
+      card.title = "View larger";
+      card.addEventListener("click", () => quicklookServer(a));
+    } else {
+      card.title = "Download and open";
+      card.addEventListener("click", () => saveAndOpen(a));
+    }
+    return card;
+  }
+
+  // The thumbnail is fetched once per attachment. Click opens the large view. A picture that cannot be shown keeps the file card.
+  function imageThumb(a) {
+    const button = el("button", "msg-image");
+    button.type = "button";
+    button.title = "View larger";
+    button.setAttribute("aria-label", `View larger: ${a.name || "image"}`);
+    const img = el("img");
+    img.alt = a.name || "";
+    button.append(img);
+    button.addEventListener("click", () => quicklookServer(a));
+    const fallback = () => button.replaceWith(attachmentCard(a));
+    img.addEventListener("error", fallback); // a format this window can't show
+    loadThumb(a).then((url) => (img.src = url), fallback);
+    return button;
+  }
+
+  function loadThumb(a) {
+    if (!thumbUrls.has(a.id)) {
+      const ext = (String(a.name || "").split(".").pop() || "").toLowerCase();
+      const pending = invoke("attachment_bytes", { id: a.id }).then((bytes) => URL.createObjectURL(new Blob([bytes], { type: MIME[ext] || "" })));
+      pending.catch(() => thumbUrls.delete(a.id)); // a later draw may try again
+      thumbUrls.set(a.id, pending);
+    }
+    return thumbUrls.get(a.id);
   }
 
   // Row under a finished reply: Copy puts the raw markdown on the clipboard. The time is shown because entries carry one (unix ms).
@@ -305,8 +338,9 @@
     streamLater();
     const running = !!open && store.isRunning(open.id);
     const status = open && (open.status || (running && !open.partial ? "Preparing" : null));
-    $("status").hidden = !status;
+    $("status").hidden = !status && !running;
     $("status-text").textContent = status || "";
+    $("status-time").textContent = running ? Airis.runningText(store.runningSince(open.id), Date.now()) : "";
     $("empty").hidden = !!open && (entries.length > 0 || !!open.partial || open.loading);
     if (bottom) toBottom();
   }
@@ -336,11 +370,17 @@
     if (group === "running") classes.push("running");
     if (c.archived) classes.push("archived");
     const row = el("div", classes.join(" "));
+    row.dataset.id = String(c.id);
     const title = c.title || "New chat";
     const openButton = el("button", "open");
     openButton.type = "button";
     openButton.title = ENGINES[c.engine] + " · " + title + (c.state === "interrupted" ? " (interrupted)" : "");
-    openButton.append(el("span", "dot " + c.engine), el("span", "name", (c.state === "interrupted" ? "⚠ " : "") + title));
+    const text = el("span", "text");
+    text.append(
+      el("span", "name", (c.state === "interrupted" ? "⚠ " : "") + title),
+      el("span", "sub", Airis.sessionLine(c, Date.now(), store.runningSince(c.id))),
+    );
+    openButton.append(el("span", "dot " + c.engine), text);
     openButton.addEventListener("click", () => openConversation(c.id));
     const more = el("button", "more", "⋯");
     more.type = "button";
@@ -469,10 +509,7 @@
     const engine = c ? c.engine : draft.engine;
     const running = !!c && store.isRunning(c.id);
     if (!usageOpen) $("title").textContent = c ? c.title || "New chat" : "New chat";
-    $("send").textContent = running ? "■" : "↑";
-    $("send").classList.toggle("stop", running);
-    $("send").setAttribute("aria-label", running ? "Stop" : "Send");
-    $("send").title = running ? "Stop (Esc)" : "Send (Enter)";
+    renderSend();
     const known = (c && store.meta.get(c.id)) || {};
     const modelId = known.model || (c ? c.model : draft.model) || "";
     const effortId = known.effort || (c ? c.effort : draft.effort) || "";
@@ -487,6 +524,23 @@
     $("docs-toggle").hidden = usageOpen;
     renderAgentsLine();
     renderUsageLine();
+  }
+
+  // The send button. Running with nothing to send it stops (white ■), as before. Running with text or files it sends,
+  // and the message waits for the running reply (as Enter does); a separate Stop button then stays beside it.
+  function hasComposerContent() {
+    return $("input").value.trim() !== "" || files.length > 0;
+  }
+
+  function renderSend() {
+    const c = current();
+    const running = !!c && store.isRunning(c.id);
+    const stopNow = running && !hasComposerContent();
+    $("send").textContent = stopNow ? "■" : "↑";
+    $("send").classList.toggle("stop", stopNow);
+    $("send").setAttribute("aria-label", stopNow ? "Stop" : "Send");
+    $("send").title = stopNow ? "Stop (Esc)" : running ? "Add to the running task (Enter)" : "Send (Enter)";
+    $("stop").hidden = !(running && hasComposerContent());
   }
 
   // ---- Sub-agent line and panel ----
@@ -573,12 +627,22 @@
     box.append(treeLine("h", { left: trunk + "px", top: "50%", width: left + "px" }, on));
     if (!row.isLast) box.append(treeLine("v", { left: trunk + "px", top: "50%", height: "50%" }, on));
 
+    // A card is a button for the keyboard: Enter or Space opens its detail.
     const card = el("div", "agent-card" + (on ? " running" : ""));
+    card.dataset.id = row.id;
+    card.tabIndex = 0;
+    card.setAttribute("role", "button");
     const top = el("div", "top");
     top.append(el("span", "dot-s " + (STATE_CLASS[agent.state] || "s-done")), el("span", "title", agent.title || "Unnamed"));
     if (agent.model) top.append(el("span", "chip", agent.model));
     const status = agent.status && agent.status.trim() ? agent.status : Airis.agentStateLabel(agent.state);
     card.append(top, el("div", "sub", [status, Airis.agentElapsed(agent, now)].filter(Boolean).join(" · ")));
+    card.addEventListener("click", () => openAgentDetail(row.id));
+    card.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      e.preventDefault();
+      openAgentDetail(row.id);
+    });
     box.append(card);
     return box;
   }
@@ -588,14 +652,67 @@
     const body = $("agents-body");
     const tree = Airis.buildAgentTree(c ? c.agents : []);
     renderAgentChips(tree);
+    // The list is redrawn every second. A card that had the keyboard focus gets it back.
+    const focused = body.contains(document.activeElement) ? document.activeElement.dataset.id : undefined;
     body.replaceChildren();
     if (!tree.total) {
       body.append(el("div", "state-line", "No sub-agents."));
-      return;
+    } else {
+      const now = Date.now();
+      body.append(agentRootRow(c, tree));
+      for (const row of tree.rows) body.append(agentRowEl(row, now));
     }
-    const now = Date.now();
-    body.append(agentRootRow(c, tree));
-    for (const row of tree.rows) body.append(agentRowEl(row, now));
+    if (focused) focusAgentCard(focused);
+    if (agentPicked != null) renderAgentDetail(tree);
+  }
+
+  function focusAgentCard(id) {
+    const card = $("agents-body").querySelector(`.agent-card[data-id="${CSS.escape(id)}"]`);
+    if (card) card.focus();
+  }
+
+  // ---- Sub-agent detail: opened from a card, shown over the lower part of the tree dialog ----
+  // Enter or Space on a card opens it. Esc closes the detail first (the dialog stays open), then the dialog.
+  function openAgentDetail(id) {
+    agentPicked = id;
+    renderAgentDetail();
+    $("agent-detail").hidden = false;
+    $("agent-detail-title").focus();
+  }
+
+  function closeAgentDetail(refocus) {
+    if (agentPicked == null) return;
+    const id = agentPicked;
+    agentPicked = null;
+    $("agent-detail").hidden = true;
+    if (refocus) focusAgentCard(id);
+  }
+
+  // Redrawn with the list, so the elapsed time and state stay current. The title and close button stay in place.
+  function renderAgentDetail(tree) {
+    const c = current();
+    const list = tree || Airis.buildAgentTree(c ? c.agents : []);
+    const row = list.rows.find((r) => r.id === agentPicked);
+    if (!row) return closeAgentDetail(false); // the agent is no longer in the list
+    const { agent } = row;
+    const rootName = `${ENGINES[c ? c.engine : "claude"]} (main chat)`;
+    const parent = row.parentId == null ? null : list.rows.find((r) => r.id === row.parentId);
+    const children = list.rows.filter((r) => r.parentId === agent.id).map((r) => r.agent.title || "Unnamed");
+    const fields = [["State", Airis.agentStateLabel(agent.state)], ["Delegated by", parent ? parent.agent.title || "Unnamed" : rootName]];
+    if (agent.model) fields.push(["Model", agent.model]);
+    if (agent.status && agent.status.trim()) fields.push(["Current step", agent.status]);
+    const elapsed = Airis.agentElapsed(agent, Date.now());
+    if (elapsed) fields.push(["Elapsed", elapsed]);
+    if (children.length) fields.push(["Delegated below", `${children.length} (${children.join(", ")})`]);
+    $("agent-detail-title").textContent = agent.title || "Unnamed";
+    const body = $("agent-detail-body");
+    body.replaceChildren(
+      ...fields.map(([label, value]) => {
+        const item = el("div", "kv");
+        item.append(el("dt", "", label), el("dd", "", value));
+        return item;
+      }),
+    );
   }
 
   function openAgents() {
@@ -647,6 +764,18 @@
     renderChat();
     renderControls();
   }
+
+  // Once a second: the running timer and the times in the list change in place, so the focus and open menus stay put.
+  function tickLive() {
+    const now = Date.now();
+    for (const row of $("sessions").querySelectorAll(".session[data-id]")) {
+      const c = store.convs.get(Number(row.dataset.id));
+      if (c) row.querySelector(".sub").textContent = Airis.sessionLine(c, now, store.runningSince(c.id));
+    }
+    const c = current();
+    if (c && store.isRunning(c.id)) $("status-time").textContent = Airis.runningText(store.runningSince(c.id), now);
+  }
+  setInterval(tickLive, 1000);
 
   // ---- Actions ----
   let created = 0; // number of conversations created on this screen
@@ -1120,6 +1249,8 @@
     }
     store.apply(ev);
     if (ev.type === "done") loadUsageLine();
+    // The apps do not show work items yet, so a work event changes nothing on screen.
+    if (ev.type === "work") return;
     // Text fragments redraw only part of the screen.
     if (ev.type === "text") {
       if (store.open && store.open.id === ev.id) renderChat();
@@ -1135,6 +1266,7 @@
     const box = $("files");
     box.replaceChildren();
     box.hidden = files.length === 0;
+    renderSend();
     for (const f of files) {
       const chip = el("div", "file-chip" + (f.error ? " bad" : ""));
       if (f.url) {
@@ -1328,6 +1460,7 @@
   }
   $("input").addEventListener("input", () => {
     grow();
+    renderSend();
   });
   $("input").addEventListener("keydown", (e) => {
     if (Airis.isSendKey(e)) {
@@ -1337,9 +1470,10 @@
   });
   $("send").addEventListener("click", () => {
     const c = current();
-    if (c && store.isRunning(c.id)) stop();
+    if (c && store.isRunning(c.id) && !hasComposerContent()) stop();
     else submit();
   });
+  $("stop").addEventListener("click", () => stop());
   $("new-chat").addEventListener("click", newChat);
   $("side-new").addEventListener("click", () => {
     const id = sideConv();
@@ -1391,7 +1525,15 @@
   $("agents-dialog").addEventListener("close", () => {
     clearInterval(agentsTimer);
     agentsTimer = null;
+    closeAgentDetail(false);
   });
+  // Esc with a detail open closes only the detail.
+  $("agents-dialog").addEventListener("cancel", (e) => {
+    if (agentPicked == null) return;
+    e.preventDefault();
+    closeAgentDetail(true);
+  });
+  $("agent-detail-close").addEventListener("click", () => closeAgentDetail(true));
   $("context-compact").addEventListener("click", () => {
     const c = current();
     closeContext();

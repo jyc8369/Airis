@@ -73,6 +73,17 @@ def key(code, **extra):
        {"code": code, **extra})
 
 
+def wait_app_exit(seconds=20):
+    """After a session is deleted the app may still be closing. A new app started meanwhile hands over to the old
+    one (single instance) and exits at once, so the new session never appears. Waits until the app process is gone."""
+    end = time.time() + seconds
+    while time.time() < end:
+        if subprocess.run(["pgrep", "-f", str(APP)], capture_output=True).returncode != 0:
+            return
+        time.sleep(.2)
+    raise SystemExit("FAIL: the app is still running after its session was deleted")
+
+
 # Checks every elbow against its parent card (real layout): x at the parent's trunk (16px right of the parent's
 # left edge, or 8px left when the parent sits at the capped indent), the first child starts at the parent's bottom edge,
 # the horizontal runs into the child card, and the elbow ends at the child's vertical centre.
@@ -173,6 +184,7 @@ def titlebar_check(kind, height):
                 raise SystemExit("FAIL windows: the close button did not close the window")
             print("ok   windows: close button closes the window")
             sid = None
+            wait_app_exit()
     finally:
         if sid:
             try:
@@ -180,6 +192,7 @@ def titlebar_check(kind, height):
             except Exception:
                 pass
             sid = None
+            wait_app_exit()
         drv.kill()
         drv.wait()
 
@@ -211,7 +224,7 @@ try:
          " && document.getElementById('tab-chat').getAttribute('aria-selected') === 'true'", "Linux: OS title bar kept, bar shows only the tabs, Chat selected")
     shot("tabs-native")
     # Update: downloads and verifies the new version 9.9.9; the restart button is in Settings. On Linux the files are not actually replaced, so a notice appears.
-    wait("document.getElementById('update-current').textContent === '0.1.21'", "Settings shows current version 0.1.21")
+    wait("document.getElementById('update-current').textContent === '0.1.22'", "Settings shows current version 0.1.22")
     wait("document.getElementById('open-settings').classList.contains('has-update')", "a dot on the Settings button")
     js("document.getElementById('open-settings').click()")
     wait("document.getElementById('settings').open && !document.getElementById('update-apply').hidden && document.getElementById('update-apply').textContent === 'Restart to update to 9.9.9'", "Settings: restart button for the new version")
@@ -249,11 +262,25 @@ try:
     wait("document.getElementById('send').classList.contains('stop') && !document.getElementById('streaming').hidden", "running: stop button, streaming answer")
     wait("!document.getElementById('streaming').querySelector('.reply-footer') && document.querySelectorAll('#entries .reply-footer').length === 1", "streaming reply has no copy row")
     wait("document.querySelector('#sessions h2').textContent === 'In progress'", "In progress group")
+    # Elapsed timer in the status row, and the running state with its time in the list
+    wait(r"/^Running \d+s$/.test(document.getElementById('status-time').textContent)", "running timer shows Running Ns")
+    wait(r"/^Claude · Running \d+s$/.test(document.querySelector('#sessions .session.running .sub').textContent)", "list row shows Running Ns")
+    # A work event is not drawn: a list row drawn before the work events is still the same node after the answer streams
+    js("document.querySelector('#sessions .session').dataset.mark = 'kept'")
+    wait("document.getElementById('streaming').textContent.length > 0", "streamed text arrives after the work events")
+    wait("document.querySelector('#sessions .session').dataset.mark === 'kept'", "work events do not redraw the list")
     say("이것도")
     wait("[...document.querySelectorAll('.user')].some(u=>u.textContent==='이것도') && document.getElementById('input').value===''", "adds a message with Enter while running")
     shot("running")
-    key("Escape", key="Escape")
-    wait("document.getElementById('entries').textContent.includes('Stopped') && !document.getElementById('send').classList.contains('stop')", "Esc stops")
+    # With text in the composer, Send is shown and Stop stays beside it; with nothing typed Stop is the send button
+    js("const i = document.getElementById('input'); i.value = '두 번째 생각'; i.dispatchEvent(new Event('input'))")
+    wait("document.getElementById('send').getAttribute('aria-label') === 'Send' && !document.getElementById('send').classList.contains('stop') && !document.getElementById('stop').hidden", "running with text: Send and Stop both shown")
+    shot("running-send")
+    js("document.getElementById('stop').click()")
+    wait("document.getElementById('entries').textContent.includes('Stopped') && document.getElementById('stop').hidden", "the Stop button stops the reply")
+    js("const i = document.getElementById('input'); i.value = ''; i.dispatchEvent(new Event('input'))")
+    wait("document.getElementById('send').getAttribute('aria-label') === 'Send' && !document.getElementById('send').classList.contains('stop')", "after the reply stops, the button is Send again")
+    wait("[...document.querySelectorAll('#sessions .sub')].some(x => x.textContent === 'Claude · Just now')", "an idle conversation shows the time since its update")
 
     key("KeyN", key="ㅜ", ctrlKey=True)
     wait("document.getElementById('title').textContent === 'New chat' && !document.querySelector('.user')", "Ctrl+N (Korean keyboard layout)")
@@ -343,6 +370,8 @@ try:
     wait("document.getElementById('context-pop').hidden && document.activeElement.id === 'ctx-meter'", "Esc closes and returns focus to the meter")
     say("에이전트 돌려")
     wait("document.getElementById('agents-line').textContent.includes('5 sub-agents running')", "subagent line")
+    wait("(sub => sub.startsWith('Claude · Running ') && sub.endsWith(' · 5 sub-agents'))(document.querySelector('#sessions .session.running .sub').textContent)",
+         "list row shows the running time and 5 sub-agents")
     js("document.getElementById('agents-line').click()")
     wait("document.getElementById('agents-dialog').open && document.getElementById('agents-title').textContent === 'Sub-agents'", "subagent dialog opens")
     wait("document.querySelectorAll('#agents-body .agent-card').length === 6"
@@ -356,6 +385,31 @@ try:
          " && document.getElementById('agents-body').scrollWidth <= document.getElementById('agents-body').clientWidth"
          " && (r => r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight)(document.getElementById('agents-dialog').getBoundingClientRect())",
          "dialog fits the window, the list scrolls")
+    # A click on a card opens its detail: delegated by, model, elapsed, children
+    js("document.querySelector('#agents-body .agent-card[data-id=a3]').click()")
+    wait(r"""!document.getElementById('agent-detail').hidden && document.getElementById('agent-detail-title').textContent === 'Read docs'
+         && [...document.querySelectorAll('#agent-detail-body dt')].map(d => d.textContent).join() === 'State,Delegated by,Model,Elapsed,Delegated below'
+         && /^Running\|Research\|haiku\|\d+s\|1 \(Summarise the docs\)$/.test([...document.querySelectorAll('#agent-detail-body dd')].map(d => d.textContent).join('|'))""",
+         "click a card: detail shows delegated by, model, elapsed and children")
+    shot("agent-detail")
+    # Esc closes the detail only; focus goes back to its card and the dialog stays open
+    wd("POST", f"/session/{sid}/actions", {"actions": [{"type": "key", "id": "kb", "actions": [
+        {"type": "keyDown", "value": "\ue00c"}, {"type": "keyUp", "value": "\ue00c"}]}]})
+    wait("document.getElementById('agent-detail').hidden && document.getElementById('agents-dialog').open && document.activeElement.dataset.id === 'a3'",
+         "Esc closes only the detail, focus returns to its card")
+    # The list is drawn again every second; the focused card keeps the focus
+    js("document.querySelector('#agents-body .agent-card[data-id=a1]').focus()")
+    time.sleep(1.5)
+    wait("document.activeElement.dataset.id === 'a1'", "focus stays on a card while the list is redrawn")
+    # Enter on a focused card opens its detail, and focus moves into it
+    wd("POST", f"/session/{sid}/actions", {"actions": [{"type": "key", "id": "kb", "actions": [
+        {"type": "keyDown", "value": "\ue007"}, {"type": "keyUp", "value": "\ue007"}]}]})
+    wait("!document.getElementById('agent-detail').hidden && document.getElementById('agent-detail-title').textContent === 'Research' && document.activeElement.id === 'agent-detail-title'",
+         "Enter on a card opens its detail and moves focus into it")
+    time.sleep(1.5)
+    wait("!document.getElementById('agent-detail').hidden && document.activeElement.id === 'agent-detail-title'", "the open detail keeps its focus while the list is redrawn")
+    js("document.getElementById('agent-detail-close').click()")
+    wait("document.getElementById('agent-detail').hidden && document.activeElement.dataset.id === 'a1'", "the close button hides the detail and returns focus to its card")
     shot("agents")
     js("document.getElementById('agents-close').click()")
     wait("!document.getElementById('agents-dialog').open", "close button closes the dialog")
@@ -374,10 +428,12 @@ try:
     wait("document.getElementById('error').textContent.includes('10 files')", "more than 10 at once is blocked")
     js("document.getElementById('error').hidden = true")
     say("첨부 보낸다")
-    wait("[...document.querySelectorAll('.attach-card .fname')].map(e => e.textContent).join() === '사진.png,보고서.txt'"
-         " && document.getElementById('files').hidden", "sent with attachments")
+    wait("[...document.querySelectorAll('#entries .attach-card .fname')].map(e => e.textContent).join() === '보고서.txt'"
+         " && document.querySelectorAll('#entries .msg-image img').length === 1 && document.getElementById('files').hidden",
+         "sent: the image is inline, the other file keeps its card")
+    wait("(img => img.naturalWidth === 8 && img.src.startsWith('blob:'))(document.querySelector('#entries .msg-image img'))", "inline thumbnail is loaded", 30)
     shot("attachments")
-    js("[...document.querySelectorAll('.attach-card')].find(b => b.textContent.includes('사진.png')).click()")
+    js("document.querySelector('#entries .msg-image').click()")
     wait("document.getElementById('quicklook').open && document.getElementById('quicklook-img').getAttribute('src').startsWith('blob:')"
          " && document.getElementById('quicklook-img').naturalWidth === 8", "image in large view", 30)
     shot("quicklook")
@@ -702,6 +758,7 @@ try:
     def restart():
         global sid
         wd("DELETE", f"/session/{sid}")
+        wait_app_exit()
         sid = wd("POST", "/session", {"capabilities": {"alwaysMatch": {
             "webkitgtk:browserOptions": {"binary": str(APP), "args": ["--automation"]}}}})["sessionId"]
         wait("document.getElementById('conn').textContent.includes('Connected')", "restarted: connected", 30)
@@ -733,6 +790,7 @@ try:
     # Custom title bar: Windows and macOS variants, each in its own window. The window manager is needed for maximize.
     wd("DELETE", f"/session/{sid}")
     sid = None
+    wait_app_exit()
     driver.kill()
     driver.wait()
     if not shutil.which("openbox"):

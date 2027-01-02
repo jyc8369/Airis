@@ -169,6 +169,12 @@ def turn(cid):
         notify(cid, "changed", info=dict(info))
         c["stop"].wait(3)  # so the subagent keeps working for 3 seconds
     slow = any("느리게" in e["text"] for e in c["entries"][-1:])
+    if slow:
+        c["stop"].wait(1.5)  # so the e2e test can look at the list while the reply runs, before any work event
+    # A work item that starts and then finishes before the text. The apps ignore work events for now.
+    item = {"id": secrets.token_hex(16), "kind": "command", "title": "Say hi", "at": now(), "text_offset": 0, "hidden": False}
+    notify(cid, "work", index=0, item=dict(item))
+    notify(cid, "work", index=0, item={**item, "ok": True})
     pieces = ["more "] * 600 if slow else [REPLY[i:i + 7] for i in range(0, len(REPLY), 7)]
     for piece in pieces:
         if c["stop"].wait(0.1 if slow else 0.01):

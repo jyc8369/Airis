@@ -381,3 +381,79 @@ test("목록 줄 글: 빈 목록이면 숨김, 돌고 있는 것이 있으면 �
 test("시작 시각이 없는 하위 에이전트는 시간을 비운다", () => {
   assert.equal(S.agentElapsed({ started: undefined, ended: null }, 5000), "");
 });
+
+test("시간 글: 초, 분과 초, 시간과 분", () => {
+  assert.equal(S.formatDuration(0), "0s");
+  assert.equal(S.formatDuration(42.9), "42s");
+  assert.equal(S.formatDuration(288), "4m 48s");
+  assert.equal(S.formatDuration(3720), "1h 2m");
+  assert.equal(S.formatDuration(7200), "2h");
+  assert.equal(S.formatDuration(-5), "0s");
+  assert.equal(S.formatDuration(NaN), "0s");
+});
+
+test("돌고 있는 답의 시계: 시작 시각이 없으면 비운다", () => {
+  assert.equal(S.runningText(null, 9000), "");
+  assert.equal(S.runningText(1000, 43000), "Running 42s");
+  assert.equal(S.runningText(1000, 1000 + 288000), "Running 4m 48s");
+});
+
+test("지난 시간 글: 1분 안은 Just now, 그 뒤는 분, 시간, 일, 그 뒤는 날짜", () => {
+  const now = Date.UTC(2027, 0, 10, 12);
+  assert.equal(S.relativeTime(now - 30000, now), "Just now");
+  assert.equal(S.relativeTime(now + 5000, now), "Just now"); // a clock a little behind does not go negative
+  assert.equal(S.relativeTime(now - 5 * 60000, now), "5 min ago");
+  assert.equal(S.relativeTime(now - 2 * 3600000, now), "2 h ago");
+  assert.equal(S.relativeTime(now - 3 * 86400000, now), "3 d ago");
+  assert.match(S.relativeTime(now - 30 * 86400000, now), /^[A-Z][a-z]{2} \d{1,2}$/);
+});
+
+test("목록 줄: 엔진, 돌기와 대기 중이면 경과 시간, 끝났으면 지난 시간, 돌고 있는 하위 에이전트 수", () => {
+  const now = 1000000;
+  const running = { engine: "claude", state: "running", updated: 0, agents: [{ state: "running" }, { state: "done" }] };
+  assert.equal(S.sessionLine(running, now, now - 42000), "Claude · Running 42s · 1 sub-agents");
+  assert.equal(S.sessionLine({ engine: "codex", state: "queued", updated: 0, agents: [] }, now, now - 5000), "Codex · Queued 5s");
+  assert.equal(S.sessionLine({ engine: "grok", state: "queued", updated: 0, agents: [] }, now, null), "Grok · Queued");
+  assert.equal(S.sessionLine({ engine: "claude", state: "interrupted", updated: 0, agents: [] }, now, null), "Claude · Interrupted");
+  const idle = { engine: "claude", state: "idle", updated: now - 7 * 60000, agents: [] };
+  assert.equal(S.sessionLine(idle, now, null), "Claude · 7 min ago");
+  assert.equal(S.sessionLine({ ...idle, agents: [{ state: "running" }, { state: "running" }] }, now, null), "Claude · 7 min ago · 2 sub-agents");
+});
+
+test("돌기 시작 시각: 돌기 시작하면 기록하고 끝나면 지운다", () => {
+  const s = createStore();
+  s.putInfo(info(1, { state: "idle" }));
+  assert.equal(s.runningSince(1), null);
+  const before = Date.now();
+  s.putInfo(info(1, { state: "running", updated: 2 }));
+  const since = s.runningSince(1);
+  assert.ok(since >= before && since <= Date.now());
+  // A later update in the same run keeps the first time
+  s.putInfo(info(1, { state: "running", updated: 3 }));
+  assert.equal(s.runningSince(1), since);
+  s.setList([info(1, { state: "queued", updated: 4 })]);
+  assert.equal(s.runningSince(1), since);
+  s.putInfo(info(1, { state: "idle", updated: 5 }));
+  assert.equal(s.runningSince(1), null);
+});
+
+test("목록에서 사라지거나 지운 대화의 시작 시각은 남지 않는다", () => {
+  const s = createStore();
+  s.setList([info(1, { state: "running" }), info(2, { state: "running" })]);
+  assert.notEqual(s.runningSince(2), null);
+  s.setList([info(1, { state: "running" })]);
+  assert.equal(s.runningSince(2), null);
+  s.apply({ n: 7, id: 1, type: "deleted" });
+  assert.equal(s.runningSince(1), null);
+});
+
+test("work 이벤트는 화면 상태를 바꾸지 않는다", () => {
+  const s = createStore();
+  s.putInfo(info(1, { state: "running", updated: 1 }));
+  const ticket = s.beginLoad(1);
+  s.finishLoad(ticket, snap({ info: info(1, { state: "running", updated: 1 }), partial: "글", cursor: 0 }));
+  s.apply({ n: 1, id: 1, type: "work", index: 0, item: { id: "a", kind: "command", title: "ls", at: 1, text_offset: 0, hidden: false } });
+  assert.equal(s.open.partial, "글");
+  assert.equal(s.open.entries.length, 0);
+  assert.equal(s.open.cursor, 0);
+});

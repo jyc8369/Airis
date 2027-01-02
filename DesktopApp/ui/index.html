@@ -63,7 +63,7 @@
       <div id="empty">What can I help with?</div>
       <div id="entries"></div>
       <div id="streaming" class="md assistant" hidden></div>
-      <div id="status" class="row" hidden><span class="pulse"></span><span id="status-text"></span></div>
+      <div id="status" class="row" hidden><span class="pulse"></span><span id="status-text"></span><span id="status-time" class="status-time"></span></div>
     </div>
   </div>
   <section id="usage" aria-label="Usage" hidden>
@@ -93,7 +93,10 @@
         <span class="left">
           <button id="attach" class="round" type="button" aria-label="Attach file" title="Attach file">＋</button>
         </span>
-        <button id="send" type="button" aria-label="Send">↑</button>
+        <span class="right">
+          <button id="stop" class="stop-btn" type="button" aria-label="Stop" title="Stop (Esc)" hidden>■</button>
+          <button id="send" type="button" aria-label="Send">↑</button>
+        </span>
       </div>
     </div>
     <div id="composer-foot">
@@ -221,6 +224,13 @@
     </div>
     <div id="agents-chips" class="agent-chips"></div>
     <div id="agents-body" class="agents-body"></div>
+    <section id="agent-detail" class="agent-detail" aria-labelledby="agent-detail-title" hidden>
+      <div class="agent-detail-head">
+        <h3 id="agent-detail-title" tabindex="-1"></h3>
+        <button type="button" id="agent-detail-close" aria-label="Close details">✕</button>
+      </div>
+      <dl id="agent-detail-body" class="agent-detail-body"></dl>
+    </section>
   </div>
 </dialog>
 
