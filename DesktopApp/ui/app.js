@@ -1519,7 +1519,10 @@
       return;
     }
     store.apply(ev);
-    if (ev.type === "done") loadUsageLine();
+    if (ev.type === "done") {
+      loadUsageLine();
+      AirisDocs.refresh(); // an agent may have edited the vault during the turn
+    }
     // The apps do not show work items yet, so a work event changes nothing on screen.
     if (ev.type === "work") return;
     // Text fragments redraw only part of the screen.

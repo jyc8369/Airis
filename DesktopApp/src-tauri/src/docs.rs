@@ -46,6 +46,8 @@ pub struct SyncReport {
     unchanged: usize,
     removed: usize,
     skipped: usize,
+    /// Whether any file was downloaded or deleted. The screen redraws only then.
+    changed: bool,
     synced_at: i64,
 }
 
@@ -103,6 +105,7 @@ async fn sync(app: &AppHandle) -> Result<SyncReport, String> {
         unchanged: plan.unchanged,
         removed: plan.remove.len(),
         skipped: plan.skipped,
+        changed: plan.changed(),
         synced_at,
     })
 }

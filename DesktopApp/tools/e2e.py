@@ -235,6 +235,11 @@ def titlebar_check(kind, height):
         drv.wait()
 
 
+# The fake relay serves a copy of the docs fixture, so a step can change a file in the vault (the live refresh check).
+# Relays started later (after a kill) inherit this variable.
+VAULT = tempfile.mkdtemp()
+shutil.copytree(ROOT / "tools/docs_fixture", VAULT, dirs_exist_ok=True)
+os.environ["AIRIS_FAKE_VAULT"] = VAULT
 relay = subprocess.Popen([sys.executable, str(ROOT / "tools/fake_relay.py"), "--port", "0"],
                          stdout=subprocess.PIPE, text=True)
 server = relay.stdout.readline().strip()
@@ -388,7 +393,7 @@ try:
     js("[...document.querySelectorAll('#sessions .open')].find(b=>b.textContent.includes('첫 질문')).click()")
     wait("document.querySelectorAll('.user').length === 3", "reopens the previous conversation")
     # 0.2: usage line above the conversation, context ring and details, sub-agents
-    wait("document.querySelectorAll('#usage-line .ul-item').length === 3", "usage line above the conversation")
+    wait("document.querySelectorAll('#usage-line .ul-item').length === 2", "usage line above the conversation")
     wait("[...document.querySelectorAll('#usage-line .ul-fill')].every(f => f.getBoundingClientRect().width > 1 && f.getBoundingClientRect().height > 1)", "usage line bars are filled")
     wait("document.getElementById('ctx-meter').dataset.tip === 'Context 42% used'", "context meter 42%")
     # When the model window is open, pressing the indicator closes the model window, and only one detail window opens
@@ -576,7 +581,7 @@ try:
     wait("[...document.querySelectorAll('#side-tabs .side-tab-name')].map(x=>x.textContent).includes('New side chat')", "typing only /btw opens an empty side chat")
     js("document.getElementById('new-chat').click()")
     wait("document.getElementById('side-list').textContent.includes('Start a conversation first.') && document.getElementById('side-input').disabled", "new chat: pane shows only the hint")
-    js("[...document.querySelectorAll('#sessions .open')].find(b => b.textContent.includes('그록에게')).click()")
+    js("[...document.querySelectorAll('#sessions .open')].find(b => b.textContent.includes('코덱스에게')).click()")
     wait("document.querySelectorAll('#side-tabs .side-tab').length === 0", "switching to another conversation shows only its tabs (none)")
     js("[...document.querySelectorAll('#sessions .open')].find(b => b.textContent.includes('분기 원본') && !b.textContent.includes('(fork)')).click()")
     wait("[...document.querySelectorAll('#side-tabs .side-tab-name')].map(x=>x.textContent).join() === '이건 무슨 뜻?,New side chat'", "back to the original keeps its tabs")
@@ -877,7 +882,7 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
     # Usage: each reset line shows the clock time (the date when it is not today) and the time left, and counts down
     js("document.getElementById('open-usage').click()")
     reset_re = "/^Resets (\\d\\d:\\d\\d|[A-Z][a-z]{2} \\d+ at \\d\\d:\\d\\d) \u00B7 in (<1m|\\d+m|\\d+h \\d+m|\\d+d( \\d+h)?)$/"
-    wait(f"[...document.querySelectorAll('#usage-body .usage-reset')].length === 3 && [...document.querySelectorAll('#usage-body .usage-reset')].every(x => {reset_re}.test(x.textContent))",
+    wait(f"[...document.querySelectorAll('#usage-body .usage-reset')].length === 2 &&[...document.querySelectorAll('#usage-body .usage-reset')].every(x => {reset_re}.test(x.textContent))",
          "usage: each reset line has the clock time and the time left")
     wait("[...document.querySelectorAll('#usage-body .usage-label span:first-child')].map(x => x.textContent).join('|').includes('5-hour')", "usage: limit names in English")
     shot("usage-resets")
@@ -1033,6 +1038,53 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
     wait("document.getElementById('docs-status').textContent.includes('Synced just now')", "fetched again after reconnecting")
     csp = js("try { eval('1'); return 'eval-allowed' } catch (e) { return 'blocked' }")
     print("CSP eval:", csp)
+    # Live refresh: with the docs pane open and the window in front, the app picks up an edit in the vault by itself
+    # (quiet syncs every 5 s). Only the changed file is downloaded: the saved copy of an unchanged file keeps its time.
+    # Nothing is redrawn while text is selected in a doc; the redraw comes once the selection is gone.
+    def check(ok, what):
+        if not ok:
+            shot("failed")
+            raise SystemExit(f"FAIL {what}")
+        print("ok  ", what)
+
+    saved_docs = os.path.join(home, "data", "dev.airis.desktop", "docs")
+    def saved_mtime(rel):
+        return os.stat(os.path.join(saved_docs, *rel.split("/"))).st_mtime_ns
+
+    def edit_vault(rel, text):
+        with open(os.path.join(VAULT, *rel.split("/")), "a", encoding="utf-8") as f:
+            f.write(text)
+
+    airis = "00 Home/Airis.md"
+    other = "10 System/진행 중/작업.md"  # not edited: must not be downloaded again
+    js("[...document.querySelectorAll('#docs-tabs .side-tab')].find(t => t.textContent.includes('Airis')).click()")
+    wait(f"{title} === 'Airis' && !document.getElementById('docs-note').hidden && {pane_shown}", "live: the Airis note is open in the pane")
+    other_before = saved_mtime(other)
+    edit_vault(airis, "\n\n" + "\n\n".join(f"여러 줄 {i}" for i in range(1, 41)) + "\n\n실시간 갱신 하나\n")
+    wait("document.getElementById('docs-note').textContent.includes('실시간 갱신 하나')", "live: an edit in the vault shows without a click", 15)
+    check(saved_mtime(other) == other_before, "live: a file that did not change is not downloaded again")
+    with open(os.path.join(saved_docs, *airis.split("/")), encoding="utf-8") as f:
+        check("실시간 갱신 하나" in f.read(), "live: the saved copy has the changed file")
+    # The note keeps its scroll position, the tab and the expanded folder
+    scrollable = js("const n = document.getElementById('docs-note'); return n.scrollHeight > n.clientHeight + 300")
+    check(scrollable, "live: the note is long enough to scroll")
+    js("document.getElementById('docs-note').scrollTop = 200")
+    edit_vault(airis, "\n\n실시간 갱신 둘\n")
+    # Text selected in the note (the title): the redraw waits for the selection to go
+    js("const r = document.createRange(); r.selectNodeContents(document.querySelector('#docs-note .docs-title')); const s = getSelection(); s.removeAllRanges(); s.addRange(r)")
+    time.sleep(12)
+    check(js("return !document.getElementById('docs-note').textContent.includes('실시간 갱신 둘') && getSelection().toString() === 'Airis'"),
+          "live: no redraw while text is selected in the doc")
+    check(js("return document.getElementById('docs-note').scrollTop === 200"), "live: the scroll position is kept while waiting")
+    js("getSelection().removeAllRanges()")
+    wait("document.getElementById('docs-note').textContent.includes('실시간 갱신 둘')", "live: the waiting change is drawn once the selection is gone", 15)
+    check(js("return document.getElementById('docs-note').scrollTop === 200"), "live: the scroll position is kept after the redraw")
+    check(js("return document.querySelectorAll('#docs-tabs .side-tab').length === 1 && document.querySelector('#docs-tabs .side-tab').textContent.includes('Airis')"),
+          "live: the tabs are kept")
+    check(js("const r = [...document.querySelectorAll('#docs-tree .docs-node')].find(b => b.querySelector('.docs-node-name').textContent === '10 System'); return !!r && r.getAttribute('aria-expanded') === 'true'"),
+          "live: the expanded folder is kept")
+    check(saved_mtime(other) == other_before, "live: the unchanged file is still not downloaded again")
+    print("ok   live refresh checked")
     # Custom title bar: Windows and macOS variants, each in its own window. The window manager is needed for maximize.
     wd("DELETE", f"/session/{sid}")
     sid = None

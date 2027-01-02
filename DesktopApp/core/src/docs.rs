@@ -214,6 +214,13 @@ pub struct SyncPlan {
     pub skipped: usize,
 }
 
+impl SyncPlan {
+    /// Whether the saved copy changes: a file is downloaded or deleted. Files that are kept as they are do not count.
+    pub fn changed(&self) -> bool {
+        !self.fetch.is_empty() || !self.remove.is_empty()
+    }
+}
+
 /// Matches the old saved copy with the server list. If the hash is the same and the file exists, it is not downloaded.
 pub fn plan_sync(previous: &[Entry], remote: &[Entry], present: impl Fn(&str) -> bool) -> SyncPlan {
     let mut seen = HashSet::new();
@@ -767,9 +774,21 @@ mod tests {
         assert_eq!(plan.fetch, vec![changed, e("new.md")]);
         assert_eq!(plan.remove, vec!["gone.md".to_string()]);
         assert_eq!(plan.skipped, 1);
+        assert!(plan.changed());
         // If the file is gone, download it even if the hash matches.
         let plan = plan_sync(&previous, &[e("a.md")], |p| p != "a.md");
         assert_eq!(plan.fetch, vec![e("a.md")]);
+        assert!(plan.changed());
+    }
+
+    #[test]
+    fn plan_with_the_same_list_is_not_a_change() {
+        let previous = vec![e("a.md"), e("b.md")];
+        let plan = plan_sync(&previous, &previous, |_| true);
+        assert!(plan.fetch.is_empty() && plan.remove.is_empty());
+        assert!(!plan.changed());
+        // A file that is not in the list any more is a change, even if nothing is downloaded.
+        assert!(plan_sync(&previous, &[e("a.md")], |_| true).changed());
     }
 
     #[test]

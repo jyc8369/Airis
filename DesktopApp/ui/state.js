@@ -580,6 +580,57 @@
     return !full && !graph && (!!picking || !hasDoc);
   }
 
+  // Live refresh of the docs. While they are on screen, a quiet sync runs every 5 s; after a failed sync the wait is 30 s.
+  const DOCS_LIVE_MS = 5000;
+  const DOCS_BACKOFF_MS = 30000;
+  function docsLiveDelay(failures) {
+    return failures > 0 ? DOCS_BACKOFF_MS : DOCS_LIVE_MS;
+  }
+
+  // Whether the docs are drawn again after a sync. `want`: the saved copy changed, the user asked, or a change is still
+  // waiting. A redraw waits while the user is busy (see docsBusy); the change then stays waiting (`stale`).
+  function docsRedraw({ want, busy }) {
+    return { draw: !!want && !busy, stale: !!want && !!busy };
+  }
+
+  // Whether the user is doing something that a redraw would break: text selected in the docs, the menu open, or the comment box open.
+  function docsBusy({ selection, menuOpen, boxOpen }) {
+    return !!(selection || menuOpen || boxOpen);
+  }
+
+  // Makes sure `run(loud)` never goes on twice at once. A request that comes in while a run goes is not lost: one more run
+  // follows it, however many requests came in meanwhile. That later run is loud if any of the requests was loud.
+  // `run` reports its own errors; a throw does not stop the gate. request() returns the promise of the run that is going.
+  function createSyncGate(run) {
+    let job = null;
+    let queued = null; // null: nothing waits; otherwise whether the waiting request is loud
+    const go = async (loud) => {
+      try {
+        await run(loud);
+      } catch (e) {
+        // The run is over either way
+      }
+      if (queued === null) {
+        job = null;
+        return;
+      }
+      const next = queued;
+      queued = null;
+      return go(next);
+    };
+    return {
+      request(loud) {
+        if (job) {
+          queued = queued === true || !!loud;
+          return job;
+        }
+        job = go(!!loud);
+        return job;
+      },
+      busy: () => job !== null,
+    };
+  }
+
   // Document tabs (memory model). A tab shows one note path and keeps its own back history of paths.
   // A tab is either pinned or the one preview tab (like an editor's): a single click shows a doc in the preview tab,
   // replacing what it showed; a double click, Ctrl/Cmd+click or a middle click pins it.
@@ -800,7 +851,7 @@
   root.Airis = {
     createStore, isSendKey, choices, apiBlockText, parseSlash,
     quoteAdd, quoteFind, quoteRemove, quoteNumber, quoteSetComment, quoteBlock, quoteBody, composeMessage, messageProblem,
-    docsPickerShown, usageResetText, usageRemaining, limitName,
+    docsPickerShown, docsLiveDelay, docsRedraw, docsBusy, createSyncGate, usageResetText, usageRemaining, limitName,
     splitQuotes, quoteLocate, quoteExcerpt, placeAt, MAX_MESSAGE_CHARS,
     createSide, clampSideWidth, defaultSideWidth, SIDE_NARROW,
     clampDocsWidth, defaultDocsWidth, rightSlot, parseView,
