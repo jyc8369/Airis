@@ -138,7 +138,7 @@ fun ContextPill(percent: Double?, level: ContextLevel, onClick: () -> Unit) {
     }
 }
 
-/** Compact summary of the bars for Claude, Codex and Grok. Unknown engines show a dash. */
+/** Compact summary of the usage bars, one per engine the server reports. Unknown engines show a dash. */
 @Composable
 fun UsageBarsRow(bars: List<UsageBar>, onClick: () -> Unit) {
     Row(

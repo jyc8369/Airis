@@ -92,8 +92,8 @@ class ScreensTest {
             UsageCard(
                 Engine.CLAUDE, "Claude", null, null,
                 listOf(
-                    UsageRow("5-hour", 94.0, "94% used", UsageLevel.WARN, "Resets in 3h 12m"),
-                    UsageRow("Weekly", 23.0, "23% used", UsageLevel.NORMAL, "Resets 12/30 14:00"),
+                    UsageRow("5-hour", 94.0, "94% used", UsageLevel.WARN, now + 3 * 3_600_000L + 12 * 60_000L),
+                    UsageRow("Weekly", 23.0, "23% used", UsageLevel.NORMAL, now + 6 * 86_400_000L),
                 ),
             ),
             UsageCard(Engine.CODEX, "Codex", null, "Login required.", emptyList()),
@@ -101,7 +101,9 @@ class ScreensTest {
         )
         show { UsageScreen(UsageState.Ready(cards), {}, {}) }
         rule.onNodeWithText("94% used").assertIsDisplayed()
-        rule.onNodeWithText("Resets in 3h 12m").assertIsDisplayed()
+        // The clock keeps moving, so only the stable part of the reset line is checked.
+        rule.onNodeWithText("in 3h 1", substring = true).assertIsDisplayed()
+        rule.onAllNodesWithText("Resets", substring = true).assertCountEquals(2)
         rule.onNodeWithText("Login required.").assertIsDisplayed()
         rule.onNodeWithText("Premium").assertIsDisplayed()
         shot("usage")

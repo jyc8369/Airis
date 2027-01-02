@@ -111,8 +111,13 @@ private struct UsageRowView: View {
                 }
             }
             .frame(height: 8)
-            if let reset = row.reset {
-                Text(reset).font(.caption).foregroundStyle(Style.secondary)
+            if let resetsAt = row.resetsAt {
+                // Re-read the clock every 10 seconds so the remaining time counts down while the screen is open.
+                TimelineView(.periodic(from: .now, by: 10)) { context in
+                    Text(resetLabel(now: Int64(context.date.timeIntervalSince1970 * 1000), at: resetsAt))
+                        .font(.caption)
+                        .foregroundStyle(Style.secondary)
+                }
             }
         }
     }

@@ -1,6 +1,8 @@
 package kr.airis.core
 
 import java.io.IOException
+import java.time.ZoneId
+import java.time.ZonedDateTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
@@ -27,13 +29,40 @@ class UsageTest {
         assertEquals("0% used", usagePercentText(Double.NaN))
     }
 
-    @Test fun resetTextIsPlainEnglish() {
-        assertEquals("Resets in 3h 12m", resetText(now, now + 3 * 3_600_000L + 12 * 60_000L))
-        assertEquals("Resets in 3h", resetText(now, now + 3 * 3_600_000L))
-        assertEquals("Resets in 45m", resetText(now, now + 45 * 60_000L))
-        assertEquals("Resets soon", resetText(now, now + 10_000L))
-        assertEquals("Resets 12/30 14:00", resetText(now, now + 3 * 86_400_000L + 5 * 3_600_000L))
-        assertEquals("Resets 2027/1/3 09:00", resetText(now, now + 7 * 86_400_000L))
+    private val seoul = ZoneId.of("Asia/Seoul")
+
+    private fun at(y: Int, mo: Int, d: Int, h: Int, mi: Int, zone: ZoneId = seoul): Long =
+        ZonedDateTime.of(y, mo, d, h, mi, 0, 0, zone).toInstant().toEpochMilli()
+
+    @Test fun resetLabelShowsClockAndRemainingTime() {
+        val now = at(2027, 1, 1, 20, 31)
+        assertEquals("Resets 22:00 · in 1h 29m", resetLabel(now, at(2027, 1, 1, 22, 0), seoul))
+        assertEquals("Resets 20:31 · in <1m", resetLabel(now, now + 30_000L, seoul))
+        assertEquals("Resets 20:31 · in <1m", resetLabel(now, now + 59_999L, seoul))
+        assertEquals("Resets 20:32 · in 1m", resetLabel(now, now + 60_000L, seoul))
+        assertEquals("Resets 23:31 · in 3h", resetLabel(now, now + 3 * 3_600_000L, seoul))
+        assertEquals("Resets 21:16 · in 45m", resetLabel(now, now + 45 * 60_000L, seoul))
+    }
+
+    @Test fun resetLabelAddsDateWhenNotToday() {
+        val now = at(2027, 1, 1, 22, 14)
+        assertEquals("Resets Jan 8 at 10:14 · in 6d 12h", resetLabel(now, at(2027, 1, 8, 10, 14), seoul))
+        assertEquals("Resets Jan 2 at 20:31 · in 22h 17m", resetLabel(now, at(2027, 1, 2, 20, 31), seoul))
+        assertEquals("Resets Jan 2 at 20:31 · in 1d", resetLabel(at(2027, 1, 1, 20, 31), at(2027, 1, 2, 20, 31), seoul))
+        assertEquals("Resets Jan 2, 2027 at 09:00 · in 2d 23h", resetLabel(at(2026, 12, 30, 10, 0), at(2027, 1, 2, 9, 0), seoul))
+        assertEquals("Resets Jan 1, 2028 at 09:00 · in 1d", resetLabel(at(2027, 12, 31, 9, 0), at(2028, 1, 1, 9, 0), seoul))
+    }
+
+    @Test fun resetLabelPastTimeSaysResetting() {
+        val now = at(2027, 1, 1, 20, 31)
+        assertEquals("Resets 20:30 · Resetting…", resetLabel(now, now - 60_000L, seoul))
+        assertEquals("Resets 20:31 · Resetting…", resetLabel(now, now, seoul))
+    }
+
+    @Test fun resetLabelUsesTheGivenZone() {
+        // 22:00 in Seoul is 13:00 UTC on the same day.
+        val now = at(2027, 1, 1, 20, 31)
+        assertEquals("Resets 13:00 · in 1h 29m", resetLabel(now, at(2027, 1, 1, 22, 0), ZoneId.of("UTC")))
     }
 
     @Test fun cardsFromResponse() {
@@ -43,14 +72,17 @@ class UsageTest {
             {"engine":"codex","ok":false,"error":"Login required.","plan":null,"fetched":1,"limits":[]},
             {"engine":"grok","ok":true,"error":null,"plan":"Premium","fetched":1,"limits":[{"name":"주간 · Opus","used_percent":150,"resets_at":null}]}
         ]}"""
-        val cards = usageCards(json.decodeFromString(UsageResponse.serializer(), body), now)
+        val cards = usageCards(json.decodeFromString(UsageResponse.serializer(), body))
         assertEquals(listOf(Engine.CLAUDE, Engine.CODEX, Engine.GROK), cards.map { it.engine })
         assertEquals("Claude", cards[0].name)
         assertNull(cards[0].plan)
+        assertEquals("5-hour", cards[0].rows[0].name)
+        assertEquals("Weekly", cards[0].rows[1].name)
+        assertEquals("Weekly · Opus", cards[2].rows[0].name)
         assertEquals("96% used", cards[0].rows[0].percentText)
         assertEquals(UsageLevel.DANGER, cards[0].rows[0].level)
-        assertEquals("Resets in 1h", cards[0].rows[0].reset)
-        assertNull(cards[0].rows[1].reset)
+        assertEquals(now + 3_600_000L, cards[0].rows[0].resetsAt)
+        assertNull(cards[0].rows[1].resetsAt)
         assertEquals("Login required.", cards[1].error)
         assertTrue(cards[1].rows.isEmpty())
         assertEquals("Premium", cards[2].plan)

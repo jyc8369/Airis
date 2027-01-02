@@ -8,11 +8,11 @@ struct UsageLine: View {
     let open: () -> Void
 
     var body: some View {
+        let shown = bars ?? placeholderBars()
         Button(action: open) {
             HStack(spacing: 16) {
-                ForEach(Engine.allCases) { engine in
-                    let bar = bars?.first { $0.engine == engine }
-                    UsageGauge(engine: engine, percent: bar?.percent)
+                ForEach(shown, id: \.engine) { bar in
+                    UsageGauge(engine: bar.engine, percent: bar.percent)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right")
@@ -26,9 +26,8 @@ struct UsageLine: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Show subscription usage details")
-        .accessibilityValue(Engine.allCases.map { engine in
-            let percent = bars?.first { $0.engine == engine }?.percent
-            return "\(engine.label) \(percent.map { "\(Int($0.rounded()))%" } ?? "–")"
+        .accessibilityValue(shown.map { bar in
+            "\(bar.engine.label) \(bar.percent.map { "\(Int($0.rounded()))%" } ?? "–")"
         }.joined(separator: ", "))
         .accessibilityIdentifier("usage-line")
     }

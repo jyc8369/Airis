@@ -1,6 +1,8 @@
 package kr.airis.core
 
 import java.io.IOException
+import java.time.Instant
+import java.time.ZoneId
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -37,44 +39,41 @@ fun clampPercent(value: Double): Double = if (value.isNaN()) 0.0 else value.coer
 
 fun usagePercentText(percent: Double): String = "${Math.round(clampPercent(percent))}% used"
 
-/** Based on Korea Standard Time (UTC+9). Within one day: "in 3h 12m"; otherwise the date and time. */
-fun resetText(now: Long, at: Long): String {
-    val left = at - now
-    if (left <= MINUTE) return "Resets soon"
-    if (left < DAY) {
-        val minutes = left / MINUTE
-        return when (val hours = minutes / 60) {
-            0L -> "Resets in ${minutes % 60}m"
-            else -> if (minutes % 60 == 0L) "Resets in ${hours}h" else "Resets in ${hours}h ${minutes % 60}m"
-        }
+private val MONTHS = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+/**
+ * "Resets 22:00 · in 1h 29m" in the device's time zone. The date comes first when the reset is not today:
+ * "Resets Jan 8 at 10:14 · in 6d 12h", and with the year when it is another year.
+ */
+fun resetLabel(now: Long, at: Long, zone: ZoneId = ZoneId.systemDefault()): String {
+    val clock = Instant.ofEpochMilli(at).atZone(zone)
+    val day = clock.toLocalDate()
+    val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    val time = "%02d:%02d".format(clock.hour, clock.minute)
+    val whenText = when {
+        day == today -> time
+        day.year == today.year -> "${MONTHS[day.monthValue - 1]} ${day.dayOfMonth} at $time"
+        else -> "${MONTHS[day.monthValue - 1]} ${day.dayOfMonth}, ${day.year} at $time"
     }
-    val t = civil(at + ZONE)
-    val prefix = if (t.year == civil(now + ZONE).year) "" else "${t.year}/"
-    return "Resets $prefix${t.month}/${t.day} ${"%02d".format(t.hour)}:${"%02d".format(t.minute)}"
+    return "Resets $whenText · ${remainingLabel(at - now)}"
 }
 
-data class CivilTime(val year: Long, val month: Long, val day: Long, val hour: Long, val minute: Long)
-
-/** Milliseconds to calendar values. The date is computed by inverting days-from-civil (Howard Hinnant). */
-private fun civil(ms: Long): CivilTime {
-    val secs = Math.floorDiv(ms, 1000L)
-    val days = Math.floorDiv(secs, 86_400L)
-    val rem = Math.floorMod(secs, 86_400L)
-    val z = days + 719_468
-    val era = Math.floorDiv(z, 146_097L)
-    val doe = z - era * 146_097
-    val yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
-    val doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
-    val mp = (5 * doy + 2) / 153
-    val day = doy - (153 * mp + 2) / 5 + 1
-    val month = if (mp < 10) mp + 3 else mp - 9
-    val year = yoe + era * 400 + if (month <= 2) 1 else 0
-    return CivilTime(year, month, day, rem / 3600, rem % 3600 / 60)
+/** "in 1h 29m", "in 6d 12h", "in <1m"; "Resetting…" once the time has passed. */
+fun remainingLabel(left: Long): String {
+    if (left <= 0) return "Resetting…"
+    if (left < MINUTE) return "in <1m"
+    val minutes = left / MINUTE
+    val days = minutes / (24 * 60)
+    val hours = minutes % (24 * 60) / 60
+    val rest = minutes % 60
+    return when {
+        days > 0 -> if (hours == 0L) "in ${days}d" else "in ${days}d ${hours}h"
+        hours > 0 -> if (rest == 0L) "in ${hours}h" else "in ${hours}h ${rest}m"
+        else -> "in ${rest}m"
+    }
 }
 
 private const val MINUTE = 60_000L
-private const val DAY = 86_400_000L
-private const val ZONE = 9 * 3_600_000L
 
 /** One line to draw. */
 data class UsageRow(
@@ -82,7 +81,8 @@ data class UsageRow(
     val percent: Double,
     val percentText: String,
     val level: UsageLevel,
-    val reset: String?,
+    /** Unix milliseconds; the screen formats it against the current time, so it keeps counting down. */
+    val resetsAt: Long?,
 )
 
 /** One card to draw. If the request failed, only [error] is filled. */
@@ -99,7 +99,7 @@ fun englishLimitName(name: String): String = name.replace("5시간", "5-hour").r
 
 fun englishServerText(text: String): String = text.replace("로그인이 필요합니다.", "Login required.")
 
-fun usageCards(response: UsageResponse, now: Long): List<UsageCard> = response.providers.map { p ->
+fun usageCards(response: UsageResponse): List<UsageCard> = response.providers.map { p ->
     val engine = Engine.entries.find { it.wire == p.engine }
     UsageCard(
         engine = engine,
@@ -113,7 +113,7 @@ fun usageCards(response: UsageResponse, now: Long): List<UsageCard> = response.p
                 percent = percent,
                 percentText = usagePercentText(percent),
                 level = usageLevel(percent),
-                reset = l.resetsAt?.let { resetText(now, it) },
+                resetsAt = l.resetsAt,
             )
         },
     )
@@ -142,10 +142,15 @@ fun usageFailure(e: Throwable): UsageState = when (e) {
 /** One engine's bar in the chat header. [percent] is the highest limit; null when unknown. */
 data class UsageBar(val engine: Engine, val percent: Double?)
 
-/** Bars for Claude, Codex and Grok in that order. Unknown or failed engines have no percent. */
+/**
+ * Bars for the engines the server reports in its usage, in engine order. Grok has a bar only when the server reports it.
+ * Before the usage loads, or when it fails, Claude and Codex show without a percent.
+ */
 fun usageBars(state: UsageState): List<UsageBar> {
-    val cards = (state as? UsageState.Ready)?.cards.orEmpty()
-    return Engine.entries.map { engine ->
+    val ready = state as? UsageState.Ready
+    val cards = ready?.cards.orEmpty()
+    val engines = if (ready == null) listOf(Engine.CLAUDE, Engine.CODEX) else Engine.entries.filter { e -> cards.any { it.engine == e } }
+    return engines.map { engine ->
         val card = cards.find { it.engine == engine }
         UsageBar(engine, card?.rows?.maxOfOrNull { it.percent })
     }

@@ -15,13 +15,43 @@ final class UsageTests: XCTestCase {
         XCTAssertEqual(usagePercentText(.nan), "0% used")
     }
 
-    func testResetTextIsPlainKorean() {
-        XCTAssertEqual(resetText(now: now, at: now + 3 * 3_600_000 + 12 * 60_000), "Resets in 3 h 12 min")
-        XCTAssertEqual(resetText(now: now, at: now + 3 * 3_600_000), "Resets in 3 h")
-        XCTAssertEqual(resetText(now: now, at: now + 45 * 60_000), "Resets in 45 min")
-        XCTAssertEqual(resetText(now: now, at: now + 10_000), "Resets soon")
-        XCTAssertEqual(resetText(now: now, at: now + 3 * 86_400_000 + 5 * 3_600_000), "Resets 12/30 14:00")
-        XCTAssertEqual(resetText(now: now, at: now + 7 * 86_400_000), "Resets 1/3/2027 09:00")
+    private let seoul = TimeZone(identifier: "Asia/Seoul")!
+
+    private func at(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: Int, in zone: TimeZone? = nil) -> Int64 {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone ?? seoul
+        let date = calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
+        return Int64(date.timeIntervalSince1970 * 1000)
+    }
+
+    func testResetLabelShowsClockAndRemainingTime() {
+        let now = at(2027, 1, 1, 20, 31)
+        XCTAssertEqual(resetLabel(now: now, at: at(2027, 1, 1, 22, 0), timeZone: seoul), "Resets 22:00 · in 1h 29m")
+        XCTAssertEqual(resetLabel(now: now, at: now + 30_000, timeZone: seoul), "Resets 20:31 · in <1m")
+        XCTAssertEqual(resetLabel(now: now, at: now + 60_000, timeZone: seoul), "Resets 20:32 · in 1m")
+        XCTAssertEqual(resetLabel(now: now, at: now + 3 * 3_600_000, timeZone: seoul), "Resets 23:31 · in 3h")
+        XCTAssertEqual(resetLabel(now: now, at: now + 45 * 60_000, timeZone: seoul), "Resets 21:16 · in 45m")
+    }
+
+    func testResetLabelAddsDateWhenNotToday() {
+        let now = at(2027, 1, 1, 22, 14)
+        XCTAssertEqual(resetLabel(now: now, at: at(2027, 1, 8, 10, 14), timeZone: seoul), "Resets Jan 8 at 10:14 · in 6d 12h")
+        XCTAssertEqual(resetLabel(now: now, at: at(2027, 1, 2, 20, 31), timeZone: seoul), "Resets Jan 2 at 20:31 · in 22h 17m")
+        XCTAssertEqual(resetLabel(now: at(2027, 1, 1, 20, 31), at: at(2027, 1, 2, 20, 31), timeZone: seoul), "Resets Jan 2 at 20:31 · in 1d")
+        XCTAssertEqual(resetLabel(now: at(2026, 12, 30, 10, 0), at: at(2027, 1, 2, 9, 0), timeZone: seoul), "Resets Jan 2 at 09:00 · in 2d 23h")
+        XCTAssertEqual(resetLabel(now: at(2027, 12, 31, 9, 0), at: at(2028, 1, 1, 9, 0), timeZone: seoul), "Resets Jan 1, 2028 at 09:00 · in 1d")
+    }
+
+    func testResetLabelPastTimeSaysResetting() {
+        let now = at(2027, 1, 1, 20, 31)
+        XCTAssertEqual(resetLabel(now: now, at: now - 60_000, timeZone: seoul), "Resets 20:30 · Resetting…")
+        XCTAssertEqual(resetLabel(now: now, at: now, timeZone: seoul), "Resets 20:31 · Resetting…")
+    }
+
+    func testResetLabelUsesTheGivenTimeZone() {
+        let utc = TimeZone(identifier: "UTC")!
+        // 22:00 in Seoul is 13:00 UTC on the same day.
+        XCTAssertEqual(resetLabel(now: at(2027, 1, 1, 20, 31), at: at(2027, 1, 1, 22, 0), timeZone: utc), "Resets 13:00 · in 1h 29m")
     }
 
     func testDecodesWireShapeAndBuildsCards() throws {
@@ -34,13 +64,15 @@ final class UsageTests: XCTestCase {
         ]}
         """
         let response = try JSONDecoder().decode(UsageResponse.self, from: Data(body.utf8))
-        let cards = usageCards(response, now: now)
+        let cards = usageCards(response)
         XCTAssertEqual(cards.map(\.engine), [.claude, .codex, .grok])
         XCTAssertEqual(cards[0].rows[0].percentText, "96% used")
         XCTAssertEqual(cards[0].rows[0].level, .danger)
-        XCTAssertEqual(cards[0].rows[0].reset, "Resets in 1 h")
-        XCTAssertNil(cards[0].rows[1].reset)
-        XCTAssertEqual(cards[1].error, "로그인이 필요합니다.")
+        XCTAssertEqual(cards[0].rows[0].resetsAt, now + 3_600_000)
+        XCTAssertNil(cards[0].rows[1].resetsAt)
+        XCTAssertEqual(cards[0].rows[0].name, "5-hour")
+        XCTAssertEqual(cards[2].rows[0].name, "Weekly · Opus")
+        XCTAssertEqual(cards[1].error, "Login required.")
         XCTAssertTrue(cards[1].rows.isEmpty)
         XCTAssertEqual(cards[2].plan, "Premium")
         XCTAssertEqual(cards[2].rows[0].percent, 100)
