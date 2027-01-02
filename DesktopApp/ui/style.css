@@ -293,9 +293,9 @@ button.danger:hover { background: #f8717122; }
 dialog { width: 460px; max-width: calc(100vw - 32px); }
 #quicklook { width: 720px; }
 .agents-line .l { display: flex; align-items: center; min-width: 0; }
-.update-band { display: flex; justify-content: space-between; align-items: center; gap: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; color: var(--dim); font-size: 12px; padding: 4px 10px; margin: 0 0 6px; }
-.update-band button { padding: 2px 10px; font-size: 12px; }
+#open-settings.has-update::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--claude); vertical-align: middle; }
 .update-section { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 8px; }
+.update-section .actions { margin-top: 8px; }
 
 /* ---- Documents: sidebar section (tree) ---- */
 #sessions { flex: 1 1 0; min-height: 0; }

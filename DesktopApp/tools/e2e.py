@@ -177,12 +177,15 @@ try:
     wait("document.getElementById('conn').textContent.includes('Connected')", "connected after save")
     # Linux keeps the OS title bar (the custom bar is only for Windows and macOS, or the AIRIS_TITLEBAR imitation below)
     wait("document.getElementById('titlebar').hidden && !document.documentElement.dataset.titlebar", "Linux: OS title bar kept, no custom bar")
-    # Update banner: downloads and verifies the new version 9.9.9 and shows the "restart" button. On Linux the files are not actually replaced, so a notice appears.
-    wait("document.getElementById('update-current').textContent === '0.1.18'", "Settings shows current version 0.1.18")
-    wait("!document.getElementById('update-band').hidden && document.getElementById('update-apply').textContent === 'Restart to update to 9.9.9'", "update band: restart button for the new version")
-    js("document.getElementById('update-apply').click()")
-    wait("document.getElementById('update-band-text').textContent.includes('This operating system does not update automatically.')", "failed restart is explained in the band")
+    # Update: downloads and verifies the new version 9.9.9; the restart button is in Settings. On Linux the files are not actually replaced, so a notice appears.
+    wait("document.getElementById('update-current').textContent === '0.1.19'", "Settings shows current version 0.1.19")
+    wait("document.getElementById('open-settings').classList.contains('has-update')", "a dot on the Settings button")
+    js("document.getElementById('open-settings').click()")
+    wait("document.getElementById('settings').open && !document.getElementById('update-apply').hidden && document.getElementById('update-apply').textContent === 'Restart to update to 9.9.9'", "Settings: restart button for the new version")
     shot("update")
+    js("document.getElementById('update-apply').click()")
+    wait("document.getElementById('update-text').textContent.includes('This operating system does not update automatically.')", "failed restart is explained in Settings")
+    js("document.getElementById('settings-cancel').click()")
 
     say("첫 질문")
     wait("document.querySelector('#entries .md table') && document.querySelector('#entries .md pre code')", "table and code block")

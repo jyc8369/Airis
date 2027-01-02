@@ -1516,7 +1516,7 @@
     checkUpdate(false);
   });
 
-  // ---- Auto-update (Windows, macOS): banner and settings screen ----
+  // ---- Auto-update (Windows, macOS): settings screen ----
   const UPDATE_TEXT = {
     none: "You have the latest version.",
     downloading: "Downloading the new version.",
@@ -1529,18 +1529,12 @@
     $("update-current").textContent = u.current;
     const text = u.message || UPDATE_TEXT[u.state] || "";
     $("update-text").textContent = text;
-    const show = u.state === "downloading" || u.state === "ready" || u.state === "manual";
-    $("update-band").hidden = !show;
+    const ready = u.state === "ready";
     const apply = $("update-apply");
-    apply.hidden = u.state !== "ready";
-    if (u.state === "ready") {
-      apply.textContent = `Restart to update to ${u.version}`;
-      $("update-band-text").textContent = u.message || "";
-    } else if (show) {
-      $("update-band-text").textContent = u.state === "downloading"
-        ? `Downloading ${u.version}`
-        : `Version ${u.version}: ${u.message || ""}`;
-    }
+    apply.hidden = !ready;
+    if (ready) apply.textContent = `Restart to update to ${u.version}`;
+    // A dot on the Settings button says there is something to do there.
+    $("open-settings").classList.toggle("has-update", ready);
   }
   async function checkUpdate(force) {
     try {
