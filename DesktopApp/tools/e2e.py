@@ -73,6 +73,31 @@ def key(code, **extra):
        {"code": code, **extra})
 
 
+# Checks every elbow against its parent card (real layout): x at the parent's trunk (16px right of the parent's
+# left edge, or 8px left when the parent sits at the capped indent), the first child starts at the parent's bottom edge,
+# the horizontal runs into the child card, and the elbow ends at the child's vertical centre.
+AGENT_ELBOWS = """(() => {
+  const body = document.getElementById('agents-body');
+  const rows = [...body.querySelectorAll('.agent-row[data-id]')];
+  if (rows.length !== 5) return false;
+  const firstOf = {};
+  for (const r of rows) if (!(r.dataset.parent in firstOf)) firstOf[r.dataset.parent] = r;
+  const near = (a, b) => Math.abs(a - b) < 1.5;
+  return rows.every(row => {
+    const parentRow = row.dataset.parent === '' ? null : body.querySelector('.agent-row[data-id="' + CSS.escape(row.dataset.parent) + '"]');
+    const pc = (parentRow ? parentRow.querySelector('.agent-card') : body.querySelector('.agent-card[data-root]')).getBoundingClientRect();
+    const card = row.querySelector('.agent-card').getBoundingClientRect();
+    const elbow = row.querySelector('.elbow').getBoundingClientRect();
+    const h = row.querySelector('.tl-h').getBoundingClientRect();
+    const parentLevel = Number(row.dataset.level) - 1;
+    const wantX = parentLevel >= 3 ? -8 : 16;
+    const startOk = row === firstOf[row.dataset.parent] ? near(elbow.top, pc.bottom) : elbow.top >= pc.bottom - 1.5;
+    return near(elbow.left - pc.left, wantX) && startOk && near(elbow.bottom, card.top + card.height / 2)
+      && near(h.right, card.left);
+  });
+})()"""
+
+
 def titlebar_check(kind, height):
     """Runs the app in its own WebDriver session with the title bar imitation AIRIS_TITLEBAR=kind, and checks the bar.
     Windows: the window buttons work (needs the openbox window manager, started by the caller). macOS: no buttons."""
@@ -133,7 +158,10 @@ def titlebar_check(kind, height):
         js("document.getElementById('settings-cancel').click()")
         wait("!document.getElementById('settings').open", f"{kind}: dialog closed, bar usable again")
         if kind == "windows":
-            js("document.getElementById('tb-close').click()")
+            try:
+                js("document.getElementById('tb-close').click()")
+            except urllib.error.HTTPError:
+                pass  # the window can close before the script call is answered; the check below decides
             end = time.time() + 20
             while time.time() < end:
                 try:
@@ -183,7 +211,7 @@ try:
          " && document.getElementById('tab-chat').getAttribute('aria-selected') === 'true'", "Linux: OS title bar kept, bar shows only the tabs, Chat selected")
     shot("tabs-native")
     # Update: downloads and verifies the new version 9.9.9; the restart button is in Settings. On Linux the files are not actually replaced, so a notice appears.
-    wait("document.getElementById('update-current').textContent === '0.1.20'", "Settings shows current version 0.1.20")
+    wait("document.getElementById('update-current').textContent === '0.1.21'", "Settings shows current version 0.1.21")
     wait("document.getElementById('open-settings').classList.contains('has-update')", "a dot on the Settings button")
     js("document.getElementById('open-settings').click()")
     wait("document.getElementById('settings').open && !document.getElementById('update-apply').hidden && document.getElementById('update-apply').textContent === 'Restart to update to 9.9.9'", "Settings: restart button for the new version")
@@ -314,13 +342,30 @@ try:
     key("Escape", key="Escape")
     wait("document.getElementById('context-pop').hidden && document.activeElement.id === 'ctx-meter'", "Esc closes and returns focus to the meter")
     say("에이전트 돌려")
-    wait("document.getElementById('agents-line').textContent.includes('2 subagents running')", "subagent line")
+    wait("document.getElementById('agents-line').textContent.includes('5 sub-agents running')", "subagent line")
     js("document.getElementById('agents-line').click()")
-    wait("document.getElementById('agents-body').textContent.includes('Research')"
-         " && document.getElementById('agents-body').textContent.includes('In progress')", "subagent panel")
+    wait("document.getElementById('agents-dialog').open && document.getElementById('agents-title').textContent === 'Sub-agents'", "subagent dialog opens")
+    wait("document.querySelectorAll('#agents-body .agent-card').length === 6"
+         " && document.querySelector('#agents-body [data-id=a4]').dataset.level === '3'"
+         " && document.querySelector('#agents-body [data-id=a5]').dataset.parent === ''"
+         " && document.getElementById('agents-chips').textContent.includes('Running 5')", "subagent tree: 3 levels, orphan under the root")
+    # Each elbow starts at its own parent's trunk, and ends in its card. Checked on the real layout.
+    wait(AGENT_ELBOWS, "every elbow starts at its parent card, nested levels included")
+    wait("document.querySelector('#agents-body [data-id=a3] .chip').textContent === 'haiku'", "model chip")
+    wait("getComputedStyle(document.getElementById('agents-body')).overflowY === 'auto'"
+         " && document.getElementById('agents-body').scrollWidth <= document.getElementById('agents-body').clientWidth"
+         " && (r => r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight)(document.getElementById('agents-dialog').getBoundingClientRect())",
+         "dialog fits the window, the list scrolls")
     shot("agents")
     js("document.getElementById('agents-close').click()")
-    wait("document.getElementById('agents-line').textContent.includes('2 subagents') && !document.getElementById('agents-line').textContent.includes('running')", "subagents finished")
+    wait("!document.getElementById('agents-dialog').open", "close button closes the dialog")
+    wait("document.getElementById('agents-line').textContent.includes('5 sub-agents') && !document.getElementById('agents-line').textContent.includes('running')", "subagents finished")
+    js("document.getElementById('agents-line').click()")
+    wait("document.getElementById('agents-chips').textContent.includes('Done 5') && !document.getElementById('agents-chips').textContent.includes('Failed')", "finished chips: Done 5, no Failed")
+    # A real key press (WebDriver Actions): the browser closes a <dialog> on Esc only for trusted key events
+    wd("POST", f"/session/{sid}/actions", {"actions": [{"type": "key", "id": "kb", "actions": [
+        {"type": "keyDown", "value": "\ue00c"}, {"type": "keyUp", "value": "\ue00c"}]}]})
+    wait("!document.getElementById('agents-dialog').open", "Esc closes the subagent dialog")
 
     # Attachments: upload, limit, send, large view, download
     js(UPLOAD, [["사진.png", list(png_bytes())], ["보고서.txt", list(b"hello")]])

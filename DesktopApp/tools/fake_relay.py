@@ -158,9 +158,13 @@ def turn(cid):
     last = c["entries"][-1]["text"] if c["entries"] else ""
     agents = "에이전트" in last and info["engine"] == "claude"
     if agents:
+        # A tree: a1 -> a3 -> a4 (three levels), a2 at the top, and a5 whose parent is unknown (it goes under the conversation)
         info["agents"] = [
-            {"id": "a1", "title": "Research", "state": "running", "started": now(), "ended": None, "status": "Reading 3 docs"},
-            {"id": "a2", "title": "Write tests", "state": "running", "started": now(), "ended": None, "status": "Finding related docs"},
+            {"id": "a1", "title": "Research", "state": "running", "started": now(), "ended": None, "status": "Reading 3 docs", "parent": None, "model": None},
+            {"id": "a2", "title": "Write tests", "state": "running", "started": now(), "ended": None, "status": "Finding related docs", "parent": None, "model": None},
+            {"id": "a3", "title": "Read docs", "state": "running", "started": now(), "ended": None, "status": None, "parent": "a1", "model": "haiku"},
+            {"id": "a4", "title": "Summarise the docs", "state": "running", "started": now(), "ended": None, "status": "Writing notes", "parent": "a3", "model": None},
+            {"id": "a5", "title": "Lint", "state": "running", "started": now(), "ended": None, "status": None, "parent": "gone", "model": None},
         ]
         notify(cid, "changed", info=dict(info))
         c["stop"].wait(3)  # so the subagent keeps working for 3 seconds

@@ -124,7 +124,7 @@ test("하위 에이전트 시간과 상태 글", () => {
   assert.equal(S.agentElapsed({ started: 0, ended: 288000 }, 999999), "4m 48s");
   assert.equal(S.agentElapsed({ started: 0, ended: null }, 30000), "30s");
   assert.equal(S.agentElapsed({ started: 0, ended: null }, 3_900_000), "1h 5m");
-  assert.equal(S.agentStateLabel("running"), "In progress");
+  assert.equal(S.agentStateLabel("running"), "Running");
   assert.equal(S.agentStateLabel("weird"), "Done");
   assert.equal(S.runningAgentCount({ agents: [{ state: "running" }, { state: "done" }] }), 1);
 });
@@ -288,4 +288,96 @@ test("문서 탭에서는 문서 칸이 채우고, 곁대화는 숨기며, 채�
   assert.deepStrictEqual(D.rightSlot({ usage: true, docs: true, side: true, top: "docs", full: true }), { docs: true, side: false });
   // Back in Chat the same inputs give the chat-side layout again
   assert.deepStrictEqual(D.rightSlot({ usage: false, docs: false, side: true, top: "side", full: false }), { docs: false, side: true });
+});
+
+// ---- Sub-agent tree (ui/state.js buildAgentTree) ----
+const ag = (id, parent, state = "running", extra) => ({ id, title: id, state, started: 0, ended: null, status: null, parent, model: null, ...extra });
+const ids = (tree) => tree.rows.map((r) => r.id);
+const byRowId = (tree, id) => tree.rows.find((r) => r.id === id);
+
+test("하위 에이전트 나무: 깊이와 부모를 그대로 잇는다 (2단계 이상)", () => {
+  const tree = S.buildAgentTree([ag("a", null), ag("b", "a"), ag("c", "b"), ag("d", "c")]);
+  assert.deepEqual(ids(tree), ["a", "b", "c", "d"]);
+  assert.deepEqual(tree.rows.map((r) => r.level), [1, 2, 3, 4]);
+  assert.deepEqual(tree.rows.map((r) => r.parentId), [null, "a", "b", "c"]);
+  assert.equal(byRowId(tree, "d").column, 3, "indent is capped");
+  assert.equal(S.agentCardLeft(byRowId(tree, "b").level), 56);
+});
+
+test("형제 순서, 첫째와 막내 표시, 가지 선은 뒤에 형제가 있을 때만 이어진다", () => {
+  // a (running) has children b, c; d is a second root after a
+  const tree = S.buildAgentTree([ag("a", null), ag("b", "a", "done"), ag("c", "a"), ag("d", null, "done")]);
+  assert.deepEqual(ids(tree), ["a", "b", "c", "d"]);
+  const [a, b, c, d] = tree.rows;
+  assert.equal(a.isFirst && !a.isLast, true);
+  assert.equal(b.isFirst && !b.isLast, true);
+  assert.equal(c.isLast && !c.isFirst, true);
+  assert.equal(d.isLast, true);
+  // b and c sit under a, which has a sibling (d) below: the trunk at level 0 runs past them
+  assert.deepEqual(b.guides, [{ owner: 0, running: true }]);
+  assert.deepEqual(c.guides, [{ owner: 0, running: true }]);
+  assert.deepEqual(d.guides, []);
+});
+
+test("branch guides: a nested node keeps its ancestors' lines only while siblings follow", () => {
+  // root -> a (has sibling x below) -> a1 -> a1x ; root -> x
+  const tree = S.buildAgentTree([ag("a", null, "done"), ag("a1", "a", "done"), ag("a1x", "a1", "running"), ag("x", null, "done")]);
+  const row = byRowId(tree, "a1x");
+  // a1 is a's only child, so the only line is the root-level one (a has x below it)
+  assert.deepEqual(row.guides, [{ owner: 0, running: false }]);
+  assert.deepEqual(byRowId(tree, "a1").guides, [{ owner: 0, running: false }]);
+});
+
+test("알 수 없는 부모, 자기 자신을 부모로 둔 것은 루트 아래로 간다", () => {
+  const tree = S.buildAgentTree([ag("a", "missing"), ag("b", "b"), ag("c", "a")]);
+  // depth-first: a, then its child c, then the orphan-turned-root b
+  assert.deepEqual(tree.rows.map((r) => [r.id, r.level, r.parentId]), [["a", 1, null], ["c", 2, "a"], ["b", 1, null]]);
+});
+
+test("순환은 무한 반복 없이 끊는다 (순환에 닿는 것도 루트 아래로)", () => {
+  const tree = S.buildAgentTree([ag("a", "b"), ag("b", "c"), ag("c", "a"), ag("x", "a"), ag("ok", null), ag("ok2", "ok")]);
+  assert.equal(tree.total, 6, "every agent is still listed once");
+  assert.equal(byRowId(tree, "a").parentId, null);
+  assert.equal(byRowId(tree, "b").parentId, null);
+  assert.equal(byRowId(tree, "c").parentId, null);
+  assert.equal(byRowId(tree, "x").parentId, null, "a child of a cycle also goes to the root");
+  assert.equal(byRowId(tree, "ok2").level, 2);
+});
+
+test("같은 id는 처음 것만 쓰고, 이상한 항목은 건너뛴다", () => {
+  const tree = S.buildAgentTree([null, 5, ag("a", null, "done"), ag("a", null, "failed"), ag("b", "a")]);
+  assert.equal(tree.total, 2);
+  assert.equal(byRowId(tree, "a").agent.state, "done");
+  assert.equal(S.buildAgentTree(undefined).total, 0);
+  assert.equal(S.buildAgentTree([]).total, 0);
+});
+
+test("아주 깊은 중첩도 스택 오류 없이 만든다", () => {
+  const list = [ag("n0", null)];
+  for (let i = 1; i < 2000; i++) list.push(ag("n" + i, "n" + (i - 1)));
+  const tree = S.buildAgentTree(list);
+  assert.equal(tree.total, 2000);
+  assert.equal(tree.rows[1999].level, 2000);
+  assert.equal(tree.rows[1999].column, 3);
+});
+
+test("칸 위치와 세로선 x 값", () => {
+  assert.deepEqual([0, 1, 2, 3, 4, 9].map(S.agentColumn), [0, 1, 2, 3, 3, 3]);
+  assert.deepEqual([0, 1, 2, 3, 9].map(S.agentTrunk), [16, 44, 72, 76, 76]);
+  assert.equal(S.agentCardLeft(2), 56);
+});
+
+test("나무의 개수와 요약 수", () => {
+  const tree = S.buildAgentTree([ag("a", null, "running"), ag("b", "a", "done"), ag("c", "zz", "failed"), ag("d", null, "running")]);
+  assert.deepEqual([tree.total, tree.running, tree.done, tree.failed], [4, 2, 1, 1]);
+});
+
+test("목록 줄 글: 빈 목록이면 숨김, 돌고 있는 것이 있으면 그 수", () => {
+  assert.equal(S.agentsLineText([]), null);
+  assert.equal(S.agentsLineText([ag("a", null, "done")]), "1 sub-agents");
+  assert.equal(S.agentsLineText([ag("a", null, "running"), ag("b", null, "done")]), "1 sub-agents running");
+});
+
+test("시작 시각이 없는 하위 에이전트는 시간을 비운다", () => {
+  assert.equal(S.agentElapsed({ started: undefined, ended: null }, 5000), "");
 });

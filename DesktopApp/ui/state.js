@@ -187,8 +187,9 @@
     return `${d.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" })} ${h12}:${p(d.getMinutes())} ${ampm}`;
   }
 
-  // Sub-agent time: "4m 48s"; one hour or more: "1h 2m".
+  // Sub-agent time: "4m 48s"; one hour or more: "1h 2m". No start time gives "" (nothing to show).
   function agentElapsed(agent, now) {
+    if (!Number.isFinite(agent.started)) return "";
     const end = agent.ended == null ? now : agent.ended;
     const total = Math.max(Math.floor((end - agent.started) / 1000), 0);
     const h = Math.floor(total / 3600);
@@ -199,7 +200,7 @@
     return `${s}s`;
   }
 
-  const AGENT_LABEL = { running: "In progress", done: "Done", failed: "Failed" };
+  const AGENT_LABEL = { running: "Running", done: "Done", failed: "Failed" };
 
   function agentStateLabel(state) {
     return AGENT_LABEL[state] || "Done";
@@ -208,6 +209,119 @@
   // Sub-agent line in the list: the number working.
   function runningAgentCount(info) {
     return ((info && info.agents) || []).filter((a) => a.state === "running").length;
+  }
+
+  // The line above the composer (same wording as the phone apps). Empty list gives null: the line stays hidden.
+  function agentsLineText(list) {
+    const total = (list || []).length;
+    if (!total) return null;
+    const running = runningAgentCount({ agents: list });
+    return running > 0 ? `${running} sub-agents running` : `${total} sub-agents`;
+  }
+
+  // ---- Sub-agent tree (same rules and geometry as AgentTree.kt and Agents.swift) ----
+  const AGENT_MAX_INDENT = 3; // deeper cards keep the last indent column
+  const AGENT_STEP = 28; // px between indent columns
+  const AGENT_TRUNK_INSET = 16; // a trunk sits this far right of its parent card's left edge
+  const AGENT_CAPPED_TRUNK = 8; // when the column is capped, the trunk sits this far left of the cards
+
+  // Indent column for a node at `level` (0 = the main conversation, 1 = its child, ...).
+  function agentColumn(level) {
+    return Math.min(Math.max(level, 0), AGENT_MAX_INDENT);
+  }
+
+  // Left edge of a card at `level`, in px from the tree's left edge.
+  function agentCardLeft(level) {
+    return agentColumn(level) * AGENT_STEP;
+  }
+
+  // x of the vertical trunk that a node at `level` draws for its children, in px.
+  function agentTrunk(level) {
+    const column = agentColumn(level);
+    return column < AGENT_MAX_INDENT ? column * AGENT_STEP + AGENT_TRUNK_INSET : column * AGENT_STEP - AGENT_CAPPED_TRUNK;
+  }
+
+  // Arranges the sub-agents as a tree under the main conversation. Malformed lists never throw or loop:
+  // an agent whose parent is missing, is itself, or whose parent chain never reaches the root (a cycle)
+  // goes directly under the root. A repeated id keeps its first occurrence.
+  // Each row: { agent, id, level (1 = child of the root), column, parentId (null = under the root),
+  //   isFirst, isLast, guides: [{ owner (level of the trunk), running }] }.
+  // `guides` are the vertical lines that run past this row: one per ancestor branch that has siblings below.
+  function buildAgentTree(agents) {
+    const seen = new Set();
+    const unique = [];
+    for (const agent of agents || []) {
+      if (!agent || typeof agent !== "object" || seen.has(agent.id)) continue;
+      seen.add(agent.id);
+      unique.push(agent);
+    }
+    const byId = new Map(unique.map((agent) => [agent.id, agent]));
+
+    // The parent this agent really has: a known id other than itself, or null.
+    const knownParent = (agent) => {
+      const parent = agent.parent;
+      return parent != null && parent !== agent.id && byId.has(parent) ? parent : null;
+    };
+
+    // Keep a parent only when walking up from the agent reaches the root without repeating an id.
+    const parentOf = new Map();
+    for (const agent of unique) {
+      const first = knownParent(agent);
+      if (first == null) continue;
+      const visited = new Set([agent.id]);
+      let current = first;
+      let reaches = true;
+      while (current != null) {
+        const node = byId.get(current);
+        if (!node || visited.has(current)) {
+          reaches = false;
+          break;
+        }
+        visited.add(current);
+        current = knownParent(node);
+      }
+      if (reaches) parentOf.set(agent.id, first);
+    }
+
+    const childIds = new Map();
+    const rootIds = [];
+    for (const agent of unique) {
+      const parent = parentOf.get(agent.id);
+      if (parent == null) {
+        rootIds.push(agent.id);
+      } else {
+        if (!childIds.has(parent)) childIds.set(parent, []);
+        childIds.get(parent).push(agent.id);
+      }
+    }
+
+    // Depth-first, parents before children, without recursion.
+    const stack = [];
+    const push = (ids, level, guides) => {
+      for (let i = ids.length - 1; i >= 0; i--) {
+        stack.push({ id: ids[i], level, guides, isFirst: i === 0, isLast: i === ids.length - 1 });
+      }
+    };
+    const rows = [];
+    push(rootIds, 1, []);
+    while (stack.length) {
+      const frame = stack.pop();
+      const agent = byId.get(frame.id);
+      rows.push({
+        agent, id: frame.id, level: frame.level, column: agentColumn(frame.level),
+        parentId: parentOf.get(frame.id) ?? null, isFirst: frame.isFirst, isLast: frame.isLast, guides: frame.guides,
+      });
+      const kids = childIds.get(frame.id);
+      if (kids && kids.length) {
+        // The branch line continues past this subtree only when this agent has siblings below it.
+        const guides = frame.isLast ? frame.guides
+          : frame.guides.concat([{ owner: frame.level - 1, running: agent.state === "running" }]);
+        push(kids, frame.level + 1, guides);
+      }
+    }
+
+    const count = (state) => rows.filter((row) => row.agent.state === state).length;
+    return { rows, total: rows.length, running: count("running"), done: count("done"), failed: count("failed") };
   }
 
   // Attachment rules (same values as the server): 10 per message, 20MB per file.
@@ -431,7 +545,8 @@
     createSide, clampSideWidth, defaultSideWidth, SIDE_NARROW,
     clampDocsWidth, defaultDocsWidth, rightSlot, parseView,
     docTabsFrom, docTabsSaved, docTabOpen, docTabClose, docTabNavigate, docTabBack, parseDocsSaved,
-    contextPercent, contextLevel, contextRows, agentElapsed, agentStateLabel, runningAgentCount,
+    contextPercent, contextLevel, contextRows, agentElapsed, agentStateLabel, runningAgentCount, agentsLineText,
+    buildAgentTree, agentColumn, agentCardLeft, agentTrunk,
     attachmentProblem, attachmentKind, attachmentExtension, formatBytes, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES,
   };
   if (typeof module !== "undefined") module.exports = root.Airis;

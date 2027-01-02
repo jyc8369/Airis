@@ -499,28 +499,103 @@
     const working = Airis.runningAgentCount(c);
     line.classList.toggle("working", working > 0);
     const left = el("span", "l");
-    left.append(el("span", "ac-dot"), el("span", "", working > 0 ? `${working} subagent${working === 1 ? "" : "s"} running` : `${agents.length} subagent${agents.length === 1 ? "" : "s"}`));
+    left.append(el("span", "ac-dot"), el("span", "", Airis.agentsLineText(agents)));
     line.replaceChildren(left, el("span", "", "›"));
+  }
+
+  // The tree dialog. Geometry comes from state.js (px); every row draws its own connectors inside its own box,
+  // so each elbow starts at its parent's trunk. Cards are TREE_PAD apart vertically, and the elbows sit in that gap.
+  const TREE_PAD = 6;
+  const STATE_CLASS = { running: "s-running", failed: "s-failed" };
+
+  function agentChip(text, dot) {
+    const chip = el("span", "achip");
+    if (dot) chip.append(el("span", "dot-s " + dot));
+    chip.append(text);
+    return chip;
+  }
+
+  function renderAgentChips(tree) {
+    const chips = $("agents-chips");
+    chips.hidden = !tree.total;
+    chips.replaceChildren(
+      agentChip(`All ${tree.total}`, null),
+      agentChip(`Running ${tree.running}`, "s-running"),
+      agentChip(`Done ${tree.done}`, "s-done"),
+    );
+    if (tree.failed > 0) chips.append(agentChip(`Failed ${tree.failed}`, "s-failed"));
+  }
+
+  // One connector piece. `css` holds CSS lengths for left, top, height or width.
+  function treeLine(kind, css, on) {
+    const line = el("span", "tl tl-" + kind + (on ? " on" : ""));
+    Object.assign(line.style, css);
+    return line;
+  }
+
+  // The main conversation at the top of the tree. It has no connectors of its own.
+  function agentRootRow(c, tree) {
+    const row = el("div", "agent-row agent-root-row");
+    const card = el("div", "agent-card root" + (tree.running > 0 ? " running" : ""));
+    card.dataset.root = "1";
+    const top = el("div", "top");
+    top.append(el("span", "dot-s s-root"), el("span", "title", `${ENGINES[c.engine] || "Claude"} (main chat)`));
+    card.append(top);
+    if (c.title) card.append(el("div", "sub", c.title));
+    row.append(card);
+    return row;
+  }
+
+  function agentRowEl(row, now) {
+    const { agent } = row;
+    const on = agent.state === "running";
+    const box = el("div", "agent-row");
+    box.dataset.id = row.id;
+    box.dataset.level = String(row.level);
+    box.dataset.parent = row.parentId == null ? "" : row.parentId;
+    box.style.paddingLeft = Airis.agentCardLeft(row.level) + "px";
+
+    // Ancestor branches that run past this row (they have siblings below).
+    for (const g of row.guides) {
+      box.append(treeLine("v", { left: Airis.agentTrunk(g.owner) + "px", top: "0", height: "100%" }, g.running));
+    }
+    // This row's elbow: down from the parent's trunk to the card's vertical centre, then right into the card.
+    // The first child starts at the parent card's bottom edge, which is TREE_PAD above this row.
+    const trunk = Airis.agentTrunk(row.level - 1);
+    const left = Airis.agentCardLeft(row.level) - trunk;
+    const elbow = treeLine("v", {
+      left: trunk + "px",
+      top: row.isFirst ? -TREE_PAD + "px" : "0",
+      height: row.isFirst ? `calc(50% + ${TREE_PAD}px)` : "50%",
+    }, on);
+    elbow.classList.add("elbow");
+    box.append(elbow);
+    box.append(treeLine("h", { left: trunk + "px", top: "50%", width: left + "px" }, on));
+    if (!row.isLast) box.append(treeLine("v", { left: trunk + "px", top: "50%", height: "50%" }, on));
+
+    const card = el("div", "agent-card" + (on ? " running" : ""));
+    const top = el("div", "top");
+    top.append(el("span", "dot-s " + (STATE_CLASS[agent.state] || "s-done")), el("span", "title", agent.title || "Unnamed"));
+    if (agent.model) top.append(el("span", "chip", agent.model));
+    const status = agent.status && agent.status.trim() ? agent.status : Airis.agentStateLabel(agent.state);
+    card.append(top, el("div", "sub", [status, Airis.agentElapsed(agent, now)].filter(Boolean).join(" · ")));
+    box.append(card);
+    return box;
   }
 
   function renderAgentsDialog() {
     const c = current();
     const body = $("agents-body");
+    const tree = Airis.buildAgentTree(c ? c.agents : []);
+    renderAgentChips(tree);
     body.replaceChildren();
-    const list = (c && c.agents) || [];
-    if (!list.length) {
-      body.append(el("div", "state-line", "No subagents."));
+    if (!tree.total) {
+      body.append(el("div", "state-line", "No sub-agents."));
       return;
     }
     const now = Date.now();
-    for (const a of list) {
-      const card = el("div", "agent-card");
-      const top = el("div", "top");
-      top.append(el("span", "title", a.title || "Subagent"), el("span", "chip " + a.state, Airis.agentStateLabel(a.state)));
-      const sub = el("div", "sub", [Airis.agentElapsed(a, now), a.status].filter(Boolean).join(" · "));
-      card.append(top, sub);
-      body.append(card);
-    }
+    body.append(agentRootRow(c, tree));
+    for (const row of tree.rows) body.append(agentRowEl(row, now));
   }
 
   function openAgents() {
