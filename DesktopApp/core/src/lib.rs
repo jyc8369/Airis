@@ -1,4 +1,5 @@
 //! Parts that do not depend on the screen: Relay HTTP calls, the event stream, markdown parsing.
+pub mod agents;
 pub mod api;
 pub mod attachments;
 pub mod browser_setup;

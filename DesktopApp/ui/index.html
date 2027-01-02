@@ -7,12 +7,13 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<!-- Title bar with the Chat and Docs tabs (titlebar.js shows it). Windows and macOS builds draw the name and, on Windows, the window buttons too. Native builds show only the tabs. -->
+<!-- Title bar with the Chat, Docs and Agents tabs (titlebar.js shows it). Windows and macOS builds draw the name and, on Windows, the window buttons too. Native builds show only the tabs. -->
 <div id="titlebar" class="titlebar" data-tauri-drag-region="deep" hidden>
   <span class="tb-title"><img class="tb-icon" src="icon.png" alt="">Airis</span>
   <div id="tabs" class="tb-tabs" role="tablist" aria-label="Views">
     <button id="tab-chat" class="tb-tab" type="button" role="tab" aria-selected="true" aria-controls="app" tabindex="0">Chat</button>
     <button id="tab-docs" class="tb-tab" type="button" role="tab" aria-selected="false" aria-controls="app" tabindex="-1">Docs</button>
+    <button id="tab-agents" class="tb-tab" type="button" role="tab" aria-selected="false" aria-controls="app" tabindex="-1">Agents</button>
   </div>
   <div id="tb-controls" class="tb-controls">
     <button id="tb-min" class="tb-btn" type="button" aria-label="Minimize" title="Minimize">
@@ -121,6 +122,19 @@
     </div>
   </div>
 </main>
+
+<!-- The Agents tab (app.js fills it): a root card, then one column per project (a folder or a conversation) with its workers.
+     The lines are drawn by app.js after each redraw. Hidden outside the tab. -->
+<section id="agents-screen" class="agents-screen" aria-label="Agents" hidden>
+  <p id="agents-note" class="ag-note" role="status" hidden></p>
+  <div id="agents-scroll" class="ag-scroll">
+    <div id="agents-board" class="ag-board">
+      <svg id="agents-lines" class="ag-lines" aria-hidden="true"></svg>
+      <div id="agents-root" class="ag-root"></div>
+      <div id="agents-projects" class="ag-projects"></div>
+    </div>
+  </div>
+</section>
 
 <aside id="side" class="side" aria-label="Side chat" hidden>
   <div id="side-split" class="side-split" role="separator" aria-orientation="vertical" aria-label="Resize side chat"></div>

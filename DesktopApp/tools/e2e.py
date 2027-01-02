@@ -30,7 +30,8 @@ def js(script, *a):
 def wait(script, what, seconds=20):
     end = time.time() + seconds
     while time.time() < end:
-        if js("return !!(" + script + ")"):
+        # A script that throws (an element not drawn yet) is "not yet", not a failure: it is tried again until the time is up.
+        if js("try { return !!(" + script + ") } catch (e) { return false }"):
             print("ok  ", what)
             return
         time.sleep(.2)
@@ -263,7 +264,7 @@ try:
     # The app's bar stays on Linux but shows only the Chat and Docs tabs (no name, no window buttons)
     wait("!document.getElementById('titlebar').hidden && document.documentElement.dataset.titlebar === 'native'"
          " && getComputedStyle(document.querySelector('#titlebar .tb-title')).display === 'none'"
-         " && document.getElementById('tb-controls').hidden && document.querySelectorAll('#tabs [role=tab]').length === 2"
+         " && document.getElementById('tb-controls').hidden && document.querySelectorAll('#tabs [role=tab]').length === 3"
          " && document.getElementById('tab-chat').getAttribute('aria-selected') === 'true'", "Linux: OS title bar kept, bar shows only the tabs, Chat selected")
     shot("tabs-native")
     # Update: downloads and verifies the new version 9.9.9; the restart button is in Settings. On Linux the files are not actually replaced, so a notice appears.
@@ -972,8 +973,8 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
     wait(pane_shown, "reopen docs pane")
 
     # Top tabs: Chat (the default) and Docs. Switching keeps the chat state and the docs pane's own state.
-    tab_state = "[document.getElementById('tab-chat'), document.getElementById('tab-docs')].map(b => b.getAttribute('aria-selected')).join()"
-    wait(tab_state + " === 'true,false' && document.documentElement.dataset.tab === 'chat' && document.getElementById('tab-chat').tabIndex === 0"
+    tab_state = "[document.getElementById('tab-chat'), document.getElementById('tab-docs'), document.getElementById('tab-agents')].map(b => b.getAttribute('aria-selected')).join()"
+    wait(tab_state + " === 'true,false,false' && document.documentElement.dataset.tab === 'chat' && document.getElementById('tab-chat').tabIndex === 0"
          " && document.getElementById('tab-docs').tabIndex === -1", "tabs: Chat is selected by default, and Tab reaches it")
     js("const i = document.getElementById('input'); i.value = '보내지 않은 글'; i.dispatchEvent(new Event('input', {bubbles: true}))")
     js(UPLOAD, [["메모.txt", list(b"memo")]])
@@ -988,7 +989,7 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
     js("document.getElementById('docs-pane-close').click()")
     wait("document.getElementById('docs-pane').hidden && JSON.parse(localStorage.getItem('airis.docs')).open === false", "tabs: chat-side docs pane closed")
     js("document.getElementById('tab-docs').click()")
-    wait("document.documentElement.dataset.tab === 'docs' && " + tab_state + " === 'false,true'", "tabs: Docs shows the documents")
+    wait("document.documentElement.dataset.tab === 'docs' && " + tab_state + " === 'false,true,false'", "tabs: Docs shows the documents")
     wait("document.getElementById('main').offsetParent === null && document.getElementById('new-chat').offsetParent === null"
          " && document.getElementById('sessions').offsetParent === null && document.getElementById('side').hidden", "tabs: conversation, list and side chat are not shown")
     wait("(p => Math.abs(p.getBoundingClientRect().right - innerWidth) < 1 && Math.abs(p.getBoundingClientRect().left - document.getElementById('sidebar').getBoundingClientRect().right) < 1"
@@ -1017,7 +1018,7 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
          "tabs: Ctrl+\\ does nothing in Docs")
     # Back in Chat: the draft and the attachment are kept, the scroll position too, and the closed pane stays closed
     js("document.getElementById('tab-chat').click()")
-    wait(tab_state + " === 'true,false' && document.getElementById('input').value === '보내지 않은 글' && document.querySelectorAll('.file-chip .fsize').length === 1"
+    wait(tab_state + " === 'true,false,false' && document.getElementById('input').value === '보내지 않은 글' && document.querySelectorAll('.file-chip .fsize').length === 1"
          " && document.getElementById('docs-pane').hidden", "tabs: Chat keeps the draft text and the attachment")
     shot("tab-chat")
     js("window.__pad = document.createElement('div'); __pad.style.height = '3000px'; document.getElementById('chat').append(__pad);"
@@ -1057,7 +1058,7 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
     # Ctrl+N from Docs: Chat comes back with a new chat; the draft of the other conversation is still there
     js("document.getElementById('tab-docs').click()")
     key("KeyN", key="ㅜ", ctrlKey=True)
-    wait(tab_state + " === 'true,false' && document.getElementById('title').textContent === 'New chat' && document.getElementById('input').value === ''",
+    wait(tab_state + " === 'true,false,false' && document.getElementById('title').textContent === 'New chat' && document.getElementById('input').value === ''",
          "tabs: Ctrl+N from Docs brings Chat back to a new chat")
     js("[...document.querySelectorAll('#sessions .open')].find(b => b.textContent.includes('(fork) (fork)')).click()")
     wait("document.getElementById('input').value === '보내지 않은 글' && document.querySelectorAll('.file-chip .fsize').length === 1",
@@ -1084,10 +1085,10 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
         wait("document.getElementById('conn').textContent.includes('Connected')", "restarted: connected", 30)
     js("document.getElementById('tab-docs').click()")
     restart()
-    wait("document.documentElement.dataset.tab === 'docs' && " + tab_state + " === 'false,true'", "restart: the Docs tab is remembered")
+    wait("document.documentElement.dataset.tab === 'docs' && " + tab_state + " === 'false,true,false'", "restart: the Docs tab is remembered")
     js("document.getElementById('tab-chat').click()")
     restart()
-    wait("document.documentElement.dataset.tab === 'chat' && " + tab_state + " === 'true,false'", "restart: the Chat tab is remembered")
+    wait("document.documentElement.dataset.tab === 'chat' && " + tab_state + " === 'true,false,false'", "restart: the Chat tab is remembered")
     # The pane was open before the restart, so it is still open (pressing Docs would close it)
     wait(pane_shown + " && JSON.parse(localStorage.getItem('airis.docs')).open === true", "restart: chat-side docs pane still open")
     shot("tab-chat-docs-pane")
@@ -1154,6 +1155,102 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
           "live: the expanded folder is kept")
     check(saved_mtime(other) == other_before, "live: the unchanged file is still not downloaded again")
     print("ok   live refresh checked")
+    # ---- Agents tab: the board of delegate jobs (by folder) and of conversations' sub-agents. Asks the relay every 3 s while on screen.
+    def hits():
+        with urllib.request.urlopen(server + "/__fake/agents-hits", timeout=10) as r:
+            return json.load(r)["count"]
+
+    CARD = "const card = n => [...document.querySelectorAll('#agents-projects .ag-card')].find(c => c.querySelector('.ag-name').textContent === n);"
+    LEADS = "[...document.querySelectorAll('#agents-projects .ag-lead .ag-name')].map(n => n.textContent)"
+    # A conversation with sub-agents. A finished sub-agent shows Done in the Sub-agents dialog, not the step it last reported.
+    js("document.getElementById('new-chat').click()")
+    say("에이전트 돌려")
+    wait("document.getElementById('agents-line').textContent.includes('sub-agents running')", "agents: a conversation with sub-agents runs")
+    wait("!document.getElementById('agents-line').hidden && document.getElementById('agents-line').textContent.includes('5 sub-agents') && !document.getElementById('agents-line').textContent.includes('running')", "agents: the sub-agents finish")
+    js("document.getElementById('agents-line').click()")
+    wait("document.querySelector('#agents-body [data-id=a4] .sub').textContent.startsWith('Done · ')"
+         " && document.querySelector('#agents-body [data-id=a1] .sub').textContent.startsWith('Done · ')", "sub-agents dialog: a finished agent shows Done, not its last step")
+    js("document.getElementById('agents-close').click()")
+    wait("!document.getElementById('agents-dialog').open", "agents: dialog closed")
+    js("document.getElementById('tab-agents').click()")
+    wait("document.documentElement.dataset.tab === 'agents' && document.getElementById('tab-agents').getAttribute('aria-selected') === 'true'"
+         " && !document.getElementById('agents-screen').hidden && getComputedStyle(document.getElementById('main')).display === 'none'", "Agents: the tab shows the board and hides the chat")
+    wait(LEADS + ".length === 4 && ['work/Relay', 'work/Airis', 'No folder', '에이전트 돌려'].every(n => " + LEADS + ".includes(n))",
+         "board: a column per project (two folders, no folder, the conversation)")
+    wait("(r => r.dataset.tone === 'running' && r.querySelector('.ag-name').textContent === 'Airis agents' && r.querySelector('.ag-task').textContent.startsWith('4 projects · '))"
+         "(document.querySelector('#agents-root .ag-card'))", "board: the root card summarises the projects")
+    wait("(() => { " + CARD + " return [['api-contract', 'rgb(59, 130, 246)'], ['lint', 'rgb(34, 197, 94)'], ['flaky-sync', 'rgb(239, 68, 68)'], ['parse-tests', 'rgb(107, 114, 128)']]"
+         ".every(([n, v]) => card(n) && getComputedStyle(card(n), '::before').backgroundColor === v); })()", "board: stripes are blue, green, red and grey by state")
+    wait("(() => { " + CARD + " const s = n => card(n) && card(n).querySelector('.ag-state').textContent;"
+         " return /^Running · \\d\\d:\\d\\d$/.test(s('api-contract')) && /^Queued · /.test(s('parse-tests')) && /^Held · /.test(s('review-docs'))"
+         " && /^Failed · /.test(s('flaky-sync')) && /^Done · /.test(s('lint')) && /^Blocked · /.test(s('release-notes'))"
+         " && /^Cancelled · /.test(s('old-cancel')) && /^Dropped · /.test(s('misc-check')); })()", "board: every state has its word and mm:ss")
+    wait("(() => { " + CARD + " return card('parse-tests').querySelector('.ag-task').textContent === 'After 3f1c9a0e · Depth 1'"
+         " && card('release-notes').parentElement.style.paddingLeft === '28px' && card('lint').parentElement.style.paddingLeft === '0px'"
+         " && card('api-contract').querySelector('.ag-task').textContent === 'No dependencies'; })()", "board: dependencies as text, depth indents the card")
+    wait("getComputedStyle(document.querySelector('#agents-projects .ag-workers')).gridTemplateColumns.split(' ').length === 2", "board: workers are in two columns")
+    wait("(() => { " + CARD + " return card('Read docs').parentElement.style.paddingLeft === '14px' && card('Summarise the docs').parentElement.style.paddingLeft === '28px'"
+         " && card('Summarise the docs').querySelector('.ag-task').textContent === 'Delegated by Read docs'"
+         " && card('Research').querySelector('.ag-state').textContent.startsWith('Done · ') && card('Lint').querySelector('.ag-task').textContent === 'Delegated by 에이전트 돌려'; })()",
+         "board: a conversation's sub-agents are indented by depth, and a finished one shows no old step")
+    # One elbow per project, each from the root card's bottom centre to its lead card's top centre (measured on the drawn board)
+    wait("(() => { const o = document.getElementById('agents-board').getBoundingClientRect(); const rr = document.querySelector('#agents-root .ag-card').getBoundingClientRect();"
+         " const fx = rr.left - o.left + rr.width / 2, fy = rr.bottom - o.top; const leads = [...document.querySelectorAll('#agents-projects .ag-lead')];"
+         " const paths = [...document.querySelectorAll('#agents-lines path')];"
+         " return paths.length === leads.length && leads.every((l, i) => { const r = l.getBoundingClientRect(); const x = r.left - o.left + r.width / 2, y = r.top - o.top;"
+         " const n = paths[i].getAttribute('d').match(/-?[0-9.]+/g).map(Number); const end = n.length === 5 ? [n[3], n[4]] : [n[0], n[2]];"
+         " return Math.abs(n[0] - fx) < 1 && Math.abs(n[1] - fy) < 1 && Math.abs(end[0] - x) < 1 && Math.abs(end[1] - y) < 1; }); })()",
+         "board: one elbow line per project, from the root card to its lead")
+    wait("(c => { const r = c.getBoundingClientRect(); const el = document.getElementById('agents-scroll'); const s = el.getBoundingClientRect(); return Math.abs((r.left + r.width / 2) - (s.left + el.clientWidth / 2)) < 2; })"
+         "(document.querySelector('#agents-root .ag-card'))", "board: the root card is centred on the visible board")
+    shot("agents-board")
+    # The board refreshes by itself: tabs-board finishes six seconds after the first ask, and nothing else changes it
+    wait("(() => { " + CARD + " return card('tabs-board') && card('tabs-board').dataset.tone === 'done' && card('tabs-board').querySelector('.ag-state').textContent.startsWith('Done · '); })()",
+         "board: refreshes by itself (tabs-board finishes)", 30)
+    # The clock of a running job moves every second
+    clock = "[...document.querySelectorAll('#agents-projects .ag-card .ag-state')].find(s => s.textContent.startsWith('Running')).textContent"
+    first = js("return " + clock)
+    time.sleep(2.2)
+    second = js("return " + clock)
+    check(first.startswith("Running · ") and first != second, "board: the clock counts while the board is on screen")
+    # Asks the relay every 3 s while the tab is on screen, and not at all while another tab is
+    n0 = hits()
+    time.sleep(4)
+    check(hits() > n0, "board: asks the relay while on screen")
+    js("document.getElementById('tab-chat').click()")
+    wait("document.documentElement.dataset.tab === 'chat' && getComputedStyle(document.getElementById('main')).display !== 'none'", "Chat: the board is left")
+    time.sleep(0.5)
+    n2 = hits()
+    time.sleep(4.5)
+    check(hits() == n2, "board: no asks while another tab is on screen")
+    js("document.getElementById('tab-agents').click()")
+    wait("document.documentElement.dataset.tab === 'agents'", "Agents: back on the board")
+    n4 = hits()
+    time.sleep(4)
+    check(hits() > n4, "board: asks again when the tab comes back")
+    # The usage button brings Chat back from this tab, as it does from Docs
+    js("document.getElementById('open-usage').click()")
+    wait("document.documentElement.dataset.tab === 'chat' && !document.getElementById('usage').hidden && document.getElementById('tab-chat').getAttribute('aria-selected') === 'true'",
+         "Agents: Usage brings Chat back and shows the usage screen")
+    js("document.getElementById('open-usage').click()")  # the Usage button closes its screen again
+    wait("document.documentElement.dataset.tab === 'chat' && document.getElementById('usage').hidden", "Agents: Usage closes again from Chat")
+    js("document.getElementById('tab-agents').click()")
+    wait("document.documentElement.dataset.tab === 'agents'", "Agents: selected for the narrow check")
+    # Smallest window: the board scrolls sideways inside its own area, and the page itself does not scroll
+    awin = wd("GET", f"/session/{sid}/window/rect")
+    wd("POST", f"/session/{sid}/window/rect", {"width": 640, "height": 440})
+    wait("(() => { const s = document.getElementById('agents-scroll'); return s.scrollWidth > s.clientWidth && document.documentElement.scrollWidth <= innerWidth"
+         " && s.getBoundingClientRect().height > 200; })()", "narrow window: the board scrolls sideways, the page does not", 10)
+    shot("agents-narrow")
+    # Scrolled sideways, the root card stays on screen (it is stuck to the left edge of the visible board)
+    wait("(() => { const s = document.getElementById('agents-scroll'); s.scrollLeft = 300; const r = document.querySelector('#agents-root .ag-card').getBoundingClientRect();"
+         " const b = s.getBoundingClientRect(); return s.scrollLeft > 0 && r.left >= b.left && r.right <= b.right; })()", "narrow window: the root card stays on screen when the board scrolls")
+    js("document.getElementById('agents-scroll').scrollLeft = 0")
+    wd("POST", f"/session/{sid}/window/rect", {"width": awin["width"], "height": awin["height"]})
+    js("document.getElementById('tab-chat').click()")
+    wait("document.documentElement.dataset.tab === 'chat'", "Agents: back to Chat")
+    print("ok   agents tab checked")
+
     # Older server (no queue): Enter while a reply runs adds the text to that reply as before, and no queue panel appears
     relay.kill(); relay.wait()
     relay = subprocess.Popen([sys.executable, str(ROOT / "tools/fake_relay.py"), "--port", server.rsplit(":", 1)[1], "--no-queue"],
@@ -1168,6 +1265,29 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
     js("document.getElementById('send').click()")
     wait("document.getElementById('entries').textContent.includes('Stopped')", "older server: the reply stops")
     print("ok   older server checked")
+    # Older server (no agents route), then a daemon that does not answer: the board says so and keeps the conversations' sub-agents
+    cases = [("--no-agents", "does not list delegate jobs", "older server", "'에이전트 돌려'"),
+             ("--agents-down", "daemon is not answering", "silent daemon", "''")]
+    for flags, note, what, leads_text in cases:
+        relay.kill(); relay.wait()
+        relay = subprocess.Popen([sys.executable, str(ROOT / "tools/fake_relay.py"), "--port", server.rsplit(":", 1)[1], flags],
+                                 stdout=subprocess.PIPE, text=True)
+        relay.stdout.readline()
+        wait("document.getElementById('conn').textContent.includes('Connected')", what + ": reconnected", 45)
+        js("document.getElementById('new-chat').click()")
+        if flags == "--no-agents":
+            say("에이전트 돌려")
+            wait("!document.getElementById('agents-line').hidden && document.getElementById('agents-line').textContent.includes('5 sub-agents') && !document.getElementById('agents-line').textContent.includes('running')",
+                 "older server: the sub-agents finish")
+        js("document.getElementById('tab-agents').click()")
+        wait("!document.getElementById('agents-note').hidden && document.getElementById('agents-note').textContent.includes(" + json.dumps(note) + ")"
+             " && " + LEADS + ".join() === " + leads_text,
+             what + ": the board says what is missing" + (", and shows the conversation's sub-agents" if flags == "--no-agents" else ""))
+        if flags == "--no-agents":
+            shot("agents-older")
+        js("document.getElementById('tab-chat').click()")
+        wait("document.documentElement.dataset.tab === 'chat'", what + ": back to Chat")
+    print("ok   agents: older server and a silent daemon checked")
     # Custom title bar: Windows and macOS variants, each in its own window. The window manager is needed for maximize.
     wd("DELETE", f"/session/{sid}")
     sid = None

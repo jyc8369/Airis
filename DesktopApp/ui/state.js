@@ -558,7 +558,7 @@
   }
 
   // The top tabs: Chat (the default) and Docs. A missing or unknown saved value means Chat.
-  const VIEWS = ["chat", "docs"];
+  const VIEWS = ["chat", "docs", "agents"];
   function parseView(text) {
     return VIEWS.includes(text) ? text : "chat";
   }
@@ -888,6 +888,198 @@
     return text.trim() ? text : (held.attachments || []).map((a) => a.name).join("\n");
   }
 
+  // ---- Agents tab: the board of delegate jobs (grouped by folder) and of conversations' sub-agents. No DOM here. ----
+  // Card tones: running (blue), done (green), failed (red), queued (grey). Orange stays reserved for the approval-waiting state.
+  const BOARD_REFRESH_MS = 3000; // the board asks the relay this often while it is on screen
+  const BOARD_INDENT_MAX = 3; // deeper workers keep the last indent step
+  const JOB_TONE = new Map([
+    ["running", ["running", "Running"]],
+    ["succeeded", ["done", "Done"]],
+    ["failed", ["failed", "Failed"]],
+    ["queued", ["queued", "Queued"]],
+    ["held", ["queued", "Held"]],
+    ["blocked", ["queued", "Blocked"]],
+    ["cancelled", ["queued", "Cancelled"]],
+    ["dropped", ["queued", "Dropped"]],
+  ]);
+  const AGENT_TONE = new Map([["running", ["running", "Running"]], ["done", ["done", "Done"]], ["failed", ["failed", "Failed"]]]);
+  const TONE_LABEL = { running: "Running", failed: "Failed", queued: "Queued", done: "Done" };
+  // A project takes the busiest tone of its workers: running, then failed, then queued, then done.
+  const TONE_RANK = { running: 3, failed: 2, queued: 1, done: 0 };
+
+  // Whether the board asks the relay now. It asks at most once per BOARD_REFRESH_MS and never while a request is out.
+  function boardFetchDue(last, now, inFlight) {
+    return !inFlight && now - last >= BOARD_REFRESH_MS;
+  }
+
+  // The board is refreshed only while its tab is selected and the window is visible.
+  function boardShown(tab, hidden) {
+    return tab === "agents" && !hidden;
+  }
+
+  // Elapsed clock "mm:ss". Minutes are not capped (125:03). Negative or missing values count as 0.
+  function agentClock(ms) {
+    const total = Math.max(Math.floor((Number(ms) || 0) / 1000), 0);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${pad(Math.floor(total / 60))}:${pad(total % 60)}`;
+  }
+
+  function plural(n, word) {
+    return `${n} ${word}${n === 1 ? "" : "s"}`;
+  }
+
+  // The busiest tone of a list of tones, or null for an empty list.
+  function rollUpTone(tones) {
+    let best = null;
+    for (const tone of tones) if (best === null || TONE_RANK[tone] > TONE_RANK[best]) best = tone;
+    return best;
+  }
+
+  // Time on a job: running since it last changed, queued or held since it was created, finished: how long it took.
+  function jobSpanMs(job, now) {
+    const created = Number.isFinite(job.created) ? job.created : 0;
+    const updated = Number.isFinite(job.updated) && job.updated > 0 ? job.updated : created;
+    if (job.state === "running") return Math.max(now - updated, 0);
+    if (job.state === "queued" || job.state === "held" || job.state === "blocked") return Math.max(now - created, 0);
+    return Math.max(updated - created, 0);
+  }
+
+  function jobWorker(job, now) {
+    const [tone, label] = JOB_TONE.get(job.state) || ["queued", "Unknown"];
+    const deps = Array.isArray(job.depends_on) ? job.depends_on.filter((d) => typeof d === "string") : [];
+    const depth = Number.isFinite(job.depth) ? Math.max(Math.floor(job.depth), 0) : 0;
+    const task = [deps.length ? `After ${deps.map((d) => d.slice(0, 8)).join(", ")}` : "No dependencies", depth ? `Depth ${depth}` : null];
+    return {
+      kind: "worker",
+      caption: (ENGINE_LABEL[job.agent] || String(job.agent)) + (job.model ? ` · ${job.model}` : ""),
+      name: job.task_id || job.id,
+      task: task.filter(Boolean).join(" · "),
+      tone,
+      stateLine: `${label} · ${agentClock(jobSpanMs(job, now))}`,
+      level: Math.min(depth, BOARD_INDENT_MAX),
+      started: Number.isFinite(job.created) ? job.created : 0,
+      latest: Number.isFinite(job.updated) ? job.updated : 0,
+    };
+  }
+
+  // A worker of a conversation. Its task line is the current step while it runs, otherwise the parent it was delegated by.
+  function agentWorker(row, lead, parentTitle, now) {
+    const a = row.agent;
+    const [tone, label] = AGENT_TONE.get(a.state) || AGENT_TONE.get("done");
+    const started = Number.isFinite(a.started) ? a.started : now;
+    const end = a.ended != null && Number.isFinite(a.ended) ? a.ended : now;
+    const step = a.state === "running" && typeof a.status === "string" ? a.status.trim() : "";
+    return {
+      kind: "worker",
+      caption: a.model ? `Sub-agent · ${a.model}` : "Sub-agent",
+      name: a.title || "Unnamed",
+      task: step || `Delegated by ${parentTitle || lead}`,
+      tone,
+      stateLine: `${label} · ${agentClock(Math.max(end - started, 0))}`,
+      level: Math.min(Math.max(row.level - 1, 0), BOARD_INDENT_MAX),
+      started,
+      latest: a.ended != null && Number.isFinite(a.ended) ? a.ended : started,
+    };
+  }
+
+  // A project: its lead card (folder or conversation) and its workers. The lead's clock runs from the first start:
+  // to now while anything is still live, otherwise to the last change.
+  function makeProject(key, lead, workers, now) {
+    const tone = rollUpTone(workers.map((w) => w.tone));
+    const running = workers.filter((w) => w.tone === "running").length;
+    const live = workers.some((w) => w.tone === "running" || w.tone === "queued");
+    const started = Math.min(...workers.map((w) => w.started));
+    const latest = Math.max(...workers.map((w) => w.latest));
+    const end = live ? now : latest;
+    return {
+      key,
+      running,
+      latest,
+      lead: {
+        kind: "lead",
+        caption: lead.caption,
+        name: lead.name,
+        task: [plural(workers.length, "worker"), running ? `${running} running` : null].filter(Boolean).join(" · "),
+        tone,
+        stateLine: `${TONE_LABEL[tone]} · ${agentClock(Math.max(end - started, 0))}`,
+        level: 0,
+      },
+      workers: workers.map(({ started: _s, latest: _l, ...w }) => w),
+    };
+  }
+
+  // The board model. `jobs` are delegate jobs, `conversations` the store's conversations (archived ones are left out).
+  // Returns { root, projects } where each card is { kind, caption, name, task, tone, stateLine, level }.
+  function agentBoard({ jobs, conversations, now }) {
+    const folders = new Map();
+    const seen = new Set();
+    for (const job of Array.isArray(jobs) ? jobs : []) {
+      if (!job || typeof job.id !== "string" || seen.has(job.id)) continue;
+      seen.add(job.id);
+      const folder = typeof job.workdir === "string" ? job.workdir : "";
+      if (!folders.has(folder)) folders.set(folder, []);
+      folders.get(folder).push(job);
+    }
+    const projects = [];
+    for (const [folder, list] of folders) {
+      list.sort((a, b) => (a.created || 0) - (b.created || 0));
+      const workers = list.map((job) => jobWorker(job, now));
+      projects.push(makeProject(`folder:${folder}`, { caption: "Folder", name: folder || "No folder" }, workers, now));
+    }
+    for (const c of Array.isArray(conversations) ? conversations : []) {
+      if (!c || c.archived || !Array.isArray(c.agents) || !c.agents.length) continue;
+      const leadName = c.title || "Untitled chat";
+      const rows = buildAgentTree(c.agents).rows;
+      const titles = new Map(rows.map((r) => [r.id, r.agent.title || "Unnamed"]));
+      const workers = rows.map((row) => agentWorker(row, leadName, row.parentId == null ? null : titles.get(row.parentId), now));
+      if (!workers.length) continue; // only malformed entries: nothing to draw
+      projects.push(makeProject(`conversation:${c.id}`, { caption: "Conversation", name: leadName }, workers, now));
+    }
+    projects.sort((a, b) => (b.running > 0) - (a.running > 0) || b.latest - a.latest);
+
+    const all = projects.flatMap((p) => p.workers);
+    const tones = all.map((w) => w.tone);
+    const tone = rollUpTone(tones);
+    const count = (t) => tones.filter((x) => x === t).length;
+    const summary = [plural(projects.length, "project"), plural(all.length, "worker")];
+    for (const t of ["running", "failed", "queued", "done"]) if (count(t)) summary.push(`${count(t)} ${TONE_LABEL[t].toLowerCase()}`);
+    return {
+      root: {
+        kind: "root",
+        caption: "Overview",
+        name: "Airis agents",
+        task: summary.join(" · "),
+        tone: tone || "queued",
+        stateLine: tone ? TONE_LABEL[tone] : "Idle",
+        level: 0,
+      },
+      projects: projects.map(({ key, lead, workers }) => ({ key, lead, workers })),
+    };
+  }
+
+  // The line above the board when something is missing. Null when the board is complete or still loading.
+  function agentBoardNote(status, message) {
+    const rest = "Only conversation sub-agents are shown.";
+    if (status === "old") return `This server does not list delegate jobs. ${rest}`;
+    if (status === "unavailable") return `The delegate daemon is not answering. ${rest}`;
+    if (status === "offline") return `Can't reach the server for delegate jobs. ${rest}`;
+    if (status === "error") return message ? `Delegate jobs are not available: ${message}` : "Delegate jobs are not available.";
+    return null;
+  }
+
+  // Path data for an elbow line from a card's bottom centre (from) down to another card's top centre (to).
+  function elbowPath(from, to) {
+    if (Math.abs(from.x - to.x) < 0.5) return `M${from.x} ${from.y} V${to.y}`;
+    const mid = (from.y + to.y) / 2;
+    return `M${from.x} ${from.y} V${mid} H${to.x} V${to.y}`;
+  }
+
+  // The line under a sub-agent's title in the Sub-agents dialog. A finished or failed agent shows its state, never its last step.
+  function agentStatusText(agent) {
+    if (agent.state === "running" && typeof agent.status === "string" && agent.status.trim()) return agent.status;
+    return agentStateLabel(agent.state);
+  }
+
   root.Airis = {
     createStore, isSendKey, choices, apiBlockText, parseSlash,
     quoteAdd, quoteFind, quoteRemove, quoteNumber, quoteSetComment, quoteBlock, quoteBody, composeMessage, messageProblem,
@@ -899,6 +1091,7 @@
     contextPercent, contextLevel, contextRows, formatDuration, agentElapsed, runningText, relativeTime, sessionLine,
     agentStateLabel, runningAgentCount, agentsLineText,
     buildAgentTree, agentColumn, agentCardLeft, agentTrunk,
+    agentBoard, agentBoardNote, agentClock, agentStatusText, elbowPath, boardFetchDue, boardShown, BOARD_REFRESH_MS,
     attachmentProblem, attachmentKind, attachmentExtension, formatBytes, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES,
     queueRows, queuePaused, sendQueues, queueEditText, queueEditFiles, queueCopyText,
   };

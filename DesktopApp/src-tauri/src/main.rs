@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use airis_core::api::{Api, DEFAULT_SERVER, Error, Turn, normalize_server};
 use airis_core::attachments;
 use airis_core::contract::{self, Verdict};
-use airis_core::{md, sse, usage};
+use airis_core::{agents, md, sse, usage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::ipc::{InvokeBody, Request, Response};
@@ -279,6 +279,13 @@ async fn switch_engine(
 #[tauri::command]
 async fn delete_conversation(app: AppHandle, id: u64) -> Result<Value, String> {
     text(api(&app)?.delete(id).await)
+}
+
+/// Delegate jobs for the Agents tab. Returns the result the board draws directly.
+#[tauri::command]
+async fn agent_jobs(app: AppHandle) -> Result<agents::View, String> {
+    let result = api(&app)?.agents().await;
+    Ok(agents::view(result))
 }
 
 /// Subscription usage. Returns the result the screen draws directly.
@@ -673,6 +680,7 @@ fn main() {
             switch_engine,
             delete_conversation,
             usage,
+            agent_jobs,
             markdown,
             open_link,
             rename_conversation,

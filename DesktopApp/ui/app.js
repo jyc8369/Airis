@@ -46,9 +46,9 @@
   const side = Airis.createSide(); // side conversation tabs (memory only)
   let sideOpen = false; // whether the side conversation panel is open
   const SIDE_KEY = "airis.sideWidth";
-  const VIEW_KEY = "airis.view"; // the tab last shown: "chat" or "docs"
+  const VIEW_KEY = "airis.view"; // the tab last shown: "chat", "docs" or "agents"
   const root = document.documentElement;
-  let mainTab = "chat"; // the top tab on screen: Chat (conversation, side chat, usage) or Docs (tree and documents)
+  let mainTab = "chat"; // the top tab on screen: Chat (conversation, side chat, usage), Docs (tree and documents) or Agents (the board)
   let chatScroll = 0; // conversation scroll position while the Docs tab is shown (the hidden screen loses it)
 
   function el(tag, cls, text) {
@@ -645,7 +645,7 @@
     const top = el("div", "top");
     top.append(el("span", "dot-s " + (STATE_CLASS[agent.state] || "s-done")), el("span", "title", agent.title || "Unnamed"));
     if (agent.model) top.append(el("span", "chip", agent.model));
-    const status = agent.status && agent.status.trim() ? agent.status : Airis.agentStateLabel(agent.state);
+    const status = Airis.agentStatusText(agent);
     card.append(top, el("div", "sub", [status, Airis.agentElapsed(agent, now)].filter(Boolean).join(" · ")));
     card.addEventListener("click", () => openAgentDetail(row.id));
     card.addEventListener("keydown", (e) => {
@@ -711,7 +711,7 @@
     const children = list.rows.filter((r) => r.parentId === agent.id).map((r) => r.agent.title || "Unnamed");
     const fields = [["State", Airis.agentStateLabel(agent.state)], ["Delegated by", parent ? parent.agent.title || "Unnamed" : rootName]];
     if (agent.model) fields.push(["Model", agent.model]);
-    if (agent.status && agent.status.trim()) fields.push(["Current step", agent.status]);
+    if (agent.state === "running" && agent.status && agent.status.trim()) fields.push(["Current step", agent.status]);
     const elapsed = Airis.agentElapsed(agent, Date.now());
     if (elapsed) fields.push(["Elapsed", elapsed]);
     if (children.length) fields.push(["Delegated below", `${children.length} (${children.join(", ")})`]);
@@ -732,6 +732,124 @@
     clearInterval(agentsTimer);
     agentsTimer = setInterval(renderAgentsDialog, 1000);
   }
+
+  // ---- Agents tab: the board (a root card, one column per project, its workers). The jobs are asked for every 3 s
+  // while the tab is on screen; the clocks are redrawn every second. Everything here stops with the tab or the window.
+  const BOARD_INDENT = 14; // px per worker level
+  let boardView = null; // last answer of agent_jobs: { status, message, jobs }
+  let boardFetched = 0; // when the last request started (ms)
+  let boardInFlight = false;
+  let boardTimer = null;
+
+  function boardOnScreen() {
+    return Airis.boardShown(mainTab, document.hidden);
+  }
+
+  function startBoard() {
+    if (boardTimer !== null || !boardOnScreen()) return;
+    boardTimer = setInterval(boardTick, 1000);
+    boardTick();
+  }
+
+  function stopBoard() {
+    clearInterval(boardTimer);
+    boardTimer = null;
+  }
+
+  function boardTick() {
+    if (!boardOnScreen()) return stopBoard();
+    if (Airis.boardFetchDue(boardFetched, Date.now(), boardInFlight)) loadBoard();
+    renderBoard();
+  }
+
+  async function loadBoard() {
+    boardInFlight = true;
+    boardFetched = Date.now();
+    try {
+      boardView = await invoke("agent_jobs");
+    } catch (e) {
+      boardView = { status: "error", message: String(e), jobs: [] };
+    }
+    boardInFlight = false;
+    renderBoard();
+  }
+
+  // One card. The tone (data-tone) colours its stripe in style.css.
+  function boardCard(card) {
+    const node = el("article", "ag-card " + card.kind);
+    node.dataset.tone = card.tone;
+    node.dataset.kind = card.kind;
+    node.append(el("div", "ag-caption", card.caption), el("div", "ag-name", card.name));
+    if (card.task) node.append(el("div", "ag-task", card.task));
+    node.append(el("div", "ag-state", card.stateLine));
+    return node;
+  }
+
+  // A project: its lead card, a short stem, and the workers in two columns (indented by their level).
+  function projectColumn(project) {
+    const col = el("section", "ag-col");
+    col.dataset.key = project.key;
+    const lead = boardCard(project.lead);
+    lead.classList.add("ag-lead");
+    col.append(lead);
+    if (!project.workers.length) return col;
+    const grid = el("div", "ag-workers");
+    col.append(el("div", "ag-stem"), grid);
+    for (const w of project.workers) {
+      const cell = el("div", "ag-cell");
+      cell.style.paddingLeft = w.level * BOARD_INDENT + "px";
+      cell.append(boardCard(w));
+      grid.append(cell);
+    }
+    return col;
+  }
+
+  function renderBoard() {
+    if (!boardOnScreen()) return;
+    const view = boardView || { status: "loading", jobs: [] };
+    const model = Airis.agentBoard({ jobs: view.jobs, conversations: [...store.convs.values()], now: Date.now() });
+    const note = Airis.agentBoardNote(view.status, view.message);
+    $("agents-note").textContent = note || "";
+    $("agents-note").hidden = !note;
+    $("agents-root").style.width = $("agents-scroll").clientWidth + "px";
+    $("agents-root").replaceChildren(boardCard(model.root));
+    const columns = model.projects.map(projectColumn);
+    if (!columns.length) columns.push(el("div", "ag-empty", "No agents are running or finished recently."));
+    $("agents-projects").replaceChildren(...columns);
+    drawBoardLines();
+  }
+
+  // Elbow lines from the root card to each lead card. They are measured on the drawn board, so they follow the layout and the scrolling.
+  function drawBoardLines() {
+    const board = $("agents-board");
+    const svg = $("agents-lines");
+    const rootCard = $("agents-root").querySelector(".ag-card");
+    svg.replaceChildren();
+    if (!rootCard) return;
+    const origin = board.getBoundingClientRect();
+    const at = (node) => {
+      const r = node.getBoundingClientRect();
+      return { x: r.left - origin.left + r.width / 2, top: r.top - origin.top, bottom: r.bottom - origin.top };
+    };
+    const from = at(rootCard);
+    for (const lead of $("agents-projects").querySelectorAll(".ag-lead")) {
+      const to = at(lead);
+      const line = document.createElementNS(NS, "path");
+      line.setAttribute("d", Airis.elbowPath({ x: from.x, y: from.bottom }, { x: to.x, y: to.top }));
+      svg.append(line);
+    }
+    svg.setAttribute("width", board.scrollWidth);
+    svg.setAttribute("height", board.scrollHeight);
+    svg.setAttribute("viewBox", `0 0 ${board.scrollWidth} ${board.scrollHeight}`);
+  }
+
+  window.addEventListener("resize", () => {
+    if (boardOnScreen()) renderBoard();
+  });
+  // The lines start at the root card, which moves with the sideways scroll only while it is sticky: they are drawn again.
+  $("agents-scroll").addEventListener("scroll", () => {
+    if (boardOnScreen()) drawBoardLines();
+  });
 
   // ---- Usage line (above the conversation) ----
   const USAGE_LABEL = { claude: "Claude", codex: "Codex" };
@@ -1403,7 +1521,7 @@
   // ---- Top tabs: Chat and Docs. Both screens stay in the DOM, so switching keeps the draft, the attachments, the open
   // conversation and the document tabs. Only the screen is hidden (html[data-tab] in style.css). Nothing of the pane
   // state (sideOpen, the docs pane's open state) changes when switching.
-  const TAB_BUTTONS = { chat: "tab-chat", docs: "tab-docs" };
+  const TAB_BUTTONS = { chat: "tab-chat", docs: "tab-docs", agents: "tab-agents" };
 
   function renderTabs() {
     for (const [name, id] of Object.entries(TAB_BUTTONS)) {
@@ -1426,6 +1544,9 @@
     closeMenu();
     mainTab = next;
     root.dataset.tab = next;
+    $("agents-screen").hidden = next !== "agents";
+    if (next === "agents") startBoard();
+    else stopBoard();
     try {
       localStorage.setItem(VIEW_KEY, next);
     } catch (e) {
@@ -1454,6 +1575,7 @@
 
   $("tab-chat").addEventListener("click", () => setTab("chat"));
   $("tab-docs").addEventListener("click", () => setTab("docs"));
+  $("tab-agents").addEventListener("click", () => setTab("agents"));
   // Arrow keys, Home and End move between the tabs and select the one reached (as in the ARIA tabs pattern).
   $("tabs").addEventListener("keydown", (e) => {
     const names = Object.keys(TAB_BUTTONS);
@@ -2365,9 +2487,9 @@
     renderControls();
   }
 
-  // The usage screen belongs to Chat: from the Docs tab it brings Chat back and shows the screen (it does not close a screen left open).
+  // The usage screen belongs to Chat: from the Docs or Agents tab it brings Chat back and shows the screen (it does not close a screen left open).
   $("open-usage").addEventListener("click", () => {
-    if (mainTab === "docs") {
+    if (mainTab !== "chat") {
       setTab("chat");
       if (!usageOpen) openUsage();
       return;
@@ -2386,6 +2508,9 @@
   // Reloads only when the app comes back to the front. It does not ask periodically.
   // Rechecks the API version and the connection every time the app comes back to the front.
   document.addEventListener("visibilitychange", () => {
+    // The Agents board asks the relay only while the window is in front.
+    if (document.hidden) stopBoard();
+    else if (mainTab === "agents") startBoard();
     if (document.hidden) return;
     if (hasServer) connect();
     if (usageOpen) loadUsage(false);

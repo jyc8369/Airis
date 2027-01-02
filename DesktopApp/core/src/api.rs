@@ -166,6 +166,25 @@ impl Api {
             .map_err(|_| Error::Refused("Can't read the server's reply.".into()))
     }
 
+    /// Delegate jobs (GET /v1/agents). A 404 means an older server without the route.
+    pub async fn agents(&self) -> Result<Value, Error> {
+        let response = self
+            .http
+            .get(format!("{}/v1/agents", self.base))
+            .timeout(Duration::from_secs(8))
+            .send()
+            .await
+            .map_err(|_| Error::Offline)?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Err(Error::Missing);
+        }
+        check(response)
+            .await?
+            .json()
+            .await
+            .map_err(|_| Error::Refused("Can't read the server's reply.".into()))
+    }
+
     pub async fn create(
         &self,
         engine: &str,
