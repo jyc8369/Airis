@@ -93,7 +93,7 @@ try:
        "document.getElementById('settings-form').requestSubmit()", server)
     wait("document.getElementById('conn').textContent.includes('Connected')", "connected after save")
     # Update banner: downloads and verifies the new version 9.9.9 and shows the "restart" button. On Linux the files are not actually replaced, so a notice appears.
-    wait("document.getElementById('update-current').textContent === '0.1.13'", "Settings shows current version 0.1.13")
+    wait("document.getElementById('update-current').textContent === '0.1.14'", "Settings shows current version 0.1.14")
     wait("!document.getElementById('update-band').hidden && document.getElementById('update-apply').textContent === 'Restart to update to 9.9.9'", "update band: restart button for the new version")
     js("document.getElementById('update-apply').click()")
     wait("document.getElementById('update-band-text').textContent.includes('This operating system does not update automatically.')", "failed restart is explained in the band")
@@ -237,6 +237,17 @@ try:
         shot("failed-download")
         raise SystemExit("FAIL received file is not in the save folder: " + target)
     print("ok   received file saved to the Airis Downloads folder")
+
+    # Ctrl+V: an image attaches; a clipboard that also holds text pastes as text
+    paste = ("const dt=new DataTransfer(); dt.items.add(new File([new Uint8Array(arguments[0])],'image.png',{type:'image/png'}));"
+             "if(arguments[1]) dt.items.add('글','text/plain');"
+             "document.getElementById('input').dispatchEvent(new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true}))")
+    js(paste, list(png_bytes()), True)
+    wait("document.querySelectorAll('.file-chip').length === 0", "text with a picture is not attached")
+    js(paste, list(png_bytes()), False)
+    wait("document.querySelectorAll('.file-chip .fsize').length === 1 && document.querySelector('.file-chip img')", "pasted image attached", 30)
+    js("document.querySelector('.file-chip button').click()")
+    wait("document.querySelectorAll('.file-chip').length === 0", "pasted attachment removed")
 
     # Archive, rename, compact
     js("document.getElementById('chat-more').click()")

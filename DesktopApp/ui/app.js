@@ -1039,6 +1039,18 @@
     }
   }
 
+  // Ctrl+V of an image or a copied file attaches it. Text wins when the clipboard holds both (Office copies add a picture).
+  document.addEventListener("paste", (e) => {
+    const data = e.clipboardData;
+    const pasted = data ? [...data.files] : [];
+    if (!pasted.length || data.types.includes("text/plain")) return;
+    const field = e.target.closest ? e.target.closest("input, textarea") : null;
+    if (usageOpen || $("composer").offsetParent === null || document.querySelector("dialog[open]")) return;
+    if (field && field !== $("input")) return;
+    e.preventDefault();
+    addFromPicker(pasted);
+  });
+
   async function addPaths(paths) {
     if (usageOpen || !paths.length || !reserve(paths.length)) return;
     showError("");
