@@ -20,7 +20,7 @@ fn parses_three_providers_and_clamps() {
          "limits": [{"name": "5-hour", "used_percent": 94.0, "resets_at": NOW + 3_600_000},
                     {"name": "Weekly", "used_percent": 23.4, "resets_at": null}]},
         {"engine": "codex", "ok": false, "error": "Login required.", "plan": null, "fetched": NOW, "limits": []},
-        {"engine": "grok", "ok": true, "error": null, "plan": "Premium", "fetched": NOW,
+        {"engine": "future", "ok": true, "error": null, "plan": "Premium", "fetched": NOW,
          "limits": [{"name": "Weekly · Opus", "used_percent": 150.0, "resets_at": null}]}
     ]});
     let providers = parse(&body).unwrap();
@@ -32,6 +32,7 @@ fn parses_three_providers_and_clamps() {
     assert_eq!(providers[0].limits[1].resets_at, None);
     assert_eq!(providers[1].error.as_deref(), Some("Login required."));
     assert!(providers[1].limits.is_empty());
+    assert_eq!(providers[2].name, "future");
     assert_eq!(providers[2].plan.as_deref(), Some("Premium"));
     assert_eq!(providers[2].limits[0].percent, 100.0);
 }

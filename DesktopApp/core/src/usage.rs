@@ -56,7 +56,6 @@ fn engine_name(engine: &str) -> String {
     match engine {
         "claude" => "Claude".into(),
         "codex" => "Codex".into(),
-        "grok" => "Grok".into(),
         other => other.into(),
     }
 }

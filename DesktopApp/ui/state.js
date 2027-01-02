@@ -201,7 +201,7 @@
     return rows;
   }
 
-  const ENGINE_LABEL = { claude: "Claude", codex: "Codex", grok: "Grok" };
+  const ENGINE_LABEL = { claude: "Claude", codex: "Codex" };
 
   function fmtNumber(n) {
     return Number(n).toLocaleString("en-US");

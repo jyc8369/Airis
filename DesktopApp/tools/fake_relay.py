@@ -63,8 +63,6 @@ def usage_body(refresh):
          "limits": [{"name": "5-hour", "used_percent": 96.0 if refresh else 94.0, "resets_at": now + 12120000},
                     {"name": "Weekly", "used_percent": 23.0, "resets_at": now + 5 * 86400000}]},
         {"engine": "codex", "ok": False, "error": "Login required.", "plan": None, "fetched": now, "limits": []},
-        {"engine": "grok", "ok": True, "error": None, "plan": "Premium", "fetched": now,
-         "limits": [{"name": "Weekly", "used_percent": 61.3, "resets_at": now + 2 * 86400000}]},
     ]}
 
 
@@ -76,7 +74,6 @@ MODELS = {
     "claude": [{"id": "opus", "label": "Opus", "description": "The strongest model", "efforts": ["low", "high", "max"]},
                {"id": "haiku", "label": "Haiku", "efforts": []}],
     "codex": [{"id": "gpt", "label": "GPT", "efforts": ["medium"]}],
-    "grok": [{"id": "grok-x", "label": "Grok X", "efforts": ["low", "high"]}],
 }
 
 

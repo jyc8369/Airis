@@ -75,7 +75,7 @@ test("모델과 추론은 목록에서만 고른다", () => {
   const picked = choices(catalog, "claude", "a", "low");
   assert.deepEqual([values(picked.efforts), picked.model, picked.effort], [["", "low"], "a", "low"]);
   assert.equal(choices(catalog, "claude", "a", "max").effort, "");
-  assert.deepEqual(values(choices(catalog, "grok", "a", "low").models), [""]);
+  assert.deepEqual(values(choices(catalog, "legacy", "a", "low").models), [""]);
 });
 
 test("API 버전이 맞지 않으면 어느 쪽을 고칠지 말한다", () => {
@@ -115,7 +115,7 @@ test("컨텍스트 상세는 서버가 준 값만 보인다", () => {
   const withWindow = S.contextRows({ engine: "claude", context: { used: 84000, window: 200000, compactions: 1, updated: 0 } }, {});
   assert.deepEqual(withWindow.map((r) => r[0]), ["Tokens used", "Context window", "Tokens left", "Engine", "Model", "Compactions"]);
   assert.equal(withWindow.find((r) => r[0] === "Tokens left")[1], "116,000");
-  const bare = S.contextRows({ engine: "grok", context: { used: 5, window: null, compactions: 0, updated: 0 } }, {});
+  const bare = S.contextRows({ engine: "legacy", context: { used: 5, window: null, compactions: 0, updated: 0 } }, {});
   assert.deepEqual(bare.map((r) => r[0]), ["Tokens used", "Engine", "Model", "Compactions"]);
   assert.deepEqual(S.contextRows({ engine: "claude", context: null }, {}), []);
 });
@@ -413,7 +413,7 @@ test("목록 줄: 엔진, 돌기와 대기 중이면 경과 시간, 끝났으면
   const running = { engine: "claude", state: "running", updated: 0, agents: [{ state: "running" }, { state: "done" }] };
   assert.equal(S.sessionLine(running, now, now - 42000), "Claude · Running 42s · 1 sub-agents");
   assert.equal(S.sessionLine({ engine: "codex", state: "queued", updated: 0, agents: [] }, now, now - 5000), "Codex · Queued 5s");
-  assert.equal(S.sessionLine({ engine: "grok", state: "queued", updated: 0, agents: [] }, now, null), "Grok · Queued");
+  assert.equal(S.sessionLine({ engine: "legacy", state: "queued", updated: 0, agents: [] }, now, null), "legacy · Queued");
   assert.equal(S.sessionLine({ engine: "claude", state: "interrupted", updated: 0, agents: [] }, now, null), "Claude · Interrupted");
   const idle = { engine: "claude", state: "idle", updated: now - 7 * 60000, agents: [] };
   assert.equal(S.sessionLine(idle, now, null), "Claude · 7 min ago");

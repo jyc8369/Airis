@@ -1,6 +1,6 @@
 :root {
   --bg: #191919; --side: #222222; --panel: #2b2b2b; --line: #3a3a3a; --hover: #333333;
-  --text: #e8e8ea; --dim: #8b8b93; --claude: #d97757; --codex: #f4f4f5; --grok: #a78bfa; --bad: #f87171;
+  --text: #e8e8ea; --dim: #8b8b93; --claude: #d97757; --codex: #f4f4f5; --bad: #f87171;
   --shadow: #000a; --scrim: #191919cc;
   color-scheme: dark;
 }
@@ -67,7 +67,6 @@ kbd { color: var(--dim); font: 11px/1.8 ui-monospace, Consolas, monospace; }
 .session .del.armed { color: var(--bad); }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--claude); }
 .dot.codex { background: var(--codex); }
-.dot.grok { background: var(--grok); }
 .running .dot, .pulse { animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .3; } }
 #side-foot { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-top: 1px solid var(--line); color: var(--dim); font-size: 12px; }
@@ -196,7 +195,6 @@ dialog p { margin: 0; font-size: 12px; }
 .usage-card .bad { font-size: 13px; }
 .usage-card.claude { --c: var(--claude); }
 .usage-card.codex { --c: var(--codex); }
-.usage-card.grok { --c: var(--grok); }
 #usage-refresh:disabled { opacity: .5; }
 
 /* 0.2: header tools, context ring, usage line, sub-agent line */
@@ -211,7 +209,6 @@ header h1 { min-width: 0; }
 .usage-line .ul-item { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .usage-line .ul-item.claude { --c: var(--claude); }
 .usage-line .ul-item.codex { --c: var(--codex); }
-.usage-line .ul-item.grok { --c: var(--grok); }
 .usage-line .ul-bar { width: 64px; height: 4px; border-radius: 99px; background: var(--hover); overflow: hidden; }
 .usage-line .ul-fill { display: block; height: 100%; background: var(--c); }
 .usage-line .ul-fill.warn { background: #fbbf24; }

@@ -4,7 +4,7 @@
   const { listen } = window.__TAURI__.event;
   const store = Airis.createStore();
   const $ = (id) => document.getElementById(id);
-  const ENGINES = { claude: "Claude", codex: "Codex", grok: "Grok" };
+  const ENGINES = { claude: "Claude", codex: "Codex" };
   const STATES = {
     connected: "● Connected",
     offline: "○ Reconnecting…",
@@ -384,7 +384,7 @@
     const title = c.title || "New chat";
     const openButton = el("button", "open");
     openButton.type = "button";
-    openButton.title = ENGINES[c.engine] + " · " + title + (c.state === "interrupted" ? " (interrupted)" : "");
+    openButton.title = (ENGINES[c.engine] || c.engine) + " · " + title + (c.state === "interrupted" ? " (interrupted)" : "");
     const text = el("span", "text");
     text.append(
       el("span", "name", (c.state === "interrupted" ? "⚠ " : "") + title),
@@ -528,7 +528,7 @@
     $("engine-dot").className = "dot " + engine;
     $("engine-name").textContent = model;
     $("effort-name").textContent = effortId || "Default";
-    $("engine-chip").title = `${ENGINES[engine]} · ${model} · Effort ${effortId || "Default"}`;
+    $("engine-chip").title = `${ENGINES[engine] || engine} · ${model} · Effort ${effortId || "Default"}`;
     renderMeter();
     $("chat-more").hidden = !c || usageOpen;
     $("docs-toggle").hidden = usageOpen;
@@ -603,7 +603,7 @@
     const card = el("div", "agent-card root" + (tree.running > 0 ? " running" : ""));
     card.dataset.root = "1";
     const top = el("div", "top");
-    top.append(el("span", "dot-s s-root"), el("span", "title", `${ENGINES[c.engine] || "Claude"} (main chat)`));
+    top.append(el("span", "dot-s s-root"), el("span", "title", `${ENGINES[c.engine] || c.engine} (main chat)`));
     card.append(top);
     if (c.title) card.append(el("div", "sub", c.title));
     row.append(card);
@@ -705,7 +705,8 @@
     const row = list.rows.find((r) => r.id === agentPicked);
     if (!row) return closeAgentDetail(false); // the agent is no longer in the list
     const { agent } = row;
-    const rootName = `${ENGINES[c ? c.engine : "claude"]} (main chat)`;
+    const rootEngine = c ? c.engine : "claude";
+    const rootName = `${ENGINES[rootEngine] || rootEngine} (main chat)`;
     const parent = row.parentId == null ? null : list.rows.find((r) => r.id === row.parentId);
     const children = list.rows.filter((r) => r.parentId === agent.id).map((r) => r.agent.title || "Unnamed");
     const fields = [["State", Airis.agentStateLabel(agent.state)], ["Delegated by", parent ? parent.agent.title || "Unnamed" : rootName]];
@@ -733,7 +734,7 @@
   }
 
   // ---- Usage line (above the conversation) ----
-  const USAGE_LABEL = { claude: "Claude", codex: "Codex", grok: "Grok" };
+  const USAGE_LABEL = { claude: "Claude", codex: "Codex" };
 
   async function loadUsageLine() {
     try {
