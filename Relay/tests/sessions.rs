@@ -1298,3 +1298,26 @@ async fn agent_files_follow_the_active_reply_for_both_engines() {
         assert_eq!(r.manager.history(id, 0).await.unwrap().entries.last().unwrap().attachments, vec![failed]);
     }
 }
+
+#[tokio::test]
+async fn delegate_notice_waits_and_deduplicates_across_restart() {
+    let mut r = rig();
+    let (id, mut f) = r.running().await;
+    let other = r.new_conversation().await;
+    r.manager.delegate_notice(id, "job-1".into(), "automatic notice".into()).await.unwrap();
+    r.manager.delegate_notice(id, "job-1".into(), "automatic notice".into()).await.unwrap();
+    assert_eq!(r.manager.history(id, 0).await.unwrap().info.queued.len(), 1);
+    assert!(r.manager.history(other, 0).await.unwrap().info.queued.is_empty());
+    f.quiet().await;
+    f.done("done");
+    assert_eq!(f.sent().await, "automatic notice");
+    f.turn("acknowledged");
+    r.wait_state(id, State::Idle).await;
+    let manager = r.manager.clone();
+    let stop = tokio::spawn(async move { manager.shutdown().await });
+    f.closed().await;
+    stop.await.unwrap();
+    let mut r = rig_at(r.dir.clone(), |_| {});
+    r.manager.delegate_notice(id, "job-1".into(), "automatic notice".into()).await.unwrap();
+    r.no_start().await;
+}

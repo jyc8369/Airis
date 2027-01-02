@@ -392,3 +392,17 @@ curl -X PUT 'http://100.64.0.1:PORT/v1/boards/<id>' -H 'Content-Type: applicatio
 ```
 
 The `airis-board` command (`src/bin/airis-board.rs`) does these calls for agents: `airis-board --url <relay> list | get <id> | new <title> | add <id> < elements.json | remove <id> <element-id>...`. Run `airis-board --help` for the element format and an example. `add` replaces an element with the same id and appends the rest. `add` and `remove` read the board, write it with the rev they read, and on 409 start again (up to 5 tries). The URL comes from `--url` or `AIRIS_RELAY_URL`.
+
+### Delegate completion notices
+
+Adapters receive the stable numeric `AIRIS_CONVERSATION_ID` alongside
+`AIRIS_RELAY_URL`. The delegate daemon posts JSON to
+`POST /v1/conversations/{id}/delegate-notices` with `job_id`, `task_id`,
+`state` (succeeded, failed or held), and optional `error`.
+The normal relay access rules apply, and the sender must be on the relay host. A successful response is `{"ok":true}`.
+The job ID is remembered in the conversation's persistent state to make
+retries idempotent. Notices wait for the current turn to finish, then start a
+normal turn with the conversation's engine and model. Their visible text
+explicitly identifies them as automatic notices and says they are not owner
+instructions or approval. Pending notices may run even when owner messages
+are paused. No job output is included.

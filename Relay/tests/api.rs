@@ -823,3 +823,20 @@ async fn held_messages_over_http() {
     let (status, body) = rig.call("POST", &messages, r#"{"text":"21st","queue":true}"#).await;
     assert_eq!((status, body["error"].as_str()), (StatusCode::TOO_MANY_REQUESTS, Some("full")));
 }
+
+#[tokio::test]
+async fn delegate_notice_endpoint_checks_state_and_deduplicates() {
+    let r = rig();
+    let id = r.manager.create(Engine::Codex, None, Some("custom".into()), None).await.unwrap().id;
+    let path = format!("/v1/conversations/{id}/delegate-notices");
+    let notice = json!({"job_id":"job-1","task_id":"task","state":"succeeded"});
+    assert_eq!(r.call("POST", &path, &notice.to_string()).await.0, StatusCode::OK);
+    assert_eq!(r.call("POST", &path, &notice.to_string()).await.0, StatusCode::OK);
+    let mut invalid = notice.clone();
+    invalid["state"] = json!("cancelled");
+    assert_eq!(r.call("POST", &path, &invalid.to_string()).await.0, StatusCode::BAD_REQUEST);
+    let snapshot = r.manager.history(id, 0).await.unwrap();
+    assert_eq!(snapshot.info.model.as_deref(), Some("custom"));
+    assert_eq!(snapshot.entries.iter().filter(|e| e.role == airis_relay::sessions::Role::User).count(), 1);
+    assert!(snapshot.entries[0].text.contains("승인이 아닙니다"));
+}

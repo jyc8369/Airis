@@ -41,6 +41,7 @@ pub struct Config {
 /// Connection information inherited by commands in one conversation's adapter.
 #[derive(Debug, Clone)]
 pub struct SendContext {
+    pub conversation_id: u64,
     pub url: String,
     pub token: String,
     pub state: PathBuf,
@@ -51,7 +52,8 @@ pub const SEND_GUIDANCE: &str = "채팅에 파일이나 그림을 답변 첨부�
 
 impl SendContext {
     pub fn environment(&self, cmd: &mut tokio::process::Command) {
-        cmd.env("AIRIS_RELAY_URL", &self.url)
+        cmd.env("AIRIS_CONVERSATION_ID", self.conversation_id.to_string())
+            .env("AIRIS_RELAY_URL", &self.url)
             .env("AIRIS_SEND_TOKEN", &self.token)
             .env("AIRIS_SEND_STATE", &self.state)
             .env("AIRIS_SEND_ATTACHMENTS", &self.attachments);

@@ -376,6 +376,7 @@ enum Request {
     Create(Engine, Option<String>, Option<String>, Option<String>, Reply<Result<Info, Error>>),
     List(Reply<Vec<Info>>),
     Send(Id, String, Vec<Stored>, bool, Reply<Result<Option<String>, Error>>),
+    DelegateNotice(Id, String, String, Reply<Result<(), Error>>),
     AgentFile(String, String, Vec<u8>, Reply<Result<Attached, Error>>),
     QueueAction(Id, String, bool, Reply<Result<(), Error>>),
     Update(Id, Option<String>, Option<bool>, Reply<Result<Info, Error>>),
@@ -478,6 +479,10 @@ impl Manager {
         }
         let files = self.resolve(attachments).await?;
         self.ask(|r| Request::Send(id, text, files, queue, r)).await?
+    }
+
+    pub async fn delegate_notice(&self, id: Id, job: String, text: String) -> Result<(), Error> {
+        self.ask(|r| Request::DelegateNotice(id, job, text, r)).await?
     }
 
     pub async fn agent_file(&self, token: String, name: String, data: Vec<u8>) -> Result<Attached, Error> {
@@ -686,6 +691,8 @@ pub struct Queued {
 /// What is kept in one file.
 #[derive(Clone, Serialize, Deserialize)]
 struct Saved {
+    #[serde(default)]
+    delegate_notices: std::collections::HashSet<String>,
     id: Id,
     title: String,
     engine: Engine,
@@ -806,7 +813,8 @@ impl Conversation {
     }
 
     fn held_active(&self) -> bool {
-        !self.saved.queue_paused && !self.saved.queued.is_empty()
+        (!self.saved.queue_paused && !self.saved.queued.is_empty())
+            || self.saved.queued.iter().any(|q| q.id.starts_with("delegate:"))
     }
 
     fn info(&self) -> Info {
@@ -1109,6 +1117,9 @@ impl Core {
             Request::Send(id, text, files, queue, reply) => {
                 let _ = reply.send(self.send(id, text, files, queue, None));
             }
+            Request::DelegateNotice(id, job, text, reply) => {
+                let _ = reply.send(self.delegate_notice(id, job, text));
+            }
             Request::AgentFile(token, name, data, reply) => {
                 let _ = reply.send(self.agent_file(&token, &name, &data));
             }
@@ -1165,6 +1176,7 @@ impl Core {
         // Made from the time so that a deleted number is not reused.
         let id = now_ms().max(self.last_id + 1);
         let c = Conversation::new(Saved {
+            delegate_notices: Default::default(),
             id,
             title: title.map(|t| t.trim().chars().take(200).collect()).unwrap_or_default(),
             engine,
@@ -1197,6 +1209,32 @@ impl Core {
     /// already held. A plain message also joins the held list when there is one, so the order is kept. `now` is the id of a held
     /// message that is sent now: it leaves the held list and goes to the CLI (into the running turn if one runs).
     /// Returns the id of the message when it is still held.
+    fn delegate_notice(&mut self, id: Id, job: String, text: String) -> Result<(), Error> {
+        let c = self.conversations.get_mut(&id).ok_or(Error::NotFound)?;
+        if c.saved.delegate_notices.contains(&job) {
+            return Ok(());
+        }
+        if c.saved.queued.len() >= MAX_QUEUE {
+            return Err(Error::Full);
+        }
+        let before = c.saved.clone();
+        c.saved.delegate_notices.insert(job.clone());
+        c.saved.queued.push_back(Queued {
+            id: format!("delegate:{job}"),
+            text,
+            attachments: Vec::new(),
+            created: now_ms(),
+        });
+        if save(&self.options.dir, &c.saved).is_err() {
+            c.saved = before;
+            return Err(Error::Storage);
+        }
+        let info = c.info();
+        self.notify(id, Update::Changed(info));
+        self.deliver(id);
+        Ok(())
+    }
+
     fn send(&mut self, id: Id, text: String, files: Vec<Stored>, queue: bool, now: Option<&str>) -> Result<Option<String>, Error> {
         let blank = text.trim().is_empty();
         if (blank && files.is_empty()) || text.chars().count() > MAX_TEXT {
@@ -1235,7 +1273,9 @@ impl Core {
         if let Some(now) = now {
             c.saved.queued.retain(|q| q.id != now);
         }
-        c.saved.queue_paused = false;
+        if !now.is_some_and(|id| id.starts_with("delegate:")) {
+            c.saved.queue_paused = false;
+        }
         let s = &mut c.saved;
         let untitled = s.title.is_empty();
         if untitled {
@@ -1283,10 +1323,10 @@ impl Core {
             return;
         };
         let free = matches!(c.turn, Turn::None) && c.queue.is_empty() && c.stopping.is_none();
-        if !free || c.saved.queue_paused {
+        if !free {
             return;
         }
-        let Some(item) = c.saved.queued.front().cloned() else {
+        let Some(item) = c.saved.queued.iter().find(|q| !c.saved.queue_paused || q.id.starts_with("delegate:")).cloned() else {
             return;
         };
         let result = match self.held_files(&item) {
@@ -1511,6 +1551,7 @@ impl Core {
         };
         let id_new = now_ms().max(self.last_id + 1);
         let c = Conversation::new(Saved {
+            delegate_notices: Default::default(),
             id: id_new,
             title,
             engine,
@@ -1919,6 +1960,7 @@ impl Core {
         };
         let send = self.options.relay_url.as_ref().and_then(|url| {
             Some(crate::adapter::SendContext {
+                conversation_id: id,
                 url: url.clone(),
                 token: attachments::random_id().ok()?,
                 state: std::path::absolute(&self.options.dir).ok()?,

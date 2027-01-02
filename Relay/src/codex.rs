@@ -49,6 +49,13 @@ pub async fn start(config: Config) -> Result<Handle, Failure> {
     proc::prepare(&mut command, &marker);
     if let Some(send) = &config.send {
         send.environment(&mut command);
+        // Codex's MCP subprocesses use an explicit environment allowlist.
+        for (key, value) in [
+            ("AIRIS_CONVERSATION_ID", send.conversation_id.to_string()),
+            ("AIRIS_RELAY_URL", send.url.clone()),
+        ] {
+            command.arg("-c").arg(format!("mcp_servers.delegate.env.{key}={}", serde_json::to_string(&value).unwrap()));
+        }
     }
     let mut child = command.spawn().map_err(|_| Failure::Failed)?;
     let group = child.id().ok_or(Failure::Failed)? as i32;
