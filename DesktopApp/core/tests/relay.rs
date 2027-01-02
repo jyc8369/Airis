@@ -214,3 +214,44 @@ async fn api_contract_is_checked_before_reading() {
     let nobody = Api::new("http://127.0.0.1:1").unwrap();
     assert_eq!(verify(&nobody).await.unwrap_err(), Error::Offline);
 }
+
+#[tokio::test]
+async fn message_queue_round_trip() {
+    let server = fake(&[]);
+    let api = Api::new(&server.1).unwrap();
+    let id = api.create("claude", None, None).await.unwrap()["id"].as_u64().unwrap();
+    // A slow reply runs until it is stopped, so messages sent now are held.
+    api.send(id, "느리게 해줘", &[]).await.unwrap();
+    let one = api.send_queued(id, "하나", &[], true).await.unwrap();
+    let one_id = one["queued"].as_str().unwrap().to_string();
+    let two = api.send_queued(id, "둘", &[], true).await.unwrap();
+    let two_id = two["queued"].as_str().unwrap().to_string();
+    let info = api.history(id).await.unwrap()["info"].clone();
+    assert_eq!(info["queued"].as_array().unwrap().len(), 2);
+    assert_eq!(info["queued"][0]["text"], "하나");
+    assert!(info.get("queue_paused").is_none());
+    // Delete removes one; an id that is not hex is refused before any request is made.
+    api.queue_delete(id, &one_id).await.unwrap();
+    assert_eq!(
+        api.queue_delete(id, "../x").await.unwrap_err(),
+        Error::Refused("The queued message can't be found.".into())
+    );
+    // Send now: the held message joins the running reply and leaves the queue.
+    api.queue_send(id, &two_id).await.unwrap();
+    let info = api.history(id).await.unwrap()["info"].clone();
+    assert!(info.get("queued").is_none());
+    let entries = api.history(id).await.unwrap()["entries"].clone();
+    assert_eq!(entries.as_array().unwrap().last().unwrap()["text"], "둘");
+    api.interrupt(id).await.unwrap();
+    api.delete(id).await.unwrap();
+
+    // An older server ignores the flag: the message joins the running reply, and nothing is queued.
+    let old = fake(&["--no-queue"]);
+    let old_api = Api::new(&old.1).unwrap();
+    let old_id = old_api.create("claude", None, None).await.unwrap()["id"].as_u64().unwrap();
+    old_api.send(old_id, "느리게 해줘", &[]).await.unwrap();
+    let sent = old_api.send_queued(old_id, "하나", &[], true).await.unwrap();
+    assert!(sent.get("queued").is_none());
+    assert!(old_api.history(old_id).await.unwrap()["info"].get("queued").is_none());
+    old_api.interrupt(old_id).await.unwrap();
+}

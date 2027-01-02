@@ -75,6 +75,13 @@
     </div>
     <button id="agents-line" class="agents-line" type="button" hidden></button>
     <div id="composer">
+      <div id="queue" class="queue" hidden>
+        <div id="queue-head" class="queue-head" hidden>
+          <span id="queue-status" class="queue-status">Queue paused</span>
+          <button id="queue-resume" class="queue-resume" type="button">Resume</button>
+        </div>
+        <div id="queue-rows" class="queue-rows" role="list" aria-label="Queued messages"></div>
+      </div>
       <div id="quotes" class="quotes" role="list" aria-label="Quotes to send" hidden></div>
       <div id="files" class="files" hidden></div>
       <div id="drop-hint" class="drop-hint" hidden>Drop to attach</div>

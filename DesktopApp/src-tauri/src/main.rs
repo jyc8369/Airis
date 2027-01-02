@@ -235,8 +235,25 @@ async fn send_message(
     id: u64,
     message: String,
     attachments: Option<Vec<String>>,
+    queue: Option<bool>,
 ) -> Result<Value, String> {
-    text(api(&app)?.send(id, &message, &attachments.unwrap_or_default()).await)
+    text(
+        api(&app)?
+            .send_queued(id, &message, &attachments.unwrap_or_default(), queue.unwrap_or(false))
+            .await,
+    )
+}
+
+/// Removes one held message from the conversation's queue.
+#[tauri::command]
+async fn delete_queued(app: AppHandle, id: u64, qid: String) -> Result<Value, String> {
+    text(api(&app)?.queue_delete(id, &qid).await)
+}
+
+/// Sends one held message now (into the running reply if one runs) and resumes a paused queue.
+#[tauri::command]
+async fn send_queued(app: AppHandle, id: u64, qid: String) -> Result<Value, String> {
+    text(api(&app)?.queue_send(id, &qid).await)
 }
 
 #[tauri::command]
@@ -650,6 +667,8 @@ fn main() {
             create_conversation,
             get_conversation,
             send_message,
+            delete_queued,
+            send_queued,
             interrupt,
             switch_engine,
             delete_conversation,

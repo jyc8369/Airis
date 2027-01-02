@@ -848,6 +848,46 @@
     return { left: Math.round(left), top: Math.round(top), maxWidth: Math.round(w) };
   }
 
+  // ---- Message queue: messages held while a reply runs (Relay/API.md, "Message queue"). An older server sends no
+  // `queued`, so every function here gives "nothing held" for it. ----
+
+  // Rows for the panel, in the server's order. `label` is one line: the text, then the file names.
+  function queueRows(info) {
+    const list = info && Array.isArray(info.queued) ? info.queued : [];
+    return list.map((held) => {
+      const text = String(held.text || "").replace(/\s+/g, " ").trim();
+      const names = (held.attachments || []).map((a) => a.name);
+      return { id: held.id, held, text, names, label: [text, names.join(", ")].filter(Boolean).join(" \u00b7 ") };
+    });
+  }
+
+  // The panel says "paused" only while messages are held and the queue is paused (the server omits both otherwise).
+  function queuePaused(info) {
+    return !!(info && info.queue_paused && queueRows(info).length);
+  }
+
+  // Which messages wait in the queue: while a reply runs, Enter (and the Send button) queue a message, and Ctrl/Cmd+Enter
+  // steers, which sends it into the running reply now. When nothing runs, nothing is queued.
+  function sendQueues(running, e) {
+    return !!running && !(e && (e.ctrlKey || e.metaKey));
+  }
+
+  // The text for the composer after Edit: the queued text goes before whatever is typed already. Blank parts are dropped.
+  function queueEditText(typed, queued) {
+    return [queued, typed].filter((s) => s && s.trim()).join("\n\n");
+  }
+
+  // Attachments of a held message as composer chips. They already have ids on the server, so nothing is uploaded again.
+  function queueEditFiles(attachments) {
+    return (attachments || []).map((a) => ({ name: a.name, size: a.size, id: a.id, error: null, uploading: false, url: null }));
+  }
+
+  // What Copy puts on the clipboard: the text, or the file names when the message has no text.
+  function queueCopyText(held) {
+    const text = String(held.text || "");
+    return text.trim() ? text : (held.attachments || []).map((a) => a.name).join("\n");
+  }
+
   root.Airis = {
     createStore, isSendKey, choices, apiBlockText, parseSlash,
     quoteAdd, quoteFind, quoteRemove, quoteNumber, quoteSetComment, quoteBlock, quoteBody, composeMessage, messageProblem,
@@ -860,6 +900,7 @@
     agentStateLabel, runningAgentCount, agentsLineText,
     buildAgentTree, agentColumn, agentCardLeft, agentTrunk,
     attachmentProblem, attachmentKind, attachmentExtension, formatBytes, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES,
+    queueRows, queuePaused, sendQueues, queueEditText, queueEditFiles, queueCopyText,
   };
   if (typeof module !== "undefined") module.exports = root.Airis;
 })(typeof window !== "undefined" ? window : globalThis);

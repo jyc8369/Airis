@@ -187,6 +187,12 @@ impl Api {
 
     /// Sends the message text and attachments (the numbers the uploads returned). If the text is empty, only attachments are sent.
     pub async fn send(&self, id: u64, text: &str, attachments: &[String]) -> Result<Value, Error> {
+        self.send_queued(id, text, attachments, false).await
+    }
+
+    /// Like `send`. With `queue`, the message waits for the running reply (the server holds it) instead of joining it.
+    /// The flag is sent only when it is set, so the body is the same as before for everything else.
+    pub async fn send_queued(&self, id: u64, text: &str, attachments: &[String], queue: bool) -> Result<Value, Error> {
         let path = format!("/v1/conversations/{id}/messages");
         let mut body = json!({});
         if !text.trim().is_empty() {
@@ -195,7 +201,22 @@ impl Api {
         if !attachments.is_empty() {
             body["attachments"] = json!(attachments);
         }
+        if queue {
+            body["queue"] = json!(true);
+        }
         self.call(Method::POST, &path, Some(body)).await
+    }
+
+    /// Removes one held message. `qid` is the `id` from the conversation's `queued`.
+    pub async fn queue_delete(&self, id: u64, qid: &str) -> Result<Value, Error> {
+        let path = queue_path(id, qid)?;
+        self.call(Method::DELETE, &path, None).await
+    }
+
+    /// Sends one held message now (into the running reply if one runs) and resumes a paused queue.
+    pub async fn queue_send(&self, id: u64, qid: &str) -> Result<Value, Error> {
+        let path = format!("{}/send", queue_path(id, qid)?);
+        self.call(Method::POST, &path, None).await
     }
 
     /// Changes the title and archive state. At least one of them must be given. An empty title makes the server return 400.
@@ -384,6 +405,14 @@ impl Api {
             .map_err(|_| Error::Offline)?;
         check(response).await
     }
+}
+
+/// The path of one held message. The id is 32 hex digits from the server; anything else is refused before a request is made.
+fn queue_path(id: u64, qid: &str) -> Result<String, Error> {
+    if qid.is_empty() || !qid.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error::Refused("The queued message can't be found.".into()));
+    }
+    Ok(format!("/v1/conversations/{id}/queue/{qid}"))
 }
 
 fn settings(engine: &str, model: Option<&str>, effort: Option<&str>) -> Value {

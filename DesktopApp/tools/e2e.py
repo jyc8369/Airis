@@ -313,7 +313,7 @@ try:
     wait("document.getElementById('streaming').textContent.length > 0", "streamed text arrives after the work events")
     wait("document.querySelector('#sessions .session').dataset.mark === 'kept'", "work events do not redraw the list")
     say("이것도")
-    wait("[...document.querySelectorAll('.user')].some(u=>u.textContent==='이것도') && document.getElementById('input').value===''", "adds a message with Enter while running")
+    wait("document.querySelectorAll('#queue-rows .queue-row').length === 1 && document.querySelector('#queue-rows .queue-text').textContent === '이것도' && document.getElementById('input').value===''", "Enter while running queues the message above the composer")
     shot("running")
     # With text in the composer, Send is shown and Stop stays beside it; with nothing typed Stop is the send button
     js("const i = document.getElementById('input'); i.value = '두 번째 생각'; i.dispatchEvent(new Event('input'))")
@@ -321,6 +321,10 @@ try:
     shot("running-send")
     js("document.getElementById('stop').click()")
     wait("document.getElementById('entries').textContent.includes('Stopped') && document.getElementById('stop').hidden", "the Stop button stops the reply")
+    # Stop paused the queue, so the held message waits until Resume
+    wait("!document.getElementById('queue-head').hidden && document.getElementById('queue-status').textContent === 'Queue paused · 1 waiting'", "the stopped reply pauses the queue with the message held")
+    js("document.getElementById('queue-resume').click()")
+    wait("document.getElementById('queue').hidden && [...document.querySelectorAll('.user')].some(u => u.textContent === '이것도')", "Resume sends the held message")
     js("const i = document.getElementById('input'); i.value = ''; i.dispatchEvent(new Event('input'))")
     wait("document.getElementById('send').getAttribute('aria-label') === 'Send' && !document.getElementById('send').classList.contains('stop')", "after the reply stops, the button is Send again")
     wait("[...document.querySelectorAll('#sessions .sub')].some(x => x.textContent === 'Claude · Just now')", "an idle conversation shows the time since its update")
@@ -726,6 +730,71 @@ try:
     wait("document.getElementById('title').textContent === '분기 원본 (fork) (fork)' && document.getElementById('input').value === ''", "back in the fork conversation")
     print("ok   quotes checked")
 
+    # Message queue: while a reply runs, Enter holds a message above the composer and Ctrl+Enter steers it into the reply now.
+    # Held messages keep their order. Steer sends one now, Edit takes one back into the composer, Stop pauses the queue.
+    js("document.getElementById('new-chat').click()")
+    wait("document.getElementById('title').textContent === 'New chat'", "queue: new chat")
+    say("느리게 큐")
+    wait("document.getElementById('input').value === ''", "the send is done")
+    wait("document.getElementById('send').classList.contains('stop') && document.querySelector('#sessions .session.running')", "queue: a slow reply runs")
+    js("const i = document.getElementById('input'); i.value = '조종 글'; i.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', ctrlKey: true, keyCode: 13, bubbles: true, cancelable: true}))")
+    wait("document.getElementById('input').value === ''", "the send is done")
+    wait("[...document.querySelectorAll('#entries .user')].some(u => u.textContent === '조종 글') && document.getElementById('queue').hidden", "Ctrl+Enter steers: the text joins the running reply at once, nothing is queued")
+    say("큐 하나")
+    wait("document.getElementById('input').value === ''", "the send is done")
+    wait("document.querySelectorAll('#queue-rows .queue-row').length === 1 && document.querySelector('#queue-rows .queue-text').textContent === '큐 하나' && !document.getElementById('queue').hidden", "Enter queues the message above the composer")
+    wait("![...document.querySelectorAll('#entries .user')].some(u => u.textContent === '큐 하나')", "a queued message is not in the chat yet")
+    say("큐 둘")
+    wait("document.getElementById('input').value === ''", "the send is done")
+    wait("document.querySelectorAll('#queue-rows .queue-row').length === 2", "a second message queues behind the first")
+    # An attachment-only message: its row shows the file name
+    js(UPLOAD, [["메모.txt", list(b"memo")]])
+    wait("document.querySelectorAll('.file-chip .fsize').length === 1", "queue: attachment uploaded", 30)
+    say("")
+    wait("document.getElementById('input').value === ''", "the send is done")
+    wait("document.querySelectorAll('#queue-rows .queue-row').length === 3 && document.querySelectorAll('#queue-rows .queue-text')[2].textContent === '메모.txt' && document.querySelectorAll('.file-chip').length === 0", "an attachment-only message queues, and its row shows the file name")
+    for n, word in enumerate(["큐 셋", "큐 넷", "큐 다섯"]):
+        say(word)
+        wait("document.getElementById('input').value === ''", "the send is done")
+        wait(f"document.querySelectorAll('#queue-rows .queue-row').length === {4 + n}", f"queued {word}")
+    wait("[...document.querySelectorAll('#queue-rows .queue-text')].map(x => x.textContent).join('|') === '큐 하나|큐 둘|메모.txt|큐 셋|큐 넷|큐 다섯'", "rows keep the order they were sent in")
+    # Many rows scroll inside the panel (at most 30% of the window height); at 640x440 the composer still fits
+    wait("document.getElementById('queue-rows').clientHeight <= innerHeight * 0.3 + 1", "the rows take at most 30% of the window height")
+    shot("queue")
+    wd("POST", f"/session/{sid}/window/rect", {"width": 640, "height": 440})
+    wait("(r => r.bottom <= innerHeight && r.top >= 0)(document.getElementById('composer').getBoundingClientRect()) && document.getElementById('input').getBoundingClientRect().bottom <= innerHeight"
+         " && document.getElementById('queue-rows').scrollHeight > document.getElementById('queue-rows').clientHeight", "640x440 with six waiting: the composer fits and the rows scroll")
+    shot("queue-narrow")
+    wd("POST", f"/session/{sid}/window/rect", {"width": qwin["width"], "height": qwin["height"]})
+    # Steer: the second row goes into the running reply now and leaves the queue
+    js("document.querySelectorAll('#queue-rows .queue-row')[1].querySelector('.queue-steer').click()")
+    wait("[...document.querySelectorAll('#entries .user')].some(u => u.textContent === '큐 둘') && document.querySelectorAll('#queue-rows .queue-row').length === 5", "Steer sends that message into the running reply now")
+    # Trash: the first row is removed
+    js("document.querySelectorAll('#queue-rows .queue-row')[0].querySelector('[aria-label=\"Delete queued message\"]').click()")
+    wait("document.querySelectorAll('#queue-rows .queue-row').length === 4 && ![...document.querySelectorAll('#queue-rows .queue-text')].some(x => x.textContent === '큐 하나')", "the trash button removes one message")
+    # Edit on the attachment row: it leaves the queue, and its text and file come back into the composer
+    js("document.querySelectorAll('#queue-rows .queue-row')[0].querySelector('.queue-more').click()")
+    wait("!document.getElementById('menu').hidden && [...document.querySelectorAll('#menu button')].map(b => b.textContent).join('|') === 'Edit|Copy'", "the row menu offers Edit and Copy")
+    menu_click("Edit")
+    wait("document.querySelectorAll('#queue-rows .queue-row').length === 3 && document.querySelectorAll('.file-chip .fname')[0].textContent === '메모.txt' && document.getElementById('input').value === ''", "Edit takes the message out of the queue; its file goes back into the composer")
+    js("window.__copied = null; navigator.clipboard.writeText = t => { window.__copied = t; return Promise.resolve(); }")
+    js("document.querySelectorAll('#queue-rows .queue-row')[1].querySelector('.queue-more').click()")
+    menu_click("Copy")
+    wait("window.__copied === '큐 넷'", "Copy puts the message text on the clipboard")
+    js("document.querySelector('.file-chip button').click()")
+    wait("document.querySelectorAll('.file-chip').length === 0", "the file taken back is removed from the composer")
+    # Stop pauses the queue: the header says so and Resume sends the first message
+    js("document.getElementById('send').click()")
+    wait("document.getElementById('entries').textContent.includes('Stopped')", "Stop ends the reply")
+    wait("!document.getElementById('queue-head').hidden && document.getElementById('queue-status').textContent === 'Queue paused · 3 waiting' && document.getElementById('queue-resume').textContent === 'Resume'", "a stopped reply pauses the queue; the header says so")
+    shot("queue-paused")
+    js("document.getElementById('queue-resume').click()")
+    wait("document.getElementById('queue').hidden && ['큐 셋', '큐 넷', '큐 다섯'].every(t => [...document.querySelectorAll('#entries .user')].some(u => u.textContent === t))", "Resume sends the messages one after another until the queue is empty", 60)
+    print("ok   queue checked")
+    # Back in the fork the later Docs and tab checks were written for (its draft is typed there)
+    js("[...document.querySelectorAll('#sessions .open')].find(b => b.textContent.includes('(fork) (fork)')).click()")
+    wait("document.getElementById('title').textContent === '분기 원본 (fork) (fork)' && document.getElementById('input').value === ''", "back in the fork conversation after the queue checks")
+
     # Documents: sidebar tree, tabs in the right pane, wikilinks, graph, alternation with the side conversation,
     # usage screen, narrow window (fake_relay's vault copy)
     def tree(text, mods=None):
@@ -1085,6 +1154,20 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
           "live: the expanded folder is kept")
     check(saved_mtime(other) == other_before, "live: the unchanged file is still not downloaded again")
     print("ok   live refresh checked")
+    # Older server (no queue): Enter while a reply runs adds the text to that reply as before, and no queue panel appears
+    relay.kill(); relay.wait()
+    relay = subprocess.Popen([sys.executable, str(ROOT / "tools/fake_relay.py"), "--port", server.rsplit(":", 1)[1], "--no-queue"],
+                             stdout=subprocess.PIPE, text=True)
+    relay.stdout.readline()
+    wait("document.getElementById('conn').textContent.includes('Connected')", "older server: reconnected", 45)
+    js("document.getElementById('new-chat').click()")
+    say("느리게 옛것")
+    wait("document.getElementById('send').classList.contains('stop')", "older server: a slow reply runs")
+    say("옛 서버 글")
+    wait("[...document.querySelectorAll('#entries .user')].some(u => u.textContent === '옛 서버 글') && document.getElementById('queue').hidden", "older server: Enter adds to the running reply and shows no queue")
+    js("document.getElementById('send').click()")
+    wait("document.getElementById('entries').textContent.includes('Stopped')", "older server: the reply stops")
+    print("ok   older server checked")
     # Custom title bar: Windows and macOS variants, each in its own window. The window manager is needed for maximize.
     wd("DELETE", f"/session/{sid}")
     sid = None

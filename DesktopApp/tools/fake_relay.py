@@ -103,8 +103,10 @@ def branch(cid, action, body):
             title = str(body.get("title") or "").strip() or ((c["info"]["title"] + " (fork)") if c["info"]["title"] else "")
             info = copy.deepcopy(c["info"])
             info.update(id=nid, title=title, state="idle", updated=now(), archived=False, agents=[])
+            info.pop("queued", None)
+            info.pop("queue_paused", None)
             convs[nid] = {"info": info, "entries": copy.deepcopy(entries), "partial": "", "status": None,
-                          "stop": threading.Event(), "compactions": c.get("compactions", 0)}
+                          "stop": threading.Event(), "compactions": c.get("compactions", 0), "held": [], "paused": False}
             notify(nid, "changed", info=dict(info))
             return 201, info
         text = str(body.get("text") or "").strip()
@@ -142,6 +144,67 @@ def add(c, role, text, stopped=False, attachments=None):
     c["entries"].append(entry)
     c["info"]["updated"] = entry["time"]
     notify(c["info"]["id"], "message", entry=entry)
+
+
+def queue_info(c):
+    """Sets queued and queue_paused on the info the way the server does: absent when nothing is held, and queue_paused only
+    while paused. Nothing held means not paused. The caller sends the change event."""
+    info = c["info"]
+    info.pop("queued", None)
+    info.pop("queue_paused", None)
+    if not c["held"]:
+        c["paused"] = False
+        return
+    info["queued"] = copy.deepcopy(c["held"])
+    if c["paused"]:
+        info["queue_paused"] = True
+
+
+def notify_changed(cid):
+    notify(cid, "changed", info=copy.deepcopy(convs[cid]["info"]))
+
+
+def begin(cid, text, infos):
+    """Adds a user message and starts its turn. The caller holds the lock."""
+    c = convs[cid]
+    add(c, "user", text, attachments=infos)
+    c["info"]["state"] = "running"
+    c["stop"] = threading.Event()
+    notify_changed(cid)
+    threading.Thread(target=turn, args=(cid,), daemon=True).start()
+
+
+def deliver_next(cid):
+    """Starts the first held message when the queue is not paused and no turn runs. The caller holds the lock."""
+    c = convs[cid]
+    if c["held"] and not c["paused"] and c["info"]["state"] != "running":
+        held = c["held"].pop(0)
+        queue_info(c)
+        begin(cid, held["text"], held["attachments"])
+
+
+def queue_route(cid, path, method):
+    """DELETE /v1/conversations/{id}/queue/{qid} and POST .../queue/{qid}/send. Returns (status, value). The caller holds the lock."""
+    c = convs[cid]
+    held = next((h for h in c["held"] if h["id"] == path[4]), None)
+    if held is None:
+        return 404, {"error": "not_found", "message": "No such queued message."}
+    if method == "DELETE" and len(path) == 5:
+        c["held"].remove(held)
+        queue_info(c)
+        notify_changed(cid)
+        return 200, {"ok": True}
+    if method == "POST" and len(path) == 6 and path[5] == "send":
+        c["held"].remove(held)
+        c["paused"] = False
+        queue_info(c)
+        if c["info"]["state"] == "running":
+            add(c, "user", held["text"], attachments=held["attachments"])
+            notify_changed(cid)
+        else:
+            begin(cid, held["text"], held["attachments"])
+        return 200, {"ok": True}
+    return 404, {"error": "not_found", "message": "No such route."}
 
 
 def turn(cid):
@@ -194,6 +257,7 @@ def turn(cid):
             agent.update(state="done", ended=now(), status=None)
         info["state"] = "idle"
         notify(cid, "changed", info=dict(info))
+        deliver_next(cid)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -298,7 +362,8 @@ class Handler(BaseHTTPRequestHandler):
                 info = {"id": cid, "title": body.get("title") or "", "engine": body["engine"],
                         "model": body.get("model"), "effort": body.get("effort"), "state": "idle", "updated": now(),
                         "archived": False, "context": None, "agents": []}
-                convs[cid] = {"info": info, "entries": [], "partial": "", "status": None, "stop": threading.Event()}
+                convs[cid] = {"info": info, "entries": [], "partial": "", "status": None, "stop": threading.Event(),
+                              "held": [], "paused": False}
                 notify(cid, "changed", info=dict(info))
                 return self.reply(200, info)
         if len(path) == 4 and path[:2] == ["v1", "conversations"] and path[3] in ("fork", "btw") and self.command == "POST":
@@ -312,6 +377,11 @@ class Handler(BaseHTTPRequestHandler):
             if not c:
                 return self.reply(404, {"error": "not_found", "message": "No such conversation."})
             action = path[3] if len(path) > 3 else None
+            if action == "queue":
+                if args.no_queue:
+                    return self.reply(404, {"error": "not_found", "message": "Not found."})
+                status, value = queue_route(cid, path, self.command)
+                return self.reply(status, value)
             if self.command == "DELETE":
                 c["stop"].set()
                 del convs[cid]
@@ -355,14 +425,28 @@ class Handler(BaseHTTPRequestHandler):
                 text = body.get("text") or ""
                 if not c["info"]["title"]:
                     c["info"]["title"] = (text.strip().splitlines() or [infos[0]["name"]])[0][:40]
-                add(c, "user", text, attachments=infos)
-                if not running:
-                    c["info"]["state"] = "running"
-                    c["stop"] = threading.Event()
-                    notify(cid, "changed", info=dict(c["info"]))
-                    threading.Thread(target=turn, args=(cid,), daemon=True).start()
+                if not args.no_queue:
+                    if c["paused"]:
+                        c["paused"] = False  # any new message resumes a paused queue (the held ones go first)
+                    if c["held"] or (running and body.get("queue")):
+                        if len(c["held"]) >= 20:
+                            return self.reply(429, {"error": "full", "message": "Too many messages are waiting."})
+                        held = {"id": secrets.token_hex(16), "text": text, "attachments": infos, "created": now()}
+                        c["held"].append(held)
+                        queue_info(c)
+                        notify_changed(cid)
+                        deliver_next(cid)
+                        return self.reply(200, {"ok": True, "queued": held["id"]})
+                if running:
+                    add(c, "user", text, attachments=infos)
+                else:
+                    begin(cid, text, infos)
             elif action == "interrupt":
                 c["stop"].set()
+                if c["held"] and not args.no_queue:
+                    c["paused"] = True
+                    queue_info(c)
+                    notify_changed(cid)
             elif action == "engine":
                 c["info"].update(engine=body["engine"], model=body.get("model"), effort=body.get("effort"))
                 notify(cid, "changed", info=dict(c["info"]))
@@ -440,6 +524,8 @@ parser.add_argument("--api", default="0.1")
 parser.add_argument("--no-api", action="store_true")
 # Answers the fork and side-question paths with 404 (imitates an old server).
 parser.add_argument("--no-branch", action="store_true")
+# Ignores the message queue: no queue flag, no queued or queue_paused, and the queue routes answer 404 (imitates an older server).
+parser.add_argument("--no-queue", action="store_true")
 args = parser.parse_args()
 server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
 server.daemon_threads = True

@@ -549,7 +549,7 @@
     $("send").textContent = stopNow ? "■" : "↑";
     $("send").classList.toggle("stop", stopNow);
     $("send").setAttribute("aria-label", stopNow ? "Stop" : "Send");
-    $("send").title = stopNow ? "Stop (Esc)" : running ? "Add to the running task (Enter)" : "Send (Enter)";
+    $("send").title = stopNow ? "Stop (Esc)" : running ? "Queue after the running reply (Enter) · Steer now (Ctrl+Enter)" : "Send (Enter)";
     $("stop").hidden = !(running && hasComposerContent());
   }
 
@@ -773,6 +773,7 @@
   function render() {
     renderSidebar();
     renderChat();
+    renderQueue();
     renderControls();
   }
 
@@ -862,7 +863,9 @@
     $("input").focus();
   }
 
-  async function submit() {
+  // opts: the modifier keys of the Enter that sent it ({ ctrlKey, metaKey }). Ctrl/Cmd+Enter while a reply runs steers it into
+  // that reply now instead of queueing it. The Send button passes nothing.
+  async function submit(opts = {}) {
     if (sending) return;
     const message = $("input").value;
     const slash = Airis.parseSlash(message);
@@ -888,7 +891,9 @@
         id = info.id;
         await load(id);
       }
-      await invoke("send_message", { id, message: text, attachments: sent.map((f) => f.id) });
+      // While a reply runs, Enter queues the message for after it; Ctrl/Cmd+Enter steers (no queue flag). Idle: a normal send.
+      const queue = Airis.sendQueues(store.isRunning(id), opts);
+      await invoke("send_message", { id, message: text, attachments: sent.map((f) => f.id), queue });
       dropQuotes(id, sentIds);
       for (const f of sent) {
         const i = bucket.indexOf(f);
@@ -911,6 +916,162 @@
       sending = false;
     }
   }
+
+  // ---- Message queue panel: held messages above the composer (Relay/API.md, "Message queue"). Rows follow the server's
+  // `queued` order and are redrawn on every change event. A row keeps its DOM node while it stays, so a menu that is open
+  // is not cut off by the redraw. ----
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  function queueIcon(paths, size) {
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("width", size || 16);
+    svg.setAttribute("height", size || 16);
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.4");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    for (const d of paths) {
+      const path = document.createElementNS(SVG_NS, "path");
+      path.setAttribute("d", d);
+      svg.append(path);
+    }
+    return svg;
+  }
+
+  const queueNodes = new Map(); // held message id -> its row node
+  function queueRowNode(convId, row) {
+    let node = queueNodes.get(row.id);
+    if (node) {
+      node.querySelector(".queue-text").textContent = row.label;
+      node.querySelector(".queue-text").title = row.label;
+      return node;
+    }
+    node = el("div", "queue-row");
+    node.dataset.id = row.id;
+    node.setAttribute("role", "listitem");
+    const text = el("span", "queue-text", row.label);
+    text.title = row.label;
+    const steer = el("button", "queue-steer", "Steer");
+    steer.type = "button";
+    steer.title = "Send now into the running reply";
+    steer.prepend(queueIcon(["M4 3v5a2.5 2.5 0 0 0 2.5 2.5H13", "M10.5 8.5 13 11l-2.5 2.5"], 14));
+    steer.addEventListener("click", () => queueAct(convId, row.id, "send"));
+    const del = el("button", "queue-icon-btn");
+    del.type = "button";
+    del.title = "Delete";
+    del.setAttribute("aria-label", "Delete queued message");
+    del.append(queueIcon(["M3 4.5h10", "M6.5 4.5V3h3v1.5", "M4.5 4.5l.6 8.5h5.8l.6-8.5"], 14));
+    del.addEventListener("click", () => queueAct(convId, row.id, "delete"));
+    const more = el("button", "more queue-more", "⋯"); // "more": a press on it does not close its own menu
+    more.type = "button";
+    more.setAttribute("aria-label", "Queued message menu");
+    more.setAttribute("aria-haspopup", "menu");
+    more.setAttribute("aria-expanded", "false");
+    more.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleMenu(more, [
+        { label: "Edit", run: () => queueEdit(convId, row.id) },
+        { label: "Copy", run: () => queueCopy(convId, row.id) },
+      ]);
+    });
+    node.append(queueIcon(["M2.5 4h6.5", "M2.5 8h6.5", "M2.5 12h3.5", "M11.5 9.5v3h2.5"], 16), text, steer, del, more);
+    queueNodes.set(row.id, node);
+    return node;
+  }
+
+  // The held message as the server holds it now (a redraw may have passed), or null when it has gone.
+  function heldMessage(convId, qid) {
+    const c = store.convs.get(convId);
+    return c && Array.isArray(c.queued) ? c.queued.find((h) => h.id === qid) || null : null;
+  }
+
+  function renderQueue() {
+    const c = current();
+    const info = c && !usageOpen ? c : null;
+    const rows = Airis.queueRows(info);
+    const paused = Airis.queuePaused(info);
+    $("queue").hidden = rows.length === 0;
+    $("queue-head").hidden = !paused;
+    $("queue-status").textContent = `Queue paused · ${rows.length} waiting`;
+    const nodes = rows.map((row) => queueRowNode(info.id, row));
+    const live = new Set(rows.map((row) => row.id));
+    for (const [id, node] of queueNodes) {
+      if (!live.has(id)) {
+        node.remove();
+        queueNodes.delete(id);
+      }
+    }
+    const box = $("queue-rows");
+    // Moving a node out of its place drops the focus on it, so the list is rebuilt only when the order changes.
+    if (box.children.length !== nodes.length || nodes.some((node, i) => box.children[i] !== node)) box.replaceChildren(...nodes);
+  }
+
+  // Steer (send now) or Delete one held message. The panel redraws from the server's change event.
+  async function queueAct(convId, qid, action) {
+    showError("");
+    try {
+      if (action === "send") await invoke("send_queued", { id: convId, qid });
+      else await invoke("delete_queued", { id: convId, qid });
+    } catch (e) {
+      showError(e);
+      refreshList(); // the message may have been sent already
+    }
+  }
+
+  // Resume: sends the first held message, which resumes a paused queue.
+  async function queueResume(convId) {
+    const c = store.convs.get(convId);
+    const first = c && Array.isArray(c.queued) && c.queued[0];
+    if (!first) return;
+    await queueAct(convId, first.id, "send");
+  }
+
+  // Edit: takes the message out of the queue and puts its text and files back in the composer of its conversation.
+  async function queueEdit(convId, qid) {
+    const held = heldMessage(convId, qid);
+    if (!held) return refreshList();
+    const open = store.open && store.open.id === convId;
+    const draft = open ? null : drafts.get(convId) || { text: "", files: [], quotes: [] };
+    const count = (open ? files : draft.files).length + (held.attachments || []).length;
+    const problem = Airis.attachmentProblem(count, []);
+    if (problem) return showError(problem); // nothing is taken out of the queue
+    showError("");
+    try {
+      await invoke("delete_queued", { id: convId, qid });
+    } catch (e) {
+      showError(e);
+      return refreshList();
+    }
+    if (open) {
+      $("input").value = Airis.queueEditText($("input").value, held.text);
+      files.push(...Airis.queueEditFiles(held.attachments));
+      grow();
+      renderFiles();
+      $("input").focus();
+    } else {
+      draft.text = Airis.queueEditText(draft.text, held.text);
+      draft.files.push(...Airis.queueEditFiles(held.attachments));
+      drafts.set(convId, draft);
+    }
+    render();
+  }
+
+  async function queueCopy(convId, qid) {
+    const held = heldMessage(convId, qid);
+    if (!held) return refreshList();
+    try {
+      await navigator.clipboard.writeText(Airis.queueCopyText(held));
+    } catch (e) {
+      showError("Couldn't copy.");
+    }
+  }
+
+  $("queue-resume").addEventListener("click", () => {
+    const c = current();
+    if (c) queueResume(c.id);
+  });
 
   // ---- "/" commands: /btw, /fork ----
 
@@ -1791,7 +1952,7 @@
   $("input").addEventListener("keydown", (e) => {
     if (Airis.isSendKey(e)) {
       e.preventDefault();
-      submit();
+      submit({ ctrlKey: e.ctrlKey, metaKey: e.metaKey });
     }
   });
   $("send").addEventListener("click", () => {
