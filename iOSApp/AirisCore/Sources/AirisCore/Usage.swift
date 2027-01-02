@@ -86,45 +86,48 @@ public func usagePercentText(_ percent: Double) -> String {
     "\(Int(clampPercent(percent).rounded()))% used"
 }
 
-/// Based on Korea time (UTC+9). Within one day it shows a relative time (e.g. "Resets in 3 h 12 min"); otherwise the date and time.
-public func resetText(now: Int64, at: Int64) -> String {
-    let left = at - now
-    let minute: Int64 = 60_000, day: Int64 = 86_400_000
-    if left <= minute { return "Resets soon" }
-    if left < day {
-        let minutes = left / minute
-        let hours = minutes / 60, rest = minutes % 60
-        if hours == 0 { return "Resets in \(rest) min" }
-        if rest == 0 { return "Resets in \(hours) h" }
-        return "Resets in \(hours) h \(rest) min"
+private let monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+/// "Resets 22:00 · in 1h 29m" in the device's time zone. The date comes first when the reset is not today
+/// ("Resets Jan 8 at 10:14 · in 6d 12h"), and with the year when it is another year.
+public func resetLabel(now: Int64, at: Int64, timeZone: TimeZone = .current) -> String {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = timeZone
+    let reset = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: Date(timeIntervalSince1970: Double(at) / 1000))
+    let today = calendar.dateComponents([.year, .month, .day], from: Date(timeIntervalSince1970: Double(now) / 1000))
+    let year = reset.year ?? 0, month = reset.month ?? 1, day = reset.day ?? 1
+    let time = "\(pad2(reset.hour ?? 0)):\(pad2(reset.minute ?? 0))"
+    let whenText: String
+    if year == today.year && month == today.month && day == today.day {
+        whenText = time
+    } else {
+        let date = "\(monthNames[month - 1]) \(day)"
+        whenText = (year == today.year ? date : "\(date), \(year)") + " at \(time)"
     }
-    let t = civil(at + 9 * 3_600_000)
-    let year = t.year == civil(now + 9 * 3_600_000).year ? "" : "/\(t.year)"
-    return "Resets \(t.month)/\(t.day)\(year) \(pad(t.hour)):\(pad(t.minute))"
+    return "Resets \(whenText) · \(remainingLabel(left: at - now))"
 }
 
-private func pad(_ n: Int64) -> String { n < 10 ? "0\(n)" : "\(n)" }
-
-private func floorDiv(_ a: Int64, _ b: Int64) -> Int64 {
-    let q = a / b
-    return (a % b != 0 && (a < 0) != (b < 0)) ? q - 1 : q
+/// "in 1h 29m", "in 6d 12h", "in <1m"; "Resetting…" once the time has passed.
+public func remainingLabel(left: Int64) -> String {
+    if left <= 0 { return "Resetting…" }
+    let minute: Int64 = 60_000
+    if left < minute { return "in <1m" }
+    let minutes = left / minute
+    let days = minutes / (24 * 60), hours = minutes % (24 * 60) / 60, rest = minutes % 60
+    if days > 0 { return hours == 0 ? "in \(days)d" : "in \(days)d \(hours)h" }
+    if hours > 0 { return rest == 0 ? "in \(hours)h" : "in \(hours)h \(rest)m" }
+    return "in \(rest)m"
 }
 
-/// Milliseconds to calendar values. The date is computed by inverting days-from-civil (Howard Hinnant).
-private func civil(_ ms: Int64) -> (year: Int64, month: Int64, day: Int64, hour: Int64, minute: Int64) {
-    let secs = floorDiv(ms, 1000)
-    let days = floorDiv(secs, 86_400)
-    let rem = secs - days * 86_400
-    let z = days + 719_468
-    let era = floorDiv(z, 146_097)
-    let doe = z - era * 146_097
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
-    let mp = (5 * doy + 2) / 153
-    let day = doy - (153 * mp + 2) / 5 + 1
-    let month = mp < 10 ? mp + 3 : mp - 9
-    let year = yoe + era * 400 + (month <= 2 ? 1 : 0)
-    return (year, month, day, rem / 3600, rem % 3600 / 60)
+private func pad2(_ n: Int) -> String { n < 10 ? "0\(n)" : "\(n)" }
+
+/// The server sends limit names in Korean; show them in English. Suffixes such as " · Opus" are kept.
+public func englishLimitName(_ name: String) -> String {
+    name.replacingOccurrences(of: "5시간", with: "5-hour").replacingOccurrences(of: "주간", with: "Weekly")
+}
+
+public func englishServerText(_ text: String) -> String {
+    text.replacingOccurrences(of: "로그인이 필요합니다.", with: "Login required.")
 }
 
 public struct UsageRow: Equatable, Sendable {
@@ -132,7 +135,8 @@ public struct UsageRow: Equatable, Sendable {
     public var percent: Double
     public var percentText: String
     public var level: UsageLevel
-    public var reset: String?
+    /// Unix milliseconds; the view formats it against the current time so it keeps counting down.
+    public var resetsAt: Int64?
 }
 
 /// One card to draw on screen. If the request failed, only \`error\` is filled.
@@ -144,20 +148,20 @@ public struct UsageCard: Equatable, Sendable {
     public var rows: [UsageRow]
 }
 
-public func usageCards(_ response: UsageResponse, now: Int64) -> [UsageCard] {
+public func usageCards(_ response: UsageResponse) -> [UsageCard] {
     response.providers.map { p in
         let engine = Engine(rawValue: p.engine)
         let rows: [UsageRow] = p.ok ? p.limits.map { l in
             let percent = clampPercent(l.usedPercent)
             return UsageRow(
-                name: l.name,
+                name: englishLimitName(l.name),
                 percent: percent,
                 percentText: usagePercentText(percent),
                 level: UsageLevel(percent: percent),
-                reset: l.resetsAt.map { resetText(now: now, at: $0) }
+                resetsAt: l.resetsAt
             )
         } : []
-        let error: String? = p.ok ? nil : ((p.error?.isEmpty == false) ? p.error : "Could not load usage.")
+        let error: String? = p.ok ? nil : (p.error.flatMap { $0.isEmpty ? nil : englishServerText($0) } ?? "Could not load usage.")
         let plan = (p.plan?.isEmpty == false) ? p.plan : nil
         return UsageCard(engine: engine, name: engine?.label ?? p.engine, plan: plan, error: error, rows: rows)
     }
@@ -195,11 +199,16 @@ public struct UsageBar: Equatable, Sendable {
     public var percent: Double?
 }
 
+/// Bars for the engines the server reports in its usage, in engine order. Grok has a bar only when the server reports it.
 public func usageBars(_ response: UsageResponse) -> [UsageBar] {
-    Engine.allCases.map { engine in
-        let provider = response.providers.first { $0.engine == engine.rawValue }
-        guard let provider, provider.ok else { return UsageBar(engine: engine, percent: nil) }
-        let top = provider.limits.map { clampPercent($0.usedPercent) }.max()
+    Engine.allCases.compactMap { engine in
+        guard let provider = response.providers.first(where: { $0.engine == engine.rawValue }) else { return nil }
+        let top = provider.ok ? provider.limits.map { clampPercent($0.usedPercent) }.max() : nil
         return UsageBar(engine: engine, percent: top)
     }
+}
+
+/// Bars shown before the usage loads, or when it fails: Claude and Codex without a percent.
+public func placeholderBars() -> [UsageBar] {
+    [Engine.claude, Engine.codex].map { UsageBar(engine: $0, percent: nil) }
 }

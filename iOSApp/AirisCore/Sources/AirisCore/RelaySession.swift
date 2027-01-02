@@ -193,7 +193,7 @@ public final class RelaySession {
         Task {
             let next: UsageState
             do {
-                next = .ready(usageCards(try await api.usage(refresh: refresh), now: now()))
+                next = .ready(usageCards(try await api.usage(refresh: refresh)))
             } catch is CancellationError {
                 return
             } catch {
@@ -215,7 +215,7 @@ public final class RelaySession {
             } catch is CancellationError {
                 return
             } catch {
-                next = Engine.allCases.map { UsageBar(engine: $0, percent: nil) }
+                next = placeholderBars()
             }
             guard generation == self.generation else { return }
             bars = next

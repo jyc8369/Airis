@@ -81,6 +81,20 @@ data class ModelOption(val id: String, val label: String = id, val efforts: List
 
 typealias ModelCatalog = Map<Engine, List<ModelOption>>
 
+/**
+ * Engines to offer in the pickers. Grok is offered only when the server's models list includes it.
+ * Before that list arrives (or on a server without one), only Claude and Codex are offered.
+ */
+fun offeredEngines(models: ModelCatalog): List<Engine> =
+    if (models.isEmpty()) listOf(Engine.CLAUDE, Engine.CODEX) else Engine.entries.filter { it in models }
+
+/** The engine a new chat starts with: the saved one when offered, else Claude, else the first offered one. */
+fun defaultEngine(saved: Engine, offered: List<Engine>): Engine = when {
+    saved in offered -> saved
+    Engine.CLAUDE in offered -> Engine.CLAUDE
+    else -> offered.firstOrNull() ?: saved
+}
+
 @Serializable
 enum class Role {
     @SerialName("user") USER,

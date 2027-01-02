@@ -84,7 +84,8 @@ struct ConversationListView: View {
             UsageView()
         }
         .sheet(isPresented: $creating) {
-            EngineSheet(title: "New chat", confirm: "Start", engine: .claude) { engine, chosen, effort in
+            EngineSheet(title: "New chat", confirm: "Start",
+                        engine: defaultEngine(saved: .claude, offered: offeredEngines(session.models))) { engine, chosen, effort in
                 session.create(engine: engine, model: chosen, effort: effort)
             }
         }

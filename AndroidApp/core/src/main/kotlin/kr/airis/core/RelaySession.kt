@@ -174,7 +174,7 @@ class RelaySession(
         mutable.update { it.copy(usage = UsageState.Loading) }
         scope.launch(requests) {
             val next = try {
-                UsageState.Ready(usageCards(api.usage(refresh), now()))
+                UsageState.Ready(usageCards(api.usage(refresh)))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

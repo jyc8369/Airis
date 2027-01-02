@@ -20,15 +20,19 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import kr.airis.core.UsageCard
 import kr.airis.core.UsageLevel
 import kr.airis.core.UsageRow
 import kr.airis.core.UsageState
+import kr.airis.core.resetLabel
 
 private val Warn = Color(0xFFFBBF24)
 
@@ -40,6 +44,13 @@ private fun UsageLevel.tint(base: Color) = when (this) {
 
 @Composable
 fun UsageScreen(state: UsageState, onBack: () -> Unit, onRefresh: () -> Unit) {
+    // Re-read the clock every 10 seconds so the remaining time counts down while the screen is open.
+    val now by produceState(System.currentTimeMillis()) {
+        while (true) {
+            delay(10_000)
+            value = System.currentTimeMillis()
+        }
+    }
     Column(Modifier.fillMaxSize()) {
         TopBar("Usage", onBack = onBack) { IconAction(Icons.Refresh, "Refresh", onRefresh) }
         when (state) {
@@ -52,7 +63,7 @@ fun UsageScreen(state: UsageState, onBack: () -> Unit, onRefresh: () -> Unit) {
                 contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(state.cards, key = { it.name }) { UsageCardView(it) }
+                items(state.cards, key = { it.name }) { UsageCardView(it, now) }
             }
         }
     }
@@ -66,7 +77,7 @@ private fun Message(text: String, color: Color) {
 }
 
 @Composable
-private fun UsageCardView(card: UsageCard) {
+private fun UsageCardView(card: UsageCard, now: Long) {
     val base = card.engine?.color ?: Dim
     Column(
         Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Surface1).padding(16.dp),
@@ -83,12 +94,12 @@ private fun UsageCardView(card: UsageCard) {
         card.error?.let {
             Text(it, Modifier.padding(top = 10.dp), color = ErrorRed, style = MaterialTheme.typography.bodyMedium)
         }
-        card.rows.forEach { UsageRowView(it, base) }
+        card.rows.forEach { UsageRowView(it, base, now) }
     }
 }
 
 @Composable
-private fun UsageRowView(row: UsageRow, base: Color) {
+private fun UsageRowView(row: UsageRow, base: Color, now: Long) {
     val tint = row.level.tint(base)
     Column(Modifier.fillMaxWidth().padding(top = 14.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -101,6 +112,6 @@ private fun UsageRowView(row: UsageRow, base: Color) {
             color = tint,
             trackColor = Surface2,
         )
-        row.reset?.let { Text(it, color = Dim, style = MaterialTheme.typography.bodySmall) }
+        row.resetsAt?.let { Text(resetLabel(now, it), color = Dim, style = MaterialTheme.typography.bodySmall) }
     }
 }

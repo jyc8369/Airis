@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import kr.airis.core.Engine
 import kr.airis.core.Link
 import kr.airis.core.ModelCatalog
+import kr.airis.core.offeredEngines
 
 @Composable
 fun TopBar(title: String, onBack: (() -> Unit)? = null, subtitle: String? = null, actions: @Composable RowScope.() -> Unit = {}) {
@@ -130,13 +131,16 @@ fun EnginePicker(
     var effort by remember { mutableStateOf(initialEffort) }
     val options = models[engine].orEmpty()
     val chosen = options.find { it.id == model }
+    // Offered engines, plus the conversation's own engine so that an existing Grok chat still shows its choice.
+    val offered = offeredEngines(models)
+    val engines = Engine.entries.filter { it in offered || it == initial }
 
     Column(
         Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(title, style = MaterialTheme.typography.titleLarge)
-        Engine.entries.forEach {
+        engines.forEach {
             Row(
                 Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
                     .background(if (it == engine) Surface2 else Surface1)
