@@ -489,6 +489,81 @@ async fn open_link(app: AppHandle, url: String) -> Result<(), String> {
         .map_err(|_| "Couldn't open the address.".to_string())
 }
 
+/// Which title bar the screen draws: "windows" (a bar in the screen with the window buttons), "macos" (a bar in the screen,
+/// the native traffic lights stay on the left), or "native" (the OS title bar). Debug builds on other systems can imitate the
+/// first two with AIRIS_TITLEBAR (the e2e test uses it).
+fn titlebar_kind() -> &'static str {
+    if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(debug_assertions) {
+        match std::env::var("AIRIS_TITLEBAR").as_deref() {
+            Ok("windows") => "windows",
+            Ok("macos") => "macos",
+            _ => "native",
+        }
+    } else {
+        "native"
+    }
+}
+
+/// The screen asks once at startup. "native" means it draws no bar.
+#[tauri::command]
+async fn titlebar() -> &'static str {
+    titlebar_kind()
+}
+
+/// `maximized` picks the restore icon. `fullscreen` is for macOS, where the traffic lights are hidden and need no left padding.
+#[derive(Serialize, Clone)]
+struct WindowState {
+    maximized: bool,
+    fullscreen: bool,
+}
+
+impl WindowState {
+    fn of(window: &tauri::Window) -> Self {
+        Self {
+            maximized: window.is_maximized().unwrap_or(false),
+            fullscreen: window.is_fullscreen().unwrap_or(false),
+        }
+    }
+}
+
+#[tauri::command]
+async fn window_state(window: tauri::Window) -> WindowState {
+    WindowState::of(&window)
+}
+
+/// Title bar buttons. Each acts on the window that sent the request.
+#[tauri::command]
+async fn window_minimize(window: tauri::Window) -> Result<(), String> {
+    window
+        .minimize()
+        .map_err(|_| "Couldn't minimize the window.".to_string())
+}
+
+#[tauri::command]
+async fn window_toggle_maximize(window: tauri::Window) -> Result<(), String> {
+    let maximized = window
+        .is_maximized()
+        .map_err(|_| "Couldn't change the window size.".to_string())?;
+    let result = if maximized {
+        window.unmaximize()
+    } else {
+        window.maximize()
+    };
+    result.map_err(|_| "Couldn't change the window size.".to_string())
+}
+
+/// Same as the OS close button: the close request runs as usual, so closing behaves the same.
+#[tauri::command]
+async fn window_close(window: tauri::Window) -> Result<(), String> {
+    window
+        .close()
+        .map_err(|_| "Couldn't close the window.".to_string())
+}
+
 /// Registers the app ID used for notifications under the current user, so notifications show even for an exe that is not installed.
 #[cfg(windows)]
 fn register_notification_id() {
@@ -512,6 +587,10 @@ fn main() {
         .manage(update::Updates::default())
         // When a file is dropped on the window, show it on screen. The actual reading is done by Rust.
         .on_window_event(|window, event| {
+            // The maximize button's icon and the macOS padding follow the window size (also for Win+arrow and double-click).
+            if let WindowEvent::Resized(_) = event {
+                let _ = window.emit("window-state", WindowState::of(window));
+            }
             if let WindowEvent::DragDrop(drop) = event {
                 match drop {
                     DragDropEvent::Drop { paths, .. } => {
@@ -539,7 +618,8 @@ fn main() {
                 update::startup(&handle);
                 let _ = update::check(handle.clone(), true, true).await;
             });
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            let kind = titlebar_kind();
+            let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Airis")
                 .inner_size(1100.0, 760.0)
                 .min_inner_size(640.0, 440.0)
@@ -547,7 +627,21 @@ fn main() {
                 .background_color(tauri::window::Color(25, 25, 25, 255))
                 // Never moves the app outside the screen.
                 .on_navigation(|url| url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost"))
-                .build()?;
+                // The shadow stays on. For an undecorated window, tao keeps it and the window can still be resized from its edges.
+                .shadow(true);
+            // The screen draws the bar on Windows. On macOS the native traffic lights stay, so the window keeps its decorations.
+            if kind == "windows" || (kind == "macos" && !cfg!(target_os = "macos")) {
+                window = window.decorations(false);
+            }
+            #[cfg(target_os = "macos")]
+            {
+                if kind == "macos" {
+                    window = window
+                        .title_bar_style(tauri::TitleBarStyle::Overlay)
+                        .hidden_title(true);
+                }
+            }
+            window.build()?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -578,6 +672,11 @@ fn main() {
             update_status,
             check_update,
             apply_update,
+            titlebar,
+            window_state,
+            window_minimize,
+            window_toggle_maximize,
+            window_close,
             docs::docs_status,
             docs::docs_sync,
             docs::docs_list,

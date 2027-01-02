@@ -7,6 +7,23 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<!-- Custom title bar (Windows and macOS builds; titlebar.js shows it). Native builds keep the OS bar and leave it hidden. -->
+<div id="titlebar" class="titlebar" data-tauri-drag-region="deep" hidden>
+  <span class="tb-title"><img class="tb-icon" src="icon.png" alt="">Airis</span>
+  <div id="tb-controls" class="tb-controls">
+    <button id="tb-min" class="tb-btn" type="button" aria-label="Minimize" title="Minimize">
+      <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M0 5.5h10"/></svg>
+    </button>
+    <button id="tb-max" class="tb-btn" type="button" aria-label="Maximize" title="Maximize">
+      <svg class="icon-max" viewBox="0 0 10 10" aria-hidden="true"><rect x="0.5" y="0.5" width="9" height="9"/></svg>
+      <svg class="icon-restore" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 0.5h7v7"/><rect x="0.5" y="2.5" width="7" height="7"/></svg>
+    </button>
+    <button id="tb-close" class="tb-btn tb-close" type="button" aria-label="Close" title="Close">
+      <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M0.5 0.5l9 9M9.5 0.5l-9 9"/></svg>
+    </button>
+  </div>
+</div>
+<div id="app">
 <aside id="sidebar">
   <button id="new-chat" type="button">＋ New chat <kbd id="new-kbd">Ctrl N</kbd></button>
   <nav id="sessions" aria-label="Conversations"></nav>
@@ -138,13 +155,15 @@
     <div id="docs-placeholder" class="docs-empty">Pick a doc.</div>
   </div>
 </aside>
+</div>
 
 <div id="menu" class="menu" role="menu" hidden></div>
 
 <dialog id="api-block" role="alertdialog" aria-labelledby="api-block-title">
-  <h2 id="api-block-title">Unavailable</h2>
+  <h2 id="api-block-title" data-tauri-drag-region>Unavailable</h2>
   <p id="api-block-text" class="api-block-text"></p>
   <div class="actions">
+    <button type="button" id="api-block-close">Close</button>
     <button type="button" id="api-block-settings">Open settings</button>
     <button type="button" id="api-block-retry" class="primary">Retry</button>
   </div>
@@ -219,6 +238,7 @@
 <script src="state.js"></script>
 <script src="graph.js"></script>
 <script src="docs.js"></script>
+<script src="titlebar.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -3,7 +3,7 @@
 
     cargo build -p airis && xvfb-run -a python3 tools/e2e.py [screenshot folder]
 """
-import base64, json, os, pathlib, subprocess, sys, tempfile, time, urllib.request
+import base64, json, os, pathlib, shutil, subprocess, sys, tempfile, time, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 APP = pathlib.Path(os.environ.get("AIRIS_APP") or ROOT / "target" / "debug" / "Airis")  # AIRIS_APP: a binary built elsewhere
@@ -73,6 +73,89 @@ def key(code, **extra):
        {"code": code, **extra})
 
 
+def titlebar_check(kind, height):
+    """Runs the app in its own WebDriver session with the title bar imitation AIRIS_TITLEBAR=kind, and checks the bar.
+    Windows: the window buttons work (needs the openbox window manager, started by the caller). macOS: no buttons."""
+    global DRIVER, sid
+    home2 = tempfile.mkdtemp()
+    os.makedirs(home2 + "/config/dev.airis.desktop")  # the app's settings folder on Linux
+    with open(home2 + "/config/dev.airis.desktop/config.json", "w") as f:
+        json.dump({"server": server}, f)
+    env2 = {**env, "HOME": home2, "XDG_CONFIG_HOME": home2 + "/config", "XDG_DATA_HOME": home2 + "/data", "AIRIS_TITLEBAR": kind}
+    DRIVER = "http://127.0.0.1:4556"
+    drv = subprocess.Popen(["WebKitWebDriver", "--port=4556"], env=env2, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        time.sleep(1)
+        sid = wd("POST", "/session", {"capabilities": {"alwaysMatch": {
+            "webkitgtk:browserOptions": {"binary": str(APP), "args": ["--automation"]}}}})["sessionId"]
+        wait("document.getElementById('conn').textContent.includes('Connected')", f"{kind}: connected with the saved server")
+        wait(f"document.documentElement.dataset.titlebar === '{kind}' && !document.getElementById('titlebar').hidden", f"{kind}: custom title bar shown")
+        wait(f"Math.abs(document.getElementById('titlebar').getBoundingClientRect().height - {height}) < 0.5", f"{kind}: bar is {height}px tall")
+        wait("document.querySelector('#titlebar .tb-title').textContent === 'Airis' && document.querySelector('#titlebar .tb-icon').naturalWidth === 32",
+             f"{kind}: bar shows the icon and the name")
+        wait("(app => Math.abs(app.getBoundingClientRect().top - document.getElementById('titlebar').getBoundingClientRect().bottom) < 0.5"
+             " && Math.abs(app.getBoundingClientRect().bottom - innerHeight) < 0.5)(document.getElementById('app'))",
+             f"{kind}: content fills the window below the bar")
+        wait("document.documentElement.scrollHeight <= innerHeight && document.documentElement.scrollWidth <= innerWidth", f"{kind}: no overflow")
+        wait("(t => parseFloat(getComputedStyle(t).paddingLeft) === (document.documentElement.dataset.titlebar === 'macos' ? 78 : 12))(document.querySelector('#titlebar .tb-title'))",
+             f"{kind}: name starts after the traffic lights (macOS) or at 12px")
+        if kind == "windows":
+            wait("!document.getElementById('tb-controls').hidden && document.querySelectorAll('#tb-controls .tb-btn').length === 3"
+                 " && [...document.querySelectorAll('#tb-controls .tb-btn')].every(b => Math.abs(b.getBoundingClientRect().width - 46) < 0.5)",
+                 "windows: three buttons, 46px wide")
+            wait("Math.abs(document.getElementById('tb-close').getBoundingClientRect().right - innerWidth) < 1", "windows: buttons at the right edge")
+            shot("titlebar-windows")
+            js("document.getElementById('tb-max').click()")
+            wait("document.documentElement.classList.contains('maximized') && document.getElementById('tb-max').getAttribute('aria-label') === 'Restore'",
+                 "windows: maximize button shows the restore icon", 20)
+            wait("Math.abs(innerWidth - window.screen.availWidth) < 2", "windows: window covers the screen", 20)
+            shot("titlebar-windows-maximized")
+            js("document.getElementById('tb-max').click()")
+            wait("!document.documentElement.classList.contains('maximized') && document.getElementById('tb-max').getAttribute('aria-label') === 'Maximize'",
+                 "windows: restore brings the maximize icon back", 20)
+        else:
+            wait("document.getElementById('tb-controls').hidden", "macos: no window buttons (native traffic lights)")
+            shot("titlebar-macos")
+        # The conversation pane overlays on a narrow window and starts under the bar, not over it
+        js("document.getElementById('docs-toggle').click()")
+        wait("!document.getElementById('docs-pane').hidden", f"{kind}: docs pane opens")
+        wd("POST", f"/session/{sid}/window/rect", {"width": 700, "height": 760})
+        wait("getComputedStyle(document.getElementById('docs-pane')).position === 'fixed'"
+             " && Math.abs(document.getElementById('docs-pane').getBoundingClientRect().top - document.getElementById('titlebar').getBoundingClientRect().bottom) < 0.5",
+             f"{kind}: narrow overlay starts under the bar")
+        shot(f"titlebar-{kind}-narrow")
+        wd("POST", f"/session/{sid}/window/rect", {"width": 1100, "height": 760})
+        wait("getComputedStyle(document.getElementById('docs-pane')).position === 'relative'", f"{kind}: wide window: side by side again")
+        js("document.getElementById('docs-toggle').click()")
+        # A dialog covers the bar; closing the dialog gives the bar back
+        js("document.getElementById('open-settings').click()")
+        wait("document.getElementById('settings').open", f"{kind}: settings open")
+        js("document.getElementById('settings-cancel').click()")
+        wait("!document.getElementById('settings').open", f"{kind}: dialog closed, bar usable again")
+        if kind == "windows":
+            js("document.getElementById('tb-close').click()")
+            end = time.time() + 20
+            while time.time() < end:
+                try:
+                    wd("GET", f"/session/{sid}/window/handles")
+                except Exception:
+                    break  # the session is gone with the window
+                time.sleep(.3)
+            else:
+                raise SystemExit("FAIL windows: the close button did not close the window")
+            print("ok   windows: close button closes the window")
+            sid = None
+    finally:
+        if sid:
+            try:
+                wd("DELETE", f"/session/{sid}")
+            except Exception:
+                pass
+            sid = None
+        drv.kill()
+        drv.wait()
+
+
 relay = subprocess.Popen([sys.executable, str(ROOT / "tools/fake_relay.py"), "--port", "0"],
                          stdout=subprocess.PIPE, text=True)
 server = relay.stdout.readline().strip()
@@ -92,8 +175,10 @@ try:
     js("document.getElementById('server').value=arguments[0];"
        "document.getElementById('settings-form').requestSubmit()", server)
     wait("document.getElementById('conn').textContent.includes('Connected')", "connected after save")
+    # Linux keeps the OS title bar (the custom bar is only for Windows and macOS, or the AIRIS_TITLEBAR imitation below)
+    wait("document.getElementById('titlebar').hidden && !document.documentElement.dataset.titlebar", "Linux: OS title bar kept, no custom bar")
     # Update banner: downloads and verifies the new version 9.9.9 and shows the "restart" button. On Linux the files are not actually replaced, so a notice appears.
-    wait("document.getElementById('update-current').textContent === '0.1.17'", "Settings shows current version 0.1.17")
+    wait("document.getElementById('update-current').textContent === '0.1.18'", "Settings shows current version 0.1.18")
     wait("!document.getElementById('update-band').hidden && document.getElementById('update-apply').textContent === 'Restart to update to 9.9.9'", "update band: restart button for the new version")
     js("document.getElementById('update-apply').click()")
     wait("document.getElementById('update-band-text').textContent.includes('This operating system does not update automatically.')", "failed restart is explained in the band")
@@ -472,6 +557,21 @@ try:
     wait("document.getElementById('docs-status').textContent.includes('Synced just now')", "fetched again after reconnecting")
     csp = js("try { eval('1'); return 'eval-allowed' } catch (e) { return 'blocked' }")
     print("CSP eval:", csp)
+    # Custom title bar: Windows and macOS variants, each in its own window. The window manager is needed for maximize.
+    wd("DELETE", f"/session/{sid}")
+    sid = None
+    driver.kill()
+    driver.wait()
+    if not shutil.which("openbox"):
+        raise SystemExit("FAIL needs the openbox window manager (apt install openbox) for the maximize check")
+    wm = subprocess.Popen(["openbox"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(1)
+    try:
+        titlebar_check("windows", 32)
+        titlebar_check("macos", 38)
+    finally:
+        wm.kill()
+        wm.wait()
     print("screenshots:", SHOTS)
 finally:
     if sid:

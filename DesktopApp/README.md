@@ -34,7 +34,7 @@ When a task finishes while the window is not in front, an OS notification appear
 ```sh
 cargo test -p airis-core
 node --test tests/state.test.js
-# Full Linux test run (needs webkit2gtk-driver and xvfb)
+# Full Linux test run (needs webkit2gtk-driver, xvfb and openbox; openbox is the window manager for the title bar maximize check)
 cargo build -p airis && xvfb-run -a python3 tools/e2e.py /tmp/shots
 ```
 

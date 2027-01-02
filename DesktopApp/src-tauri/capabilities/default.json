@@ -1,6 +1,11 @@
 {
   "identifier": "default",
-  "description": "This window only adds event listening. Everything else goes through app commands.",
+  "description": "This window only adds event listening and the title bar's drag region. Everything else goes through app commands.",
   "windows": ["main"],
-  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize"
+  ]
 }

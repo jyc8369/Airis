@@ -8,17 +8,38 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; }
+/* Everything under the title bar (the sidebar, the conversation and the side panes) */
+#app { flex: 1 1 0; min-height: 0; display: flex; }
 body {
-  display: flex; background: var(--bg); color: var(--text); overflow: hidden;
+  display: flex; flex-direction: column; background: var(--bg); color: var(--text); overflow: hidden;
   font: 14px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", sans-serif;
 }
 button, input, select, textarea { font: inherit; color: inherit; }
+/* Custom title bar (Windows and macOS builds; titlebar.js shows it). Native builds have none, so the height is 0. */
+:root { --titlebar-h: 0px; }
+html[data-titlebar] { --titlebar-h: 32px; }
+html[data-titlebar="macos"] { --titlebar-h: 38px; }
 button { background: none; border: 0; border-radius: 8px; padding: 4px 10px; cursor: pointer; }
 button:hover { background: var(--hover); }
 input, select { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
 :focus-visible { outline: 1px solid var(--claude); outline-offset: 1px; }
 .primary { background: var(--claude); color: #140a06; font-weight: 600; }
 .primary:hover { background: #e58a6b; }
+
+#titlebar { flex: none; height: var(--titlebar-h); display: flex; justify-content: space-between; align-items: stretch; background: var(--side); border-bottom: 1px solid var(--line); color: var(--dim); font-size: 12px; user-select: none; -webkit-user-select: none; }
+.tb-title { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 12px; white-space: nowrap; overflow: hidden; }
+.tb-icon { width: 16px; height: 16px; flex: none; }
+/* The native traffic lights sit on the left on macOS, so the name starts after them (not needed in full screen) */
+html[data-titlebar="macos"] .tb-title { padding-left: 78px; }
+html[data-titlebar="macos"].fullscreen .tb-title { padding-left: 12px; }
+.tb-controls { display: flex; flex: none; }
+.tb-btn { width: 46px; height: 100%; padding: 0; border-radius: 0; display: grid; place-items: center; color: var(--text); }
+.tb-btn svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1; }
+.tb-btn:hover { background: var(--hover); }
+.tb-close:hover { background: #e81123; color: #fff; }
+#tb-max .icon-restore { display: none; }
+html.maximized #tb-max .icon-max { display: none; }
+html.maximized #tb-max .icon-restore { display: block; }
 
 #sidebar { width: 250px; flex: none; display: flex; flex-direction: column; background: var(--side); border-right: 1px solid var(--line); }
 #new-chat { margin: 10px; padding: 8px 12px; border: 1px solid var(--line); text-align: left; display: flex; justify-content: space-between; }
@@ -384,6 +405,6 @@ dialog { width: 460px; max-width: calc(100vw - 32px); }
 #side-input:disabled { color: var(--dim); }
 
 @media (max-width: 899px) {
-  .side { position: fixed; top: 0; right: 0; bottom: 0; width: min(420px, 100vw) !important; z-index: 12; box-shadow: -12px 0 40px #000a; }
+  .side { position: fixed; top: var(--titlebar-h); right: 0; bottom: 0; width: min(420px, 100vw) !important; z-index: 12; box-shadow: -12px 0 40px #000a; }
   .side-split { display: none; }
 }

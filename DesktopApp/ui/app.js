@@ -936,6 +936,8 @@
 
   $("api-block").addEventListener("cancel", (e) => e.preventDefault()); // Esc does not close it either
   $("api-block-retry").addEventListener("click", () => connect());
+  // Esc is blocked here, and a modal dialog also blocks the title bar's buttons, so this is the way to close the window.
+  $("api-block-close").addEventListener("click", () => invoke("window_close").catch(showError));
   $("api-block-settings").addEventListener("click", () => {
     $("api-block").close();
     openSettings();
