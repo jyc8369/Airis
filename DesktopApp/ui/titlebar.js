@@ -1,4 +1,4 @@
-// Title bar for every platform: the name, the Chat and Docs tabs (app.js wires them), and on Windows the window buttons.
+// Title bar for every platform: the name, the Chat, Docs and Agents tabs (app.js wires them), and on Windows the window buttons.
 // Rust decides the kind (titlebar_kind in src-tauri/src/main.rs). "native" keeps the OS title bar and this bar shows only the tabs.
 (() => {
   "use strict";

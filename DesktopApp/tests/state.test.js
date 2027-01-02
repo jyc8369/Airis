@@ -41,6 +41,23 @@ test("답 기록이 오면 흘러온 글을 지우고 중복 기록은 넣지 �
   assert.deepEqual([s.open.entries.length, s.open.partial, s.open.status], [2, "", null]);
 });
 
+test("assistant attachments survive live messages and history, including file-only replies", () => {
+  const s = createStore();
+  const attachments = [{ id: "a", name: "reply.png", size: 74 }, { id: "b", name: "reply.txt", size: 20 }];
+  const replies = [
+    { ...entry(2, "assistant"), attachments },
+    { ...entry(3, "assistant"), text: "", attachments },
+  ];
+  s.finishLoad(s.beginLoad(1), snap({ partial: "stream", status: "Thinking" }));
+  for (const reply of replies) s.apply({ n: 10 + reply.seq, id: 1, type: "message", entry: reply });
+  assert.deepEqual(s.open.entries, replies);
+  assert.equal(s.open.partial, "");
+  assert.equal(s.open.status, null);
+  s.close();
+  s.finishLoad(s.beginLoad(1), snap({ entries: replies, cursor: 13 }));
+  assert.deepEqual(s.open.entries, replies);
+});
+
 test("목록: 진행 중과 최근, 지운 대화는 되살아나지 않는다", () => {
   const s = createStore();
   s.setList([info(1, { state: "queued" }), info(2), info(3)]);
@@ -75,7 +92,7 @@ test("모델과 추론은 목록에서만 고른다", () => {
   const picked = choices(catalog, "claude", "a", "low");
   assert.deepEqual([values(picked.efforts), picked.model, picked.effort], [["", "low"], "a", "low"]);
   assert.equal(choices(catalog, "claude", "a", "max").effort, "");
-  assert.deepEqual(values(choices(catalog, "grok", "a", "low").models), [""]);
+  assert.deepEqual(values(choices(catalog, "legacy", "a", "low").models), [""]);
 });
 
 test("API 버전이 맞지 않으면 어느 쪽을 고칠지 말한다", () => {
@@ -115,7 +132,7 @@ test("컨텍스트 상세는 서버가 준 값만 보인다", () => {
   const withWindow = S.contextRows({ engine: "claude", context: { used: 84000, window: 200000, compactions: 1, updated: 0 } }, {});
   assert.deepEqual(withWindow.map((r) => r[0]), ["Tokens used", "Context window", "Tokens left", "Engine", "Model", "Compactions"]);
   assert.equal(withWindow.find((r) => r[0] === "Tokens left")[1], "116,000");
-  const bare = S.contextRows({ engine: "grok", context: { used: 5, window: null, compactions: 0, updated: 0 } }, {});
+  const bare = S.contextRows({ engine: "legacy", context: { used: 5, window: null, compactions: 0, updated: 0 } }, {});
   assert.deepEqual(bare.map((r) => r[0]), ["Tokens used", "Engine", "Model", "Compactions"]);
   assert.deepEqual(S.contextRows({ engine: "claude", context: null }, {}), []);
 });
@@ -157,6 +174,20 @@ test("입력창 / 명령은 이름이 맞을 때만 명령이다", () => {
   assert.equal(S.parseSlash("안녕 /btw"), null);
 });
 
+
+test("slash suggestions match only a single command prefix", () => {
+  assert.deepEqual(S.slashMatches("/", false, false), ["btw", "fork"]);
+  assert.deepEqual(S.slashMatches("/", true, false), ["btw", "fork", "compact"]);
+  assert.deepEqual(S.slashMatches("/f", true, false), ["fork"]);
+  assert.deepEqual(S.slashMatches("/btw", false, false), ["btw"]);
+  for (const text of [" /", "/unknown", "/btw ", "/btw arg", "/b\n", "hello /"]) {
+    assert.deepEqual(S.slashMatches(text, true, false), []);
+  }
+  assert.deepEqual(S.slashMatches("/", true, true), []);
+  assert.equal(S.parseSlash("/compact"), null);
+  assert.deepEqual(S.parseSlash("/compact ", true), { name: "compact", arg: "" });
+  assert.equal(S.parseSlash("/compact arg", true), null);
+});
 
 test("곁대화 탭은 원본 대화별로 나뉘고 이어 묻기 문답은 끝난 것만 든다", () => {
   const side = S.createSide();
@@ -413,7 +444,7 @@ test("목록 줄: 엔진, 돌기와 대기 중이면 경과 시간, 끝났으면
   const running = { engine: "claude", state: "running", updated: 0, agents: [{ state: "running" }, { state: "done" }] };
   assert.equal(S.sessionLine(running, now, now - 42000), "Claude · Running 42s · 1 sub-agents");
   assert.equal(S.sessionLine({ engine: "codex", state: "queued", updated: 0, agents: [] }, now, now - 5000), "Codex · Queued 5s");
-  assert.equal(S.sessionLine({ engine: "grok", state: "queued", updated: 0, agents: [] }, now, null), "Grok · Queued");
+  assert.equal(S.sessionLine({ engine: "legacy", state: "queued", updated: 0, agents: [] }, now, null), "legacy · Queued");
   assert.equal(S.sessionLine({ engine: "claude", state: "interrupted", updated: 0, agents: [] }, now, null), "Claude · Interrupted");
   const idle = { engine: "claude", state: "idle", updated: now - 7 * 60000, agents: [] };
   assert.equal(S.sessionLine(idle, now, null), "Claude · 7 min ago");

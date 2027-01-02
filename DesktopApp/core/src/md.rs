@@ -47,6 +47,67 @@ pub fn parse_docs(source: &str) -> Vec<Node> {
     parse_with(source, true)
 }
 
+fn is_cjk(c: char) -> bool {
+    matches!(c, '\u{1100}'..='\u{11ff}' | '\u{3040}'..='\u{30ff}' |
+        '\u{3100}'..='\u{312f}' | '\u{3130}'..='\u{318f}' |
+        '\u{3400}'..='\u{9fff}' | '\u{ac00}'..='\u{d7ff}' |
+        '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{323af}')
+}
+
+/// Let unmatched emphasis delimiters treat adjacent CJK letters as punctuation.
+/// Use equal-width punctuation so parser offsets still address the original text.
+fn cjk_emphasis(source: &str, options: Options) -> Option<String> {
+    if !source.chars().any(is_cjk) {
+        return None;
+    }
+    let mut plain = vec![false; source.len()];
+    let mut protected = 0usize;
+    for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. }) => protected += 1,
+            Event::End(
+                pulldown_cmark::TagEnd::CodeBlock
+                | pulldown_cmark::TagEnd::Link
+                | pulldown_cmark::TagEnd::Image,
+            ) => protected -= 1,
+            Event::Text(_) if protected == 0 => plain[range].fill(true),
+            _ => {}
+        }
+    }
+    let mut adjusted = None;
+    let bytes = source.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let marker = bytes[i];
+        if !matches!(marker, b'*' | b'_' | b'~') {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && bytes[i] == marker {
+            i += 1;
+        }
+        let escapes = bytes[..start].iter().rev().take_while(|&&b| b == b'\\').count();
+        if escapes % 2 != 0 || !plain[start..i].iter().all(|&p| p) || (marker == b'~' && i - start != 2) {
+            continue;
+        }
+        for (offset, c) in source[..start]
+            .char_indices()
+            .next_back()
+            .into_iter()
+            .chain(source[i..].chars().next().map(|c| (i, c)))
+        {
+            if is_cjk(c) && plain[offset..offset + c.len_utf8()].iter().all(|&p| p) {
+                let punctuation = if c.len_utf8() == 3 { "、" } else { "𐄀" };
+                adjusted
+                    .get_or_insert_with(|| source.to_string())
+                    .replace_range(offset..offset + c.len_utf8(), punctuation);
+            }
+        }
+    }
+    adjusted
+}
+
 fn parse_with(source: &str, wiki: bool) -> Vec<Node> {
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut stack = vec![Frame {
@@ -59,7 +120,9 @@ fn parse_with(source: &str, wiki: bool) -> Vec<Node> {
     let mut aligns: Vec<Alignment> = Vec::new();
     let mut cell = 0usize;
     let mut in_head = false;
-    for event in Parser::new_ext(source, options) {
+    let adjusted = cjk_emphasis(source, options);
+    let input = adjusted.as_deref().unwrap_or(source);
+    for (event, range) in Parser::new_ext(input, options).into_offset_iter() {
         let top = stack.len() - 1;
         match event {
             Event::Start(tag) => {
@@ -144,6 +207,9 @@ fn parse_with(source: &str, wiki: bool) -> Vec<Node> {
                         }
                     }
                 }
+            }
+            Event::Text(s) if adjusted.is_some() && s.as_ref() == &input[range.clone()] => {
+                push_text(&mut stack[top].c, &source[range]);
             }
             Event::Text(s) | Event::Html(s) | Event::InlineHtml(s) => push_text(&mut stack[top].c, &s),
             Event::Code(s) => stack[top].c.push(Node::El {

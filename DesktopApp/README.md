@@ -22,7 +22,8 @@ On first launch, enter the relay server address in the settings window (for exam
 
 | Key | Action |
 |---|---|
-| Enter / Shift+Enter | Send (if a task is running, add to that task) / new line |
+| Enter / Shift+Enter | Send / new line. While a reply runs, Enter queues the message to send after it (the queue panel above the input) |
+| Ctrl+Enter (⌘Enter) | While a reply runs, steer: send the message into that reply now, not queued |
 | Ctrl+N (macOS ⌘N) | New conversation |
 | Esc or Ctrl+. (⌘.) | Stop |
 | `Ctrl+\` (⌘`\`) | Open or close the document pane |

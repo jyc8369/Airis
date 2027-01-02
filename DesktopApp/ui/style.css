@@ -1,6 +1,6 @@
 :root {
   --bg: #191919; --side: #222222; --panel: #2b2b2b; --line: #3a3a3a; --hover: #333333;
-  --text: #e8e8ea; --dim: #8b8b93; --claude: #d97757; --codex: #f4f4f5; --grok: #a78bfa; --bad: #f87171;
+  --text: #e8e8ea; --dim: #8b8b93; --claude: #d97757; --codex: #f4f4f5; --bad: #f87171;
   --shadow: #000a; --scrim: #191919cc;
   color-scheme: dark;
 }
@@ -12,7 +12,7 @@ html, body { height: 100%; margin: 0; }
 #app { flex: 1 1 0; min-height: 0; display: flex; }
 body {
   display: flex; flex-direction: column; background: var(--bg); color: var(--text); overflow: hidden;
-  font: 14px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", sans-serif;
+  font: 14px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans CJK KR", sans-serif;
 }
 button, input, select, textarea { font: inherit; color: inherit; }
 /* Custom title bar (Windows and macOS builds; titlebar.js shows it). Native builds have none, so the height is 0. */
@@ -67,7 +67,6 @@ kbd { color: var(--dim); font: 11px/1.8 ui-monospace, Consolas, monospace; }
 .session .del.armed { color: var(--bad); }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--claude); }
 .dot.codex { background: var(--codex); }
-.dot.grok { background: var(--grok); }
 .running .dot, .pulse { animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .3; } }
 #side-foot { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-top: 1px solid var(--line); color: var(--dim); font-size: 12px; }
@@ -92,6 +91,12 @@ h1 { font-size: 14px; margin: 0; white-space: nowrap; overflow: hidden; text-ove
 
 /* Chat replies: body text 1.55 (the page body is 1.65). */
 .md { line-height: 1.55; }
+.md, #docs-note { color: #c9c9cf; }
+.md strong, #docs-note strong { color: #ffffff; font-weight: 700; font-synthesis: none; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6,
+#docs-note h1, #docs-note h2, #docs-note h3, #docs-note h4, #docs-note h5, #docs-note h6 { color: #ffffff; font-weight: 700; font-synthesis: none; }
+.md code, .md th, #docs-note code, #docs-note th { color: var(--text); }
+.md a strong, #docs-note a strong, .md a code, #docs-note a code { color: inherit; }
 .md p, .md ul, .md ol, .md blockquote, .md pre, .md .table-wrap { margin: 0 0 10px; }
 .md p { white-space: pre-line; }
 .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { font-size: 15px; margin: 24px 0 8px; }
@@ -115,6 +120,14 @@ h1 { font-size: 14px; margin: 0; white-space: nowrap; overflow: hidden; text-ove
 #bottom { padding-bottom: 8px; }
 #error { color: var(--bad); font-size: 12px; padding: 4px 6px; }
 #composer { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 10px 12px 8px; }
+#slash-menu {
+  position: absolute; bottom: calc(100% + 5px); left: 0; z-index: 12;
+  width: 260px; max-width: 100%; padding: 6px; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 6px 20px var(--shadow);
+}
+.slash-heading { color: var(--dim); padding: 2px 10px 4px; font-size: 13px; }
+#slash-options button { display: block; text-align: left; width: 100%; padding: 4px 10px; }
+#slash-options button[aria-selected="true"] { background: var(--hover); }
 #composer:focus-within { border-color: #44444c; }
 #input { width: 100%; background: none; border: 0; resize: none; outline: none; max-height: 200px; display: block; }
 #composer-row { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; }
@@ -196,7 +209,6 @@ dialog p { margin: 0; font-size: 12px; }
 .usage-card .bad { font-size: 13px; }
 .usage-card.claude { --c: var(--claude); }
 .usage-card.codex { --c: var(--codex); }
-.usage-card.grok { --c: var(--grok); }
 #usage-refresh:disabled { opacity: .5; }
 
 /* 0.2: header tools, context ring, usage line, sub-agent line */
@@ -211,7 +223,6 @@ header h1 { min-width: 0; }
 .usage-line .ul-item { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .usage-line .ul-item.claude { --c: var(--claude); }
 .usage-line .ul-item.codex { --c: var(--codex); }
-.usage-line .ul-item.grok { --c: var(--grok); }
 .usage-line .ul-bar { width: 64px; height: 4px; border-radius: 99px; background: var(--hover); overflow: hidden; }
 .usage-line .ul-fill { display: block; height: 100%; background: var(--c); }
 .usage-line .ul-fill.warn { background: #fbbf24; }
@@ -247,6 +258,7 @@ header h1 { min-width: 0; }
 
 /* Files attached to a message */
 .msg-files { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin: -6px 0 16px auto; max-width: 85%; }
+.assistant-entry .msg-files { justify-content: flex-start; margin: 0 0 12px; max-width: 100%; }
 .attach-card { display: flex; align-items: center; gap: 10px; max-width: 280px; min-width: 0; padding: 6px 10px 6px 6px; border: 1px solid var(--line); background: var(--panel); border-radius: 12px; text-align: left; }
 .attach-card .meta { min-width: 0; display: flex; flex-direction: column; font-size: 12px; line-height: 1.3; }
 .attach-card .fname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px; }
@@ -334,10 +346,18 @@ button.danger:hover { background: #f8717122; }
 .dot-s.s-root { background: var(--text); }
 .chip { font-size: 11px; padding: 2px 8px; border-radius: 99px; background: var(--hover); color: var(--dim); flex: none; }
 .state-line { color: var(--dim); font-size: 13px; text-align: center; padding: 16px 0; }
-.quicklook-frame { display: grid; place-items: center; min-height: 200px; max-height: 60vh; overflow: auto; background: var(--bg); border-radius: 12px; }
-.quicklook-frame img { max-width: 100%; max-height: 60vh; display: block; }
+.quicklook-frame { position: relative; display: grid; place-items: center; flex: 1; min-height: 0; overflow: hidden; background: var(--bg); border-radius: 12px; cursor: grab; touch-action: none; }
+.quicklook-frame:active { cursor: grabbing; }
+.quicklook-frame img { position: absolute; max-width: none; max-height: none; display: block; pointer-events: none; user-select: none; }
 dialog { width: 460px; max-width: calc(100vw - 32px); }
-#quicklook { width: 720px; }
+#quicklook { position: fixed; inset: var(--titlebar-h) 0 0; margin: auto; z-index: 101; box-sizing: border-box; width: min(960px, calc(100vw - 32px)); height: calc(100vh - var(--titlebar-h) - 32px); max-height: none; top: var(--titlebar-h); }
+#quicklook-backdrop { position: fixed; inset: var(--titlebar-h) 0 0; background: #000a; z-index: 100; }
+#quicklook .sheet { height: 100%; }
+#quicklook-title { overflow-wrap: anywhere; }
+.docs-image-open { padding: 0; border: 0; background: transparent; max-width: 100%; cursor: zoom-in; }
+.queue-row { flex-wrap: wrap; flex-shrink: 0; }
+.queue-row .msg-files { flex-basis: 100%; max-width: 100%; margin: 0 0 4px; justify-content: flex-start; }
+.queue-row .msg-image img { max-width: 96px; max-height: 64px; }
 .agents-line .l { display: flex; align-items: center; min-width: 0; }
 #open-settings.has-update::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--claude); vertical-align: middle; }
 .update-section { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 8px; }
@@ -514,3 +534,59 @@ mark.quote-hl { background: rgba(96, 140, 255, 0.3); color: inherit; border-radi
 .quote-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font-size: 11px; }
 .quote-chip .quote-x { position: absolute; top: 4px; right: 4px; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; background: #000a; color: var(--text); font-size: 11px; line-height: 20px; text-align: center; cursor: pointer; }
 .user-quote { margin: 0 0 8px; padding-left: 10px; border-left: 3px solid var(--line); color: var(--dim); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* ---- Message queue: messages held while a reply runs, above the composer. The rows scroll past 30% of the window height,
+   so the composer stays on screen in a small window. ---- */
+#queue { margin-bottom: 8px; }
+.queue-head { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 4px 6px 10px; font-size: 12px; color: var(--dim); }
+.queue-status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue-resume { flex: none; padding: 3px 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 12px; color: var(--text); }
+.queue-rows { display: flex; flex-direction: column; gap: 2px; max-height: 30vh; overflow-y: auto; padding: 4px; background: var(--side); border: 1px solid var(--line); border-radius: 12px; }
+.queue-row { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 32px; padding: 0 4px 0 10px; border-radius: 8px; color: var(--dim); }
+.queue-row:hover { background: var(--hover); }
+.queue-row > svg { flex: none; }
+.queue-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--text); }
+.queue-row button { flex: none; display: flex; align-items: center; gap: 4px; padding: 3px 6px; border-radius: 6px; font-size: 12px; color: var(--dim); }
+.queue-row button:hover { color: var(--text); }
+.queue-row .queue-icon-btn, .queue-row .queue-more { width: 26px; height: 26px; padding: 0; justify-content: center; }
+.queue-row .queue-more { font-size: 16px; line-height: 1; }
+.queue-row .queue-more[aria-expanded="true"] { background: var(--panel); color: var(--text); }
+
+/* ---- Agents tab (html[data-tab="agents"], set by app.js): a board of projects on a dark background, scrolls both ways ---- */
+html[data-tab="agents"] #main, html[data-tab="agents"] #new-chat, html[data-tab="agents"] #sessions,
+html[data-tab="agents"] #side, html[data-tab="agents"] #docs-pane { display: none !important; }
+.agents-screen { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: #0e1014; color: #e6e8ee; }
+.ag-note { flex: none; margin: 0; padding: 8px 16px; font-size: 12px; color: #d8c48f; background: #1c1b15; border-bottom: 1px solid #2f2c22; }
+.ag-scroll { flex: 1 1 0; min-height: 0; overflow: auto; }
+.ag-board { position: relative; width: max-content; min-width: 100%; box-sizing: border-box; padding: 24px 0 32px; }
+.ag-lines { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.ag-lines path { fill: none; stroke: #4a4f5c; stroke-width: 1.5; }
+/* As wide as the visible area (app.js sets the width) and stuck to its left edge: the root stays centred on screen while the columns scroll */
+.ag-root { position: sticky; left: 0; display: flex; justify-content: center; }
+.ag-projects { display: flex; align-items: flex-start; justify-content: center; gap: 32px; width: max-content; margin: 44px auto 0; padding: 0 24px; }
+.ag-empty { padding: 24px 0; color: #8b93a7; font-size: 13px; }
+
+/* Columns: the lead card centred over its workers; the workers in two columns; a short stem joins them */
+.ag-col { display: flex; flex-direction: column; align-items: center; flex: none; }
+.ag-stem { width: 0; height: 18px; border-left: 1.5px solid #4a4f5c; }
+.ag-workers { display: grid; grid-template-columns: repeat(2, 200px); gap: 10px; }
+.ag-cell { min-width: 0; }
+.ag-cell .ag-card { width: 100%; }
+
+/* Cards: a coloured stripe at the top by state, a caption, a bold name, the task line and "State · mm:ss" */
+.ag-card { position: relative; overflow: hidden; width: 200px; box-sizing: border-box; padding: 14px 14px 12px; background: #171a21; border: 1px solid #262a33; border-radius: 10px; min-width: 0; --stripe: #6b7280; }
+.ag-card.root, .ag-card.lead { width: 260px; }
+.ag-card::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 4px; background: var(--stripe); }
+.ag-card[data-tone="running"] { --stripe: #3b82f6; }
+.ag-card[data-tone="done"] { --stripe: #22c55e; }
+.ag-card[data-tone="failed"] { --stripe: #ef4444; }
+.ag-card[data-tone="queued"] { --stripe: #6b7280; }
+/* Orange is reserved for the approval-waiting state (ui/approval.js): no other tone uses it */
+.ag-card[data-tone="approval"] { --stripe: #f59e0b; }
+.ag-caption { font-size: 11px; color: #8b93a7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-name { margin-top: 2px; font-size: 14px; font-weight: 700; overflow-wrap: anywhere; }
+.ag-task { margin-top: 6px; font-size: 12px; color: #aab1c3; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.ag-state { margin-top: 8px; font-size: 12px; color: #8b93a7; font-variant-numeric: tabular-nums; }
+.ag-card[data-tone="running"] .ag-state { color: #8fb8ff; }
+.ag-card[data-tone="done"] .ag-state { color: #8fdcad; }
+.ag-card[data-tone="failed"] .ag-state { color: #ff9c9c; }

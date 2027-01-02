@@ -4,7 +4,7 @@
   const { listen } = window.__TAURI__.event;
   const store = Airis.createStore();
   const $ = (id) => document.getElementById(id);
-  const ENGINES = { claude: "Claude", codex: "Codex", grok: "Grok" };
+  const ENGINES = { claude: "Claude", codex: "Codex" };
   const STATES = {
     connected: "● Connected",
     offline: "○ Reconnecting…",
@@ -46,9 +46,9 @@
   const side = Airis.createSide(); // side conversation tabs (memory only)
   let sideOpen = false; // whether the side conversation panel is open
   const SIDE_KEY = "airis.sideWidth";
-  const VIEW_KEY = "airis.view"; // the tab last shown: "chat" or "docs"
+  const VIEW_KEY = "airis.view"; // the tab last shown: "chat", "docs" or "agents"
   const root = document.documentElement;
-  let mainTab = "chat"; // the top tab on screen: Chat (conversation, side chat, usage) or Docs (tree and documents)
+  let mainTab = "chat"; // the top tab on screen: Chat (conversation, side chat, usage), Docs (tree and documents) or Agents (the board)
   let chatScroll = 0; // conversation scroll position while the Docs tab is shown (the hidden screen loses it)
 
   function el(tag, cls, text) {
@@ -238,7 +238,7 @@
       card.title = "This server can't send the file again.";
     } else if (Airis.attachmentKind(a.name) === "image") {
       card.title = "View larger";
-      card.addEventListener("click", () => quicklookServer(a));
+      card.addEventListener("click", (e) => quicklookServer(a, e.currentTarget));
     } else {
       card.title = "Download and open";
       card.addEventListener("click", () => saveAndOpen(a));
@@ -255,7 +255,7 @@
     const img = el("img");
     img.alt = a.name || "";
     button.append(img);
-    button.addEventListener("click", () => quicklookServer(a));
+    button.addEventListener("click", (e) => quicklookServer(a, e.currentTarget));
     const fallback = () => button.replaceWith(attachmentCard(a));
     img.addEventListener("error", fallback); // a format this window can't show
     loadThumb(a).then((url) => (img.src = url), fallback);
@@ -298,12 +298,14 @@
       if (entry.attachments && entry.attachments.length) wrap.append(attachmentList(entry.attachments));
       return wrap;
     }
+    wrap.classList.add("assistant-entry");
     const body = el("div", "md assistant");
     // Quotes are found again in this reply's text (see paintQuotes); the conversation keeps them apart.
     body.dataset.seq = String(entry.seq);
     body.dataset.conv = String(store.open ? store.open.id : 0);
     wrap.append(body);
     renderMarkdown(body, entry.text);
+    if (entry.attachments && entry.attachments.length) wrap.append(attachmentList(entry.attachments));
     if (entry.stopped) wrap.append(el("div", "row", "■ Stopped"));
     if (!entry.ok && !entry.stopped) wrap.append(el("div", "row bad", "✕ " + (entry.error || "The task failed.")));
     if (entry.text) wrap.append(replyFooter(entry));
@@ -384,7 +386,7 @@
     const title = c.title || "New chat";
     const openButton = el("button", "open");
     openButton.type = "button";
-    openButton.title = ENGINES[c.engine] + " · " + title + (c.state === "interrupted" ? " (interrupted)" : "");
+    openButton.title = (ENGINES[c.engine] || c.engine) + " · " + title + (c.state === "interrupted" ? " (interrupted)" : "");
     const text = el("span", "text");
     text.append(
       el("span", "name", (c.state === "interrupted" ? "⚠ " : "") + title),
@@ -528,7 +530,7 @@
     $("engine-dot").className = "dot " + engine;
     $("engine-name").textContent = model;
     $("effort-name").textContent = effortId || "Default";
-    $("engine-chip").title = `${ENGINES[engine]} · ${model} · Effort ${effortId || "Default"}`;
+    $("engine-chip").title = `${ENGINES[engine] || engine} · ${model} · Effort ${effortId || "Default"}`;
     renderMeter();
     $("chat-more").hidden = !c || usageOpen;
     $("docs-toggle").hidden = usageOpen;
@@ -542,14 +544,55 @@
     return $("input").value.trim() !== "" || files.length > 0 || quotes.length > 0;
   }
 
+  let slashIndex = 0;
+  let slashText = "";
+  let slashDismissed = false;
+
+  function canCompact() {
+    const c = current();
+    return !!c && c.engine === "claude" && !store.isRunning(c.id);
+  }
+
+  function renderSlash() {
+    const text = $("input").value;
+    if (text !== slashText) {
+      slashText = text;
+      slashIndex = 0;
+      slashDismissed = false;
+    }
+    const matches = Airis.slashMatches(text, canCompact(), files.length);
+    $("slash-menu").hidden = slashDismissed || !matches.length;
+    slashIndex = Math.min(slashIndex, Math.max(0, matches.length - 1));
+    $("slash-options").replaceChildren(...matches.map((name, index) => {
+      const button = el("button", "", "/" + name);
+      button.type = "button";
+      button.tabIndex = -1;
+      button.setAttribute("role", "option");
+      button.setAttribute("aria-selected", String(index === slashIndex));
+      button.addEventListener("mousedown", (e) => e.preventDefault());
+      button.addEventListener("click", () => completeSlash(name));
+      return button;
+    }));
+  }
+
+  function completeSlash(name) {
+    const input = $("input");
+    input.value = "/" + name + " ";
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    grow();
+    renderSend();
+  }
+
   function renderSend() {
+    renderSlash();
     const c = current();
     const running = !!c && store.isRunning(c.id);
     const stopNow = running && !hasComposerContent();
     $("send").textContent = stopNow ? "■" : "↑";
     $("send").classList.toggle("stop", stopNow);
     $("send").setAttribute("aria-label", stopNow ? "Stop" : "Send");
-    $("send").title = stopNow ? "Stop (Esc)" : running ? "Add to the running task (Enter)" : "Send (Enter)";
+    $("send").title = stopNow ? "Stop (Esc)" : running ? "Queue after the running reply (Enter) · Steer now (Ctrl+Enter)" : "Send (Enter)";
     $("stop").hidden = !(running && hasComposerContent());
   }
 
@@ -603,7 +646,7 @@
     const card = el("div", "agent-card root" + (tree.running > 0 ? " running" : ""));
     card.dataset.root = "1";
     const top = el("div", "top");
-    top.append(el("span", "dot-s s-root"), el("span", "title", `${ENGINES[c.engine] || "Claude"} (main chat)`));
+    top.append(el("span", "dot-s s-root"), el("span", "title", `${ENGINES[c.engine] || c.engine} (main chat)`));
     card.append(top);
     if (c.title) card.append(el("div", "sub", c.title));
     row.append(card);
@@ -645,7 +688,7 @@
     const top = el("div", "top");
     top.append(el("span", "dot-s " + (STATE_CLASS[agent.state] || "s-done")), el("span", "title", agent.title || "Unnamed"));
     if (agent.model) top.append(el("span", "chip", agent.model));
-    const status = agent.status && agent.status.trim() ? agent.status : Airis.agentStateLabel(agent.state);
+    const status = Airis.agentStatusText(agent);
     card.append(top, el("div", "sub", [status, Airis.agentElapsed(agent, now)].filter(Boolean).join(" · ")));
     card.addEventListener("click", () => openAgentDetail(row.id));
     card.addEventListener("keydown", (e) => {
@@ -705,12 +748,13 @@
     const row = list.rows.find((r) => r.id === agentPicked);
     if (!row) return closeAgentDetail(false); // the agent is no longer in the list
     const { agent } = row;
-    const rootName = `${ENGINES[c ? c.engine : "claude"]} (main chat)`;
+    const rootEngine = c ? c.engine : "claude";
+    const rootName = `${ENGINES[rootEngine] || rootEngine} (main chat)`;
     const parent = row.parentId == null ? null : list.rows.find((r) => r.id === row.parentId);
     const children = list.rows.filter((r) => r.parentId === agent.id).map((r) => r.agent.title || "Unnamed");
     const fields = [["State", Airis.agentStateLabel(agent.state)], ["Delegated by", parent ? parent.agent.title || "Unnamed" : rootName]];
     if (agent.model) fields.push(["Model", agent.model]);
-    if (agent.status && agent.status.trim()) fields.push(["Current step", agent.status]);
+    if (agent.state === "running" && agent.status && agent.status.trim()) fields.push(["Current step", agent.status]);
     const elapsed = Airis.agentElapsed(agent, Date.now());
     if (elapsed) fields.push(["Elapsed", elapsed]);
     if (children.length) fields.push(["Delegated below", `${children.length} (${children.join(", ")})`]);
@@ -732,8 +776,126 @@
     agentsTimer = setInterval(renderAgentsDialog, 1000);
   }
 
+  // ---- Agents tab: the board (a root card, one column per project, its workers). The jobs are asked for every 3 s
+  // while the tab is on screen; the clocks are redrawn every second. Everything here stops with the tab or the window.
+  const BOARD_INDENT = 14; // px per worker level
+  let boardView = null; // last answer of agent_jobs: { status, message, jobs }
+  let boardFetched = 0; // when the last request started (ms)
+  let boardInFlight = false;
+  let boardTimer = null;
+
+  function boardOnScreen() {
+    return Airis.boardShown(mainTab, document.hidden);
+  }
+
+  function startBoard() {
+    if (boardTimer !== null || !boardOnScreen()) return;
+    boardTimer = setInterval(boardTick, 1000);
+    boardTick();
+  }
+
+  function stopBoard() {
+    clearInterval(boardTimer);
+    boardTimer = null;
+  }
+
+  function boardTick() {
+    if (!boardOnScreen()) return stopBoard();
+    if (Airis.boardFetchDue(boardFetched, Date.now(), boardInFlight)) loadBoard();
+    renderBoard();
+  }
+
+  async function loadBoard() {
+    boardInFlight = true;
+    boardFetched = Date.now();
+    try {
+      boardView = await invoke("agent_jobs");
+    } catch (e) {
+      boardView = { status: "error", message: String(e), jobs: [] };
+    }
+    boardInFlight = false;
+    renderBoard();
+  }
+
+  // One card. The tone (data-tone) colours its stripe in style.css.
+  function boardCard(card) {
+    const node = el("article", "ag-card " + card.kind);
+    node.dataset.tone = card.tone;
+    node.dataset.kind = card.kind;
+    node.append(el("div", "ag-caption", card.caption), el("div", "ag-name", card.name));
+    if (card.task) node.append(el("div", "ag-task", card.task));
+    node.append(el("div", "ag-state", card.stateLine));
+    return node;
+  }
+
+  // A project: its lead card, a short stem, and the workers in two columns (indented by their level).
+  function projectColumn(project) {
+    const col = el("section", "ag-col");
+    col.dataset.key = project.key;
+    const lead = boardCard(project.lead);
+    lead.classList.add("ag-lead");
+    col.append(lead);
+    if (!project.workers.length) return col;
+    const grid = el("div", "ag-workers");
+    col.append(el("div", "ag-stem"), grid);
+    for (const w of project.workers) {
+      const cell = el("div", "ag-cell");
+      cell.style.paddingLeft = w.level * BOARD_INDENT + "px";
+      cell.append(boardCard(w));
+      grid.append(cell);
+    }
+    return col;
+  }
+
+  function renderBoard() {
+    if (!boardOnScreen()) return;
+    const view = boardView || { status: "loading", jobs: [] };
+    const model = Airis.agentBoard({ jobs: view.jobs, conversations: [...store.convs.values()], now: Date.now() });
+    const note = Airis.agentBoardNote(view.status, view.message);
+    $("agents-note").textContent = note || "";
+    $("agents-note").hidden = !note;
+    $("agents-root").style.width = $("agents-scroll").clientWidth + "px";
+    $("agents-root").replaceChildren(boardCard(model.root));
+    const columns = model.projects.map(projectColumn);
+    if (!columns.length) columns.push(el("div", "ag-empty", "No agents are running or finished recently."));
+    $("agents-projects").replaceChildren(...columns);
+    drawBoardLines();
+  }
+
+  // Elbow lines from the root card to each lead card. They are measured on the drawn board, so they follow the layout and the scrolling.
+  function drawBoardLines() {
+    const board = $("agents-board");
+    const svg = $("agents-lines");
+    const rootCard = $("agents-root").querySelector(".ag-card");
+    svg.replaceChildren();
+    if (!rootCard) return;
+    const origin = board.getBoundingClientRect();
+    const at = (node) => {
+      const r = node.getBoundingClientRect();
+      return { x: r.left - origin.left + r.width / 2, top: r.top - origin.top, bottom: r.bottom - origin.top };
+    };
+    const from = at(rootCard);
+    for (const lead of $("agents-projects").querySelectorAll(".ag-lead")) {
+      const to = at(lead);
+      const line = document.createElementNS(NS, "path");
+      line.setAttribute("d", Airis.elbowPath({ x: from.x, y: from.bottom }, { x: to.x, y: to.top }));
+      svg.append(line);
+    }
+    svg.setAttribute("width", board.scrollWidth);
+    svg.setAttribute("height", board.scrollHeight);
+    svg.setAttribute("viewBox", `0 0 ${board.scrollWidth} ${board.scrollHeight}`);
+  }
+
+  window.addEventListener("resize", () => {
+    if (boardOnScreen()) renderBoard();
+  });
+  // The lines start at the root card, which moves with the sideways scroll only while it is sticky: they are drawn again.
+  $("agents-scroll").addEventListener("scroll", () => {
+    if (boardOnScreen()) drawBoardLines();
+  });
+
   // ---- Usage line (above the conversation) ----
-  const USAGE_LABEL = { claude: "Claude", codex: "Codex", grok: "Grok" };
+  const USAGE_LABEL = { claude: "Claude", codex: "Codex" };
 
   async function loadUsageLine() {
     try {
@@ -772,6 +934,7 @@
   function render() {
     renderSidebar();
     renderChat();
+    renderQueue();
     renderControls();
   }
 
@@ -824,6 +987,8 @@
 
   // Keeps the draft text and attachments of the compose box separate per conversation.
   function switchDraft(toId) {
+    slashDismissed = false;
+    slashIndex = 0;
     closeQuoteBox(true);
     hideQuoteBar();
     drafts.set(store.open ? store.open.id : 0, { text: $("input").value, files, quotes });
@@ -861,10 +1026,12 @@
     $("input").focus();
   }
 
-  async function submit() {
+  // opts: the modifier keys of the Enter that sent it ({ ctrlKey, metaKey }). Ctrl/Cmd+Enter while a reply runs steers it into
+  // that reply now instead of queueing it. The Send button passes nothing.
+  async function submit(opts = {}) {
     if (sending) return;
     const message = $("input").value;
-    const slash = Airis.parseSlash(message);
+    const slash = files.length ? null : Airis.parseSlash(message, canCompact());
     if (slash) return runSlash(slash, message);
     if (files.some((f) => f.uploading)) return showError("Send after all files finish uploading.");
     if (files.some((f) => f.error)) return showError("Remove the files that failed to upload, then send.");
@@ -887,7 +1054,9 @@
         id = info.id;
         await load(id);
       }
-      await invoke("send_message", { id, message: text, attachments: sent.map((f) => f.id) });
+      // While a reply runs, Enter queues the message for after it; Ctrl/Cmd+Enter steers (no queue flag). Idle: a normal send.
+      const queue = Airis.sendQueues(store.isRunning(id), opts);
+      await invoke("send_message", { id, message: text, attachments: sent.map((f) => f.id), queue });
       dropQuotes(id, sentIds);
       for (const f of sent) {
         const i = bucket.indexOf(f);
@@ -910,6 +1079,163 @@
       sending = false;
     }
   }
+
+  // ---- Message queue panel: held messages above the composer (Relay/API.md, "Message queue"). Rows follow the server's
+  // `queued` order and are redrawn on every change event. A row keeps its DOM node while it stays, so a menu that is open
+  // is not cut off by the redraw. ----
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  function queueIcon(paths, size) {
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("width", size || 16);
+    svg.setAttribute("height", size || 16);
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.4");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    for (const d of paths) {
+      const path = document.createElementNS(SVG_NS, "path");
+      path.setAttribute("d", d);
+      svg.append(path);
+    }
+    return svg;
+  }
+
+  const queueNodes = new Map(); // held message id -> its row node
+  function queueRowNode(convId, row) {
+    let node = queueNodes.get(row.id);
+    if (node) {
+      node.querySelector(".queue-text").textContent = row.label;
+      node.querySelector(".queue-text").title = row.label;
+      return node;
+    }
+    node = el("div", "queue-row");
+    node.dataset.id = row.id;
+    node.setAttribute("role", "listitem");
+    const text = el("span", "queue-text", row.label);
+    text.title = row.label;
+    const steer = el("button", "queue-steer", "Steer");
+    steer.type = "button";
+    steer.title = "Send now into the running reply";
+    steer.prepend(queueIcon(["M4 3v5a2.5 2.5 0 0 0 2.5 2.5H13", "M10.5 8.5 13 11l-2.5 2.5"], 14));
+    steer.addEventListener("click", () => queueAct(convId, row.id, "send"));
+    const del = el("button", "queue-icon-btn");
+    del.type = "button";
+    del.title = "Delete";
+    del.setAttribute("aria-label", "Delete queued message");
+    del.append(queueIcon(["M3 4.5h10", "M6.5 4.5V3h3v1.5", "M4.5 4.5l.6 8.5h5.8l.6-8.5"], 14));
+    del.addEventListener("click", () => queueAct(convId, row.id, "delete"));
+    const more = el("button", "more queue-more", "⋯"); // "more": a press on it does not close its own menu
+    more.type = "button";
+    more.setAttribute("aria-label", "Queued message menu");
+    more.setAttribute("aria-haspopup", "menu");
+    more.setAttribute("aria-expanded", "false");
+    more.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleMenu(more, [
+        { label: "Edit", run: () => queueEdit(convId, row.id) },
+        { label: "Copy", run: () => queueCopy(convId, row.id) },
+      ]);
+    });
+    node.append(queueIcon(["M2.5 4h6.5", "M2.5 8h6.5", "M2.5 12h3.5", "M11.5 9.5v3h2.5"], 16), text, steer, del, more);
+    if (row.held.attachments && row.held.attachments.length) node.append(attachmentList(row.held.attachments));
+    queueNodes.set(row.id, node);
+    return node;
+  }
+
+  // The held message as the server holds it now (a redraw may have passed), or null when it has gone.
+  function heldMessage(convId, qid) {
+    const c = store.convs.get(convId);
+    return c && Array.isArray(c.queued) ? c.queued.find((h) => h.id === qid) || null : null;
+  }
+
+  function renderQueue() {
+    const c = current();
+    const info = c && !usageOpen ? c : null;
+    const rows = Airis.queueRows(info);
+    const paused = Airis.queuePaused(info);
+    $("queue").hidden = rows.length === 0;
+    $("queue-head").hidden = !paused;
+    $("queue-status").textContent = `Queue paused · ${rows.length} waiting`;
+    const nodes = rows.map((row) => queueRowNode(info.id, row));
+    const live = new Set(rows.map((row) => row.id));
+    for (const [id, node] of queueNodes) {
+      if (!live.has(id)) {
+        node.remove();
+        queueNodes.delete(id);
+      }
+    }
+    const box = $("queue-rows");
+    // Moving a node out of its place drops the focus on it, so the list is rebuilt only when the order changes.
+    if (box.children.length !== nodes.length || nodes.some((node, i) => box.children[i] !== node)) box.replaceChildren(...nodes);
+  }
+
+  // Steer (send now) or Delete one held message. The panel redraws from the server's change event.
+  async function queueAct(convId, qid, action) {
+    showError("");
+    try {
+      if (action === "send") await invoke("send_queued", { id: convId, qid });
+      else await invoke("delete_queued", { id: convId, qid });
+    } catch (e) {
+      showError(e);
+      refreshList(); // the message may have been sent already
+    }
+  }
+
+  // Resume: sends the first held message, which resumes a paused queue.
+  async function queueResume(convId) {
+    const c = store.convs.get(convId);
+    const first = c && Array.isArray(c.queued) && c.queued[0];
+    if (!first) return;
+    await queueAct(convId, first.id, "send");
+  }
+
+  // Edit: takes the message out of the queue and puts its text and files back in the composer of its conversation.
+  async function queueEdit(convId, qid) {
+    const held = heldMessage(convId, qid);
+    if (!held) return refreshList();
+    const open = store.open && store.open.id === convId;
+    const draft = open ? null : drafts.get(convId) || { text: "", files: [], quotes: [] };
+    const count = (open ? files : draft.files).length + (held.attachments || []).length;
+    const problem = Airis.attachmentProblem(count, []);
+    if (problem) return showError(problem); // nothing is taken out of the queue
+    showError("");
+    try {
+      await invoke("delete_queued", { id: convId, qid });
+    } catch (e) {
+      showError(e);
+      return refreshList();
+    }
+    if (open) {
+      $("input").value = Airis.queueEditText($("input").value, held.text);
+      files.push(...Airis.queueEditFiles(held.attachments));
+      grow();
+      renderFiles();
+      $("input").focus();
+    } else {
+      draft.text = Airis.queueEditText(draft.text, held.text);
+      draft.files.push(...Airis.queueEditFiles(held.attachments));
+      drafts.set(convId, draft);
+    }
+    render();
+  }
+
+  async function queueCopy(convId, qid) {
+    const held = heldMessage(convId, qid);
+    if (!held) return refreshList();
+    try {
+      await navigator.clipboard.writeText(Airis.queueCopyText(held));
+    } catch (e) {
+      showError("Couldn't copy.");
+    }
+  }
+
+  $("queue-resume").addEventListener("click", () => {
+    const c = current();
+    if (c) queueResume(c.id);
+  });
 
   // ---- "/" commands: /btw, /fork ----
 
@@ -1241,7 +1567,7 @@
   // ---- Top tabs: Chat and Docs. Both screens stay in the DOM, so switching keeps the draft, the attachments, the open
   // conversation and the document tabs. Only the screen is hidden (html[data-tab] in style.css). Nothing of the pane
   // state (sideOpen, the docs pane's open state) changes when switching.
-  const TAB_BUTTONS = { chat: "tab-chat", docs: "tab-docs" };
+  const TAB_BUTTONS = { chat: "tab-chat", docs: "tab-docs", agents: "tab-agents" };
 
   function renderTabs() {
     for (const [name, id] of Object.entries(TAB_BUTTONS)) {
@@ -1264,6 +1590,9 @@
     closeMenu();
     mainTab = next;
     root.dataset.tab = next;
+    $("agents-screen").hidden = next !== "agents";
+    if (next === "agents") startBoard();
+    else stopBoard();
     try {
       localStorage.setItem(VIEW_KEY, next);
     } catch (e) {
@@ -1292,6 +1621,7 @@
 
   $("tab-chat").addEventListener("click", () => setTab("chat"));
   $("tab-docs").addEventListener("click", () => setTab("docs"));
+  $("tab-agents").addEventListener("click", () => setTab("agents"));
   // Arrow keys, Home and End move between the tabs and select the one reached (as in the ARIA tabs pattern).
   $("tabs").addEventListener("keydown", (e) => {
     const names = Object.keys(TAB_BUTTONS);
@@ -1342,11 +1672,18 @@
   }
 
   async function runSlash(slash, typed) {
+    if (slash.name === "compact") {
+      $("input").value = "";
+      grow();
+      renderSend();
+      return compact(current().id);
+    }
     if (slash.name === "btw") {
       if (!store.open) return showError("Start a conversation first.");
       $("input").value = "";
       grow();
-        if (!slash.arg) {
+      renderSend();
+      if (!slash.arg) {
         // Typing only "/btw" opens an empty side conversation
         openSide();
         side.newTab(store.open.id);
@@ -1358,9 +1695,11 @@
     if (!store.open) return showError("Start a conversation first.");
     $("input").value = "";
     grow();
+    renderSend();
     if (!(await fork(store.open.id, slash.arg))) {
       $("input").value = typed;
       grow();
+      renderSend();
     }
   }
 
@@ -1518,7 +1857,10 @@
       return;
     }
     store.apply(ev);
-    if (ev.type === "done") loadUsageLine();
+    if (ev.type === "done") {
+      loadUsageLine();
+      AirisDocs.refresh(); // an agent may have edited the vault during the turn
+    }
     // The apps do not show work items yet, so a work event changes nothing on screen.
     if (ev.type === "work") return;
     // Text fragments redraw only part of the screen.
@@ -1702,37 +2044,109 @@
   }
 
   // Received attachments: images open in the large view; the rest are saved to the save folder, and only safe ones are opened.
-  async function quicklookServer(a) {
+  async function quicklookServer(a, origin) {
     showError("");
     try {
       const bytes = await invoke("attachment_bytes", { id: a.id });
       const ext = Airis.attachmentKind(a.name) === "image" ? (a.name.split(".").pop() || "").toLowerCase() : "";
       const url = URL.createObjectURL(new Blob([bytes], { type: MIME[ext] || "" }));
-      showQuicklook({ name: a.name, url, owned: true, id: a.id });
+      showQuicklook({ name: a.name, url, owned: true, id: a.id, origin });
     } catch (e) {
       showError(String(e));
     }
   }
 
-  function showQuicklook({ name, url, owned, id }) {
+  const frame = $("quicklook-frame");
+  const picture = $("quicklook-img");
+  const dialog = $("quicklook");
+  const Z = window.AirisZoom;
+  let position, fitting, drag;
+  const viewport = () => ({ w: frame.clientWidth, h: frame.clientHeight });
+  const dimensions = () => ({ w: picture.naturalWidth, h: picture.naturalHeight });
+  function paintQuicklook() {
+    if (!position || !picture.naturalWidth || !dialog.open) return;
+    const view = viewport(), image = dimensions();
+    position = fitting ? { scale: Z.fitScale(view, image), x: 0, y: 0 } : Z.constrain(view, image, position);
+    picture.style.transform = `translate(${position.x}px, ${position.y}px) scale(${position.scale})`;
+    $("quicklook-fit").textContent = fitting ? "100%" : "Fit";
+  }
+  function zoomQuicklook(factor, anchor) {
+    if (!position) return;
+    fitting = false;
+    position = Z.zoom(viewport(), dimensions(), position, position.scale * factor, anchor);
+    paintQuicklook();
+  }
+  function showQuicklook({ name, url, owned, id, origin }) {
     if (quick && quick.owned) URL.revokeObjectURL(quick.url);
-    quick = { name, url, owned, id };
+    quick = { name, url, owned, id, origin: origin || document.activeElement };
+    position = null;
+    fitting = true;
+    drag = null;
+    picture.style.transform = "scale(0)";
     $("quicklook-title").textContent = name;
-    $("quicklook-img").src = url;
     $("quicklook-save").hidden = !id;
-    if (!$("quicklook").open) $("quicklook").showModal();
+    if (!dialog.open) {
+      $("quicklook-backdrop").hidden = false;
+      $("app").inert = true;
+      $("tabs").inert = true;
+      dialog.show();
+      $("quicklook-close").focus();
+    }
+    picture.src = url;
+    if (picture.complete && picture.naturalWidth) resetQuicklook();
   }
-
-  function closeQuicklook() {
-    if ($("quicklook").open) $("quicklook").close();
+  window.AirisQuicklook = showQuicklook;
+  function resetQuicklook() {
+    position = { scale: 1, x: 0, y: 0 };
+    paintQuicklook();
   }
-
-  $("quicklook").addEventListener("close", () => {
-    $("quicklook-img").removeAttribute("src");
-    if (quick && quick.owned) URL.revokeObjectURL(quick.url);
-    quick = null;
+  picture.addEventListener("load", resetQuicklook);
+  new ResizeObserver(paintQuicklook).observe(frame);
+  $("quicklook-in").addEventListener("click", () => zoomQuicklook(1.25));
+  $("quicklook-out").addEventListener("click", () => zoomQuicklook(0.8));
+  $("quicklook-fit").addEventListener("click", () => {
+    fitting = !fitting;
+    resetQuicklook();
   });
-  $("quicklook-close").addEventListener("click", closeQuicklook);
+  frame.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const rect = frame.getBoundingClientRect();
+    const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? rect.height : 1);
+    zoomQuicklook(Math.exp(-delta * 0.002), { x: e.clientX - rect.left - rect.width / 2, y: e.clientY - rect.top - rect.height / 2 });
+  }, { passive: false });
+  frame.addEventListener("pointerdown", (e) => {
+    if (!position || e.button !== 0) return;
+    frame.setPointerCapture(e.pointerId);
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
+  });
+  frame.addEventListener("pointermove", (e) => {
+    if (!drag || drag.id !== e.pointerId) return;
+    position.x += e.clientX - drag.x;
+    position.y += e.clientY - drag.y;
+    drag.x = e.clientX;
+    drag.y = e.clientY;
+    paintQuicklook();
+  });
+  frame.addEventListener("lostpointercapture", () => { drag = null; });
+  $("quicklook-backdrop").addEventListener("click", () => dialog.close());
+  document.addEventListener("keydown", (e) => {
+    if (!dialog.open || e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    dialog.close();
+  }, true);
+  dialog.addEventListener("close", () => {
+    $("quicklook-backdrop").hidden = true;
+    $("app").inert = false;
+    $("tabs").inert = false;
+    picture.removeAttribute("src");
+    if (quick && quick.owned) URL.revokeObjectURL(quick.url);
+    if (quick && quick.origin && quick.origin.isConnected) quick.origin.focus();
+    quick = null;
+    position = null;
+    drag = null;
+  });
+  $("quicklook-close").addEventListener("click", () => dialog.close());
   $("quicklook-save").addEventListener("click", async () => {
     if (!quick || !quick.id) return;
     try {
@@ -1785,9 +2199,32 @@
     renderSend();
   });
   $("input").addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    renderSlash();
+    if (!$("slash-menu").hidden && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      const matches = Airis.slashMatches($("input").value, canCompact(), files.length);
+      if (e.key === "Escape") {
+        slashDismissed = true;
+        renderSlash();
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        slashIndex = (slashIndex + (e.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length;
+        renderSlash();
+        e.preventDefault();
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        completeSlash(matches[slashIndex]);
+        return;
+      }
+    }
     if (Airis.isSendKey(e)) {
       e.preventDefault();
-      submit();
+      submit({ ctrlKey: e.ctrlKey, metaKey: e.metaKey });
     }
   });
   $("send").addEventListener("click", () => {
@@ -2200,9 +2637,9 @@
     renderControls();
   }
 
-  // The usage screen belongs to Chat: from the Docs tab it brings Chat back and shows the screen (it does not close a screen left open).
+  // The usage screen belongs to Chat: from the Docs or Agents tab it brings Chat back and shows the screen (it does not close a screen left open).
   $("open-usage").addEventListener("click", () => {
-    if (mainTab === "docs") {
+    if (mainTab !== "chat") {
       setTab("chat");
       if (!usageOpen) openUsage();
       return;
@@ -2221,6 +2658,9 @@
   // Reloads only when the app comes back to the front. It does not ask periodically.
   // Rechecks the API version and the connection every time the app comes back to the front.
   document.addEventListener("visibilitychange", () => {
+    // The Agents board asks the relay only while the window is in front.
+    if (document.hidden) stopBoard();
+    else if (mainTab === "agents") startBoard();
     if (document.hidden) return;
     if (hasServer) connect();
     if (usageOpen) loadUsage(false);

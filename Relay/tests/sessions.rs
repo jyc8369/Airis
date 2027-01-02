@@ -1254,3 +1254,47 @@ async fn held_message_waits_out_the_settle_window_after_a_steered_turn() {
     assert_eq!(f.sent().await, "held");
     user_message(&mut r, id, "held").await;
 }
+
+#[tokio::test]
+async fn agent_files_follow_the_active_reply_for_both_engines() {
+    let mut r = rig_at(temp(), |o| o.relay_url = Some("http://127.0.0.1:12345".into()));
+    let mut previous: Option<String> = None;
+    for engine in [Engine::Claude, Engine::Codex] {
+        let id = r.manager.create(engine, None, None, None).await.unwrap().id;
+        r.manager.send(id, "send a file").await.unwrap();
+        let mut f = r.fake().await;
+        f.sent().await;
+        let token = f.config.send.as_ref().unwrap().token.clone();
+        if let Some(old) = previous.replace(token.clone()) {
+            assert_ne!(old, token);
+            assert!(r.manager.agent_file(old, "other".into(), vec![1]).await.is_err());
+        }
+        assert!(r.manager.agent_file("wrong".into(), "x".into(), vec![1]).await.is_err());
+        assert!(r.manager.agent_file(token.clone(), "empty".into(), vec![]).await.is_err());
+        assert!(r.manager.agent_file(token.clone(), "large".into(), vec![0; MAX_BYTES + 1]).await.is_err());
+        f.emit(Event::TurnStarted);
+        let mut files = Vec::new();
+        for _ in 0..10 {
+            files.push(r.manager.agent_file(token.clone(), "picture.png".into(), vec![1, 2]).await.unwrap());
+        }
+        assert!(matches!(r.manager.agent_file(token.clone(), "extra".into(), vec![1]).await, Err(Error::TooMany)));
+        f.emit(Event::Done(Box::new(Done {
+            ok: engine == Engine::Claude,
+            stopped: engine == Engine::Codex,
+            ..Done::default()
+        })));
+        r.done(id).await;
+        let snap = r.manager.history(id, 0).await.unwrap();
+        assert_eq!(snap.entries.last().unwrap().attachments, files);
+        assert_eq!(snap.entries.last().unwrap().text, "");
+        assert_eq!(r.manager.attachment(files[0].id.clone()).await.unwrap().1, vec![1, 2]);
+        assert!(matches!(r.manager.agent_file(token.clone(), "late".into(), vec![1]).await, Err(Error::Busy)));
+        r.manager.send(id, "next turn").await.unwrap();
+        f.sent().await;
+        f.emit(Event::TurnStarted);
+        let failed = r.manager.agent_file(token, "failed.txt".into(), vec![3]).await.unwrap();
+        f.emit(Event::Done(Box::new(Done { error: Some(Failure::Failed), ..Done::default() })));
+        r.done(id).await;
+        assert_eq!(r.manager.history(id, 0).await.unwrap().entries.last().unwrap().attachments, vec![failed]);
+    }
+}

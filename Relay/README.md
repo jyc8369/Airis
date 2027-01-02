@@ -17,6 +17,8 @@ A relay that keeps AI CLIs (Claude, Codex) running so you can talk to them. It h
 | `src/access.rs` | Access rules: checks on the bind address and the peer address (loopback, Tailscale), rejection of browser requests |
 | `src/api.rs` | HTTP API (the contract is in `API.md`; every route passes `access` first) |
 | `src/bin/airis-relay.rs` | Server |
+| `src/board.rs` | Whiteboards (`/v1/boards`): one JSON file per board under `boards/` in the state folder, validation and limits, atomic writes, trash, board events |
+| `src/bin/airis-board.rs` | `airis-board` CLI for agents: list, get, new, add and remove elements over HTTP (`--help` explains the format) |
 
 ## Conversation manager
 
@@ -34,7 +36,7 @@ Open it with `Manager::open(Options::new(dir, cwd), adapters())`. It provides cr
 
 ```
 cargo build --release
-install -m 755 target/release/airis-relay /usr/local/bin/
+install -m 755 target/release/airis-relay target/release/airis-send /usr/local/bin/
 cp units/airis-relay.service /etc/systemd/system/
 systemctl edit airis-relay   # settings specific to this computer
 systemctl daemon-reload && systemctl enable --now airis-relay

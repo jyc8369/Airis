@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use airis_core::api::{Api, DEFAULT_SERVER, Error, Turn, normalize_server};
 use airis_core::attachments;
 use airis_core::contract::{self, Verdict};
-use airis_core::{md, sse, usage};
+use airis_core::{agents, md, sse, usage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::ipc::{InvokeBody, Request, Response};
@@ -235,8 +235,25 @@ async fn send_message(
     id: u64,
     message: String,
     attachments: Option<Vec<String>>,
+    queue: Option<bool>,
 ) -> Result<Value, String> {
-    text(api(&app)?.send(id, &message, &attachments.unwrap_or_default()).await)
+    text(
+        api(&app)?
+            .send_queued(id, &message, &attachments.unwrap_or_default(), queue.unwrap_or(false))
+            .await,
+    )
+}
+
+/// Removes one held message from the conversation's queue.
+#[tauri::command]
+async fn delete_queued(app: AppHandle, id: u64, qid: String) -> Result<Value, String> {
+    text(api(&app)?.queue_delete(id, &qid).await)
+}
+
+/// Sends one held message now (into the running reply if one runs) and resumes a paused queue.
+#[tauri::command]
+async fn send_queued(app: AppHandle, id: u64, qid: String) -> Result<Value, String> {
+    text(api(&app)?.queue_send(id, &qid).await)
 }
 
 #[tauri::command]
@@ -262,6 +279,13 @@ async fn switch_engine(
 #[tauri::command]
 async fn delete_conversation(app: AppHandle, id: u64) -> Result<Value, String> {
     text(api(&app)?.delete(id).await)
+}
+
+/// Delegate jobs for the Agents tab. Returns the result the board draws directly.
+#[tauri::command]
+async fn agent_jobs(app: AppHandle) -> Result<agents::View, String> {
+    let result = api(&app)?.agents().await;
+    Ok(agents::view(result))
 }
 
 /// Subscription usage. Returns the result the screen draws directly.
@@ -650,10 +674,13 @@ fn main() {
             create_conversation,
             get_conversation,
             send_message,
+            delete_queued,
+            send_queued,
             interrupt,
             switch_engine,
             delete_conversation,
             usage,
+            agent_jobs,
             markdown,
             open_link,
             rename_conversation,

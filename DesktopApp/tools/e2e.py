@@ -30,7 +30,8 @@ def js(script, *a):
 def wait(script, what, seconds=20):
     end = time.time() + seconds
     while time.time() < end:
-        if js("return !!(" + script + ")"):
+        # A script that throws (an element not drawn yet) is "not yet", not a failure: it is tried again until the time is up.
+        if js("try { return !!(" + script + ") } catch (e) { return false }"):
             print("ok  ", what)
             return
         time.sleep(.2)
@@ -235,6 +236,11 @@ def titlebar_check(kind, height):
         drv.wait()
 
 
+# The fake relay serves a copy of the docs fixture, so a step can change a file in the vault (the live refresh check).
+# Relays started later (after a kill) inherit this variable.
+VAULT = tempfile.mkdtemp()
+shutil.copytree(ROOT / "tools/docs_fixture", VAULT, dirs_exist_ok=True)
+os.environ["AIRIS_FAKE_VAULT"] = VAULT
 relay = subprocess.Popen([sys.executable, str(ROOT / "tools/fake_relay.py"), "--port", "0"],
                          stdout=subprocess.PIPE, text=True)
 server = relay.stdout.readline().strip()
@@ -258,11 +264,11 @@ try:
     # The app's bar stays on Linux but shows only the Chat and Docs tabs (no name, no window buttons)
     wait("!document.getElementById('titlebar').hidden && document.documentElement.dataset.titlebar === 'native'"
          " && getComputedStyle(document.querySelector('#titlebar .tb-title')).display === 'none'"
-         " && document.getElementById('tb-controls').hidden && document.querySelectorAll('#tabs [role=tab]').length === 2"
+         " && document.getElementById('tb-controls').hidden && document.querySelectorAll('#tabs [role=tab]').length === 3"
          " && document.getElementById('tab-chat').getAttribute('aria-selected') === 'true'", "Linux: OS title bar kept, bar shows only the tabs, Chat selected")
     shot("tabs-native")
     # Update: downloads and verifies the new version 9.9.9; the restart button is in Settings. On Linux the files are not actually replaced, so a notice appears.
-    wait("document.getElementById('update-current').textContent === '0.1.25'", "Settings shows current version 0.1.25")
+    wait("document.getElementById('update-current').textContent === '0.1.26'", "Settings shows current version 0.1.26")
     wait("document.getElementById('open-settings').classList.contains('has-update')", "a dot on the Settings button")
     js("document.getElementById('open-settings').click()")
     wait("document.getElementById('settings').open && !document.getElementById('update-apply').hidden && document.getElementById('update-apply').textContent === 'Restart to update to 9.9.9'", "Settings: restart button for the new version")
@@ -307,8 +313,12 @@ try:
     js("document.querySelector('#sessions .session').dataset.mark = 'kept'")
     wait("document.getElementById('streaming').textContent.length > 0", "streamed text arrives after the work events")
     wait("document.querySelector('#sessions .session').dataset.mark === 'kept'", "work events do not redraw the list")
+    js("const i=document.getElementById('input'); i.value='/'; i.dispatchEvent(new Event('input'))")
+    wait("!document.getElementById('slash-menu').hidden && document.getElementById('slash-options').textContent === '/btw/fork'", "running Claude excludes compact")
+    js("document.getElementById('input').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))")
+    wait("document.getElementById('slash-menu').hidden && document.querySelector('#sessions .session.running')", "Escape closes commands without stopping the reply")
     say("이것도")
-    wait("[...document.querySelectorAll('.user')].some(u=>u.textContent==='이것도') && document.getElementById('input').value===''", "adds a message with Enter while running")
+    wait("document.querySelectorAll('#queue-rows .queue-row').length === 1 && document.querySelector('#queue-rows .queue-text').textContent === '이것도' && document.getElementById('input').value===''", "Enter while running queues the message above the composer")
     shot("running")
     # With text in the composer, Send is shown and Stop stays beside it; with nothing typed Stop is the send button
     js("const i = document.getElementById('input'); i.value = '두 번째 생각'; i.dispatchEvent(new Event('input'))")
@@ -316,6 +326,10 @@ try:
     shot("running-send")
     js("document.getElementById('stop').click()")
     wait("document.getElementById('entries').textContent.includes('Stopped') && document.getElementById('stop').hidden", "the Stop button stops the reply")
+    # Stop paused the queue, so the held message waits until Resume
+    wait("!document.getElementById('queue-head').hidden && document.getElementById('queue-status').textContent === 'Queue paused · 1 waiting'", "the stopped reply pauses the queue with the message held")
+    js("document.getElementById('queue-resume').click()")
+    wait("document.getElementById('queue').hidden && [...document.querySelectorAll('.user')].some(u => u.textContent === '이것도')", "Resume sends the held message")
     js("const i = document.getElementById('input'); i.value = ''; i.dispatchEvent(new Event('input'))")
     wait("document.getElementById('send').getAttribute('aria-label') === 'Send' && !document.getElementById('send').classList.contains('stop')", "after the reply stops, the button is Send again")
     wait("[...document.querySelectorAll('#sessions .sub')].some(x => x.textContent === 'Claude · Just now')", "an idle conversation shows the time since its update")
@@ -372,23 +386,23 @@ try:
     wait("document.getElementById('context-pop').hidden", "closed the small-window details")
     wd("POST", f"/session/{sid}/window/rect", {"width": win["width"], "height": win["height"]})
     js("document.getElementById('engine-chip').click()")
-    js(pick.format(".seg"), "Grok")
-    wait(names + " === 'Default,Grok X' && document.querySelectorAll('#effort-list button:disabled').length === 1"
+    js(pick.format(".seg"), "Codex")
+    wait(names + " === 'Default,GPT' && document.querySelectorAll('#effort-list button:disabled').length === 1"
          " && [document.getElementById('engine-name').textContent, document.getElementById('effort-name').textContent].join(' · ') === 'Opus · max'", "engine column only changes the list (not applied)")
-    js(pick.format("#model-list"), "Grok X")
-    wait("[document.getElementById('engine-name').textContent, document.getElementById('effort-name').textContent].join(' · ')" + " === 'Grok X · Default'", "picking a model changes the engine, and effort is Default")
+    js(pick.format("#model-list"), "GPT")
+    wait("[document.getElementById('engine-name').textContent, document.getElementById('effort-name').textContent].join(' · ')" + " === 'GPT · Default'", "picking a model changes the engine, and effort is Default")
     wait("!document.getElementById('engine-menu').hidden", "window stays open when the engine changes")
-    js(pick.format("#effort-list"), "high")
-    wait("[document.getElementById('engine-name').textContent, document.getElementById('effort-name').textContent].join(' · ')" + " === 'Grok X · high'", "selected value applied")
+    js(pick.format("#effort-list"), "medium")
+    wait("[document.getElementById('engine-name').textContent, document.getElementById('effort-name').textContent].join(' · ')" + " === 'GPT · medium'", "selected value applied")
     key("Escape", key="Escape")
     wait("document.getElementById('engine-menu').hidden", "closed with Esc after selecting")
-    say("그록에게")
-    wait("document.querySelector('#sessions .dot.grok') && document.querySelectorAll('#sessions .session').length === 2", "Grok conversation created")
-    wait("document.querySelector('#entries .md h2')", "Grok answer")
+    say("코덱스에게")
+    wait("document.querySelector('#sessions .dot.codex') && document.querySelectorAll('#sessions .session').length === 2", "Codex conversation created")
+    wait("document.querySelector('#entries .md h2')", "Codex answer")
     js("[...document.querySelectorAll('#sessions .open')].find(b=>b.textContent.includes('첫 질문')).click()")
     wait("document.querySelectorAll('.user').length === 3", "reopens the previous conversation")
     # 0.2: usage line above the conversation, context ring and details, sub-agents
-    wait("document.querySelectorAll('#usage-line .ul-item').length === 3", "usage line above the conversation")
+    wait("document.querySelectorAll('#usage-line .ul-item').length === 2", "usage line above the conversation")
     wait("[...document.querySelectorAll('#usage-line .ul-fill')].every(f => f.getBoundingClientRect().width > 1 && f.getBoundingClientRect().height > 1)", "usage line bars are filled")
     wait("document.getElementById('ctx-meter').dataset.tip === 'Context 42% used'", "context meter 42%")
     # When the model window is open, pressing the indicator closes the model window, and only one detail window opens
@@ -462,6 +476,8 @@ try:
     # Attachments: upload, limit, send, large view, download
     js(UPLOAD, [["사진.png", list(png_bytes())], ["보고서.txt", list(b"hello")]])
     wait("document.querySelectorAll('.file-chip .fsize').length === 2 && document.querySelector('.file-chip img')", "two attachments uploaded", 30)
+    js("const i=document.getElementById('input'); i.value='/'; i.dispatchEvent(new Event('input'))")
+    wait("document.getElementById('slash-menu').hidden", "attachments hide command suggestions")
     js(UPLOAD, [[f"f{i}.txt", [65]] for i in range(9)])
     wait("document.getElementById('error').textContent.includes('10 files')", "more than 10 at once is blocked")
     js("document.getElementById('error').hidden = true")
@@ -474,6 +490,10 @@ try:
     js("document.querySelector('#entries .msg-image').click()")
     wait("document.getElementById('quicklook').open && document.getElementById('quicklook-img').getAttribute('src').startsWith('blob:')"
          " && document.getElementById('quicklook-img').naturalWidth === 8", "image in large view", 30)
+    js("document.getElementById('quicklook-in').click()")
+    wait("document.getElementById('quicklook-img').style.transform.includes('scale(1.25)')", "chat quicklook: zoom in")
+    js("document.getElementById('quicklook-fit').click()")
+    wait("document.getElementById('quicklook-img').style.transform.includes('scale(1)')", "chat quicklook: fit")
     shot("quicklook")
     js("document.getElementById('quicklook-close').click()")
     js("[...document.querySelectorAll('.attach-card')].find(b => b.textContent.includes('보고서.txt')).click()")
@@ -486,6 +506,42 @@ try:
         shot("failed-download")
         raise SystemExit("FAIL received file is not in the save folder: " + target)
     print("ok   received file saved to the Airis Downloads folder")
+
+    attachment_conv = js("return document.querySelector('#sessions .active').dataset.id")
+    js("document.getElementById('new-chat').click()")
+    js("[...document.querySelectorAll('#sessions .session')].find(n => n.dataset.id === arguments[0]).querySelector('.open').click()", attachment_conv)
+    wait("document.querySelector('#entries .msg-image img').naturalWidth === 8 && document.querySelector('#entries .attach-card .fname').textContent === '보고서.txt'", "sent attachments remain after reopening")
+
+    # Assistant attachments arrive as finished message events, even without reply text.
+    wait("!document.getElementById('send').classList.contains('stop')", "ready for assistant files")
+    reply_files = "#entries .assistant-entry .msg-files"
+    say("reply with files")
+    wait(f"document.querySelector('{reply_files} img').naturalWidth === 8"
+         f" && document.querySelector('{reply_files} .fname').textContent === 'reply.txt'"
+         " && document.querySelector('#entries .entry:last-child .reply-footer')"
+         " && !document.getElementById('send').classList.contains('stop')", "assistant text and files arrive live")
+    js(f"document.querySelector('{reply_files} .msg-image').click()")
+    wait("document.getElementById('quicklook').open && document.getElementById('quicklook-img').naturalWidth === 8",
+         "assistant image opens in large view")
+    js("document.getElementById('quicklook-close').click()")
+    js(f"document.querySelector('{reply_files} .attach-card').click()")
+    target = pathlib.Path(home) / "Downloads" / "Airis" / "reply.txt"
+    end = time.time() + 30
+    while time.time() < end and not target.exists():
+        time.sleep(.3)
+    assert target.read_bytes() == b"Assistant attachment", "assistant file download"
+    say("reply with files only")
+    wait(f"document.querySelectorAll('{reply_files}').length === 2"
+         " && document.querySelector('#entries .entry:last-child .msg-image img').naturalWidth === 8"
+         " && document.querySelector('#entries .entry:last-child .fname').textContent === 'reply.txt'"
+         " && !document.querySelector('#entries .entry:last-child .reply-footer')"
+         " && !document.getElementById('send').classList.contains('stop')", "assistant file-only reply arrives live")
+    js("document.getElementById('new-chat').click()")
+    js("[...document.querySelectorAll('#sessions .session')].find(n => n.dataset.id === arguments[0]).querySelector('.open').click()", attachment_conv)
+    wait(f"document.querySelectorAll('{reply_files}').length === 2"
+         f" && [...document.querySelectorAll('{reply_files} img')].every(img => img.naturalWidth === 8)"
+         f" && [...document.querySelectorAll('{reply_files} .fname')].every(n => n.textContent === 'reply.txt')",
+         "assistant attachments remain after reopening")
 
     # Ctrl+V: an image attaches; a clipboard that also holds text pastes as text
     paste = ("const dt=new DataTransfer(); dt.items.add(new File([new Uint8Array(arguments[0])],'image.png',{type:'image/png'}));"
@@ -515,8 +571,11 @@ try:
     menu_click("Rename")
     js("const i = document.getElementById('rename-input'); i.value = '새 이름'; document.getElementById('rename-form').requestSubmit()")
     wait("document.getElementById('title').textContent === '새 이름'", "rename")
-    js("document.getElementById('chat-more').click()")
-    menu_click("Compact context")
+    js("const i=document.getElementById('input'); i.value='/co'; i.dispatchEvent(new Event('input'))")
+    wait("!document.getElementById('slash-menu').hidden && document.getElementById('slash-options').textContent === '/compact'", "Claude compact autocomplete")
+    js("document.querySelector('#slash-options button').click()")
+    wait("document.getElementById('input').value === '/compact ' && document.getElementById('slash-menu').hidden", "click completes compact")
+    say("/compact ")
     wait("document.getElementById('notice').hidden === false && document.getElementById('notice-text').textContent.includes('Compaction')"
          " && document.getElementById('entries').textContent.includes('Conversation compacted.')", "compact context")
     shot("chat-menu-after")
@@ -545,7 +604,24 @@ try:
     say("분기 원본")
     wait("document.querySelector('#entries .md h2') && !document.getElementById('send').classList.contains('stop')", "fork source conversation and answer")
     type_text("/")
-    wait("!document.getElementById('slash-menu')", "typing / shows no hint list")
+    wait("!document.getElementById('slash-menu').hidden && document.querySelector('.slash-heading').textContent === 'Commands'"
+         " && [...document.querySelectorAll('#slash-options button')].slice(0,2).map(b=>b.textContent).join() === '/btw,/fork'", "typing / shows command names")
+    shot("slash-commands")
+    press("ArrowDown", 40)
+    wait("document.querySelector('#slash-options [aria-selected=true]').textContent === '/fork'", "Down selects fork")
+    press("ArrowUp", 38)
+    press("Tab", 9)
+    wait("document.getElementById('input').value === '/btw ' && document.getElementById('slash-menu').hidden", "Up and Tab complete btw")
+    type_text("/f")
+    press("Enter", 13)
+    wait("document.getElementById('input').value === '/fork ' && document.getElementById('slash-menu').hidden", "Enter completes a prefix")
+    type_text("/b")
+    js("document.getElementById('input').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,keyCode:229,bubbles:true}))")
+    wait("document.getElementById('input').value === '/b' && !document.getElementById('slash-menu').hidden", "IME Enter leaves completion alone")
+    press("Escape", 27)
+    wait("document.getElementById('slash-menu').hidden && document.getElementById('input').value === '/b'", "Escape dismisses completion")
+    type_text("/btw\n")
+    wait("document.getElementById('slash-menu').hidden", "newline hides commands")
     type_text("/btw 이건 무슨 뜻?")
     press("Enter", 13)
     wait("!document.getElementById('side').hidden && document.querySelector('#side-list .side-q').textContent === '이건 무슨 뜻?'", "question in the side chat pane")
@@ -576,7 +652,7 @@ try:
     wait("[...document.querySelectorAll('#side-tabs .side-tab-name')].map(x=>x.textContent).includes('New side chat')", "typing only /btw opens an empty side chat")
     js("document.getElementById('new-chat').click()")
     wait("document.getElementById('side-list').textContent.includes('Start a conversation first.') && document.getElementById('side-input').disabled", "new chat: pane shows only the hint")
-    js("[...document.querySelectorAll('#sessions .open')].find(b => b.textContent.includes('그록에게')).click()")
+    js("[...document.querySelectorAll('#sessions .open')].find(b => b.textContent.includes('코덱스에게')).click()")
     wait("document.querySelectorAll('#side-tabs .side-tab').length === 0", "switching to another conversation shows only its tabs (none)")
     js("[...document.querySelectorAll('#sessions .open')].find(b => b.textContent.includes('분기 원본') && !b.textContent.includes('(fork)')).click()")
     wait("[...document.querySelectorAll('#side-tabs .side-tab-name')].map(x=>x.textContent).join() === '이건 무슨 뜻?,New side chat'", "back to the original keeps its tabs")
@@ -721,6 +797,85 @@ try:
     wait("document.getElementById('title').textContent === '분기 원본 (fork) (fork)' && document.getElementById('input').value === ''", "back in the fork conversation")
     print("ok   quotes checked")
 
+    # Message queue: while a reply runs, Enter holds a message above the composer and Ctrl+Enter steers it into the reply now.
+    # Held messages keep their order. Steer sends one now, Edit takes one back into the composer, Stop pauses the queue.
+    js("document.getElementById('new-chat').click()")
+    wait("document.getElementById('title').textContent === 'New chat'", "queue: new chat")
+    say("느리게 큐")
+    wait("document.getElementById('input').value === ''", "the send is done")
+    wait("document.getElementById('send').classList.contains('stop') && document.querySelector('#sessions .session.running')", "queue: a slow reply runs")
+    js("const i = document.getElementById('input'); i.value = '조종 글'; i.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', ctrlKey: true, keyCode: 13, bubbles: true, cancelable: true}))")
+    wait("document.getElementById('input').value === ''", "the send is done")
+    wait("[...document.querySelectorAll('#entries .user')].some(u => u.textContent === '조종 글') && document.getElementById('queue').hidden", "Ctrl+Enter steers: the text joins the running reply at once, nothing is queued")
+    say("큐 하나")
+    wait("document.getElementById('input').value === ''", "the send is done")
+    wait("document.querySelectorAll('#queue-rows .queue-row').length === 1 && document.querySelector('#queue-rows .queue-text').textContent === '큐 하나' && !document.getElementById('queue').hidden", "Enter queues the message above the composer")
+    wait("![...document.querySelectorAll('#entries .user')].some(u => u.textContent === '큐 하나')", "a queued message is not in the chat yet")
+    say("큐 둘")
+    wait("document.getElementById('input').value === ''", "the send is done")
+    wait("document.querySelectorAll('#queue-rows .queue-row').length === 2", "a second message queues behind the first")
+    # An attachment-only message: its row shows the file name
+    js(UPLOAD, [["메모.txt", list(b"memo")], ["queue.png", list(png_bytes())]])
+    wait("document.querySelectorAll('.file-chip .fsize').length === 2", "queue: attachment uploaded", 30)
+    say("")
+    wait("document.getElementById('input').value === ''", "the send is done")
+    wait("document.querySelectorAll('#queue-rows .queue-row').length === 3 && document.querySelectorAll('#queue-rows .queue-text')[2].textContent === '메모.txt, queue.png' && document.querySelectorAll('.file-chip').length === 0", "an attachment-only message queues, and its row shows the file name")
+    queue_files = "document.querySelector('#queue-rows .msg-image img').naturalWidth === 8 && document.querySelector('#queue-rows .attach-card .fname').textContent === '메모.txt'"
+    wait(queue_files, "queued image and file card")
+    queue_conv = js("return document.querySelector('#sessions .active').dataset.id")
+    js("document.getElementById('new-chat').click()")
+    js("[...document.querySelectorAll('#sessions .session')].find(n => n.dataset.id === arguments[0]).querySelector('.open').click()", queue_conv)
+    wait(queue_files, "queued attachments remain after reopening")
+    for n, word in enumerate(["큐 셋", "큐 넷", "큐 다섯"]):
+        say(word)
+        wait("document.getElementById('input').value === ''", "the send is done")
+        wait(f"document.querySelectorAll('#queue-rows .queue-row').length === {4 + n}", f"queued {word}")
+    wait("[...document.querySelectorAll('#queue-rows .queue-text')].map(x => x.textContent).join('|') === '큐 하나|큐 둘|메모.txt, queue.png|큐 셋|큐 넷|큐 다섯'", "rows keep the order they were sent in")
+    # Many rows scroll inside the panel (at most 30% of the window height); at 640x440 the composer still fits
+    wait("document.getElementById('queue-rows').clientHeight <= innerHeight * 0.3 + 1", "the rows take at most 30% of the window height")
+    wait("(() => { const rows = [...document.querySelectorAll('#queue-rows .queue-row')];"
+         " const files = rows[2].querySelector('.msg-files').getBoundingClientRect();"
+         " return files.bottom <= rows[2].getBoundingClientRect().bottom && files.bottom <= rows[3].getBoundingClientRect().top; })()",
+         "queued attachments fit their row without overlapping the next row")
+    shot("queue")
+    wd("POST", f"/session/{sid}/window/rect", {"width": 640, "height": 440})
+    wait("(r => r.bottom <= innerHeight && r.top >= 0)(document.getElementById('composer').getBoundingClientRect()) && document.getElementById('input').getBoundingClientRect().bottom <= innerHeight"
+         " && document.getElementById('queue-rows').scrollHeight > document.getElementById('queue-rows').clientHeight", "640x440 with six waiting: the composer fits and the rows scroll")
+    shot("queue-narrow")
+    wd("POST", f"/session/{sid}/window/rect", {"width": qwin["width"], "height": qwin["height"]})
+    # Steer: the second row goes into the running reply now and leaves the queue
+    js("document.querySelectorAll('#queue-rows .queue-row')[1].querySelector('.queue-steer').click()")
+    wait("[...document.querySelectorAll('#entries .user')].some(u => u.textContent === '큐 둘') && document.querySelectorAll('#queue-rows .queue-row').length === 5", "Steer sends that message into the running reply now")
+    # Trash: the first row is removed
+    js("document.querySelectorAll('#queue-rows .queue-row')[0].querySelector('[aria-label=\"Delete queued message\"]').click()")
+    wait("document.querySelectorAll('#queue-rows .queue-row').length === 4 && ![...document.querySelectorAll('#queue-rows .queue-text')].some(x => x.textContent === '큐 하나')", "the trash button removes one message")
+    # Edit on the attachment row: it leaves the queue, and its text and file come back into the composer
+    js("document.querySelectorAll('#queue-rows .queue-row')[0].querySelector('.queue-more').click()")
+    wait("!document.getElementById('menu').hidden && [...document.querySelectorAll('#menu button')].map(b => b.textContent).join('|') === 'Edit|Copy'", "the row menu offers Edit and Copy")
+    menu_click("Edit")
+    wait("document.querySelectorAll('#queue-rows .queue-row').length === 3 && document.querySelectorAll('.file-chip .fname')[0].textContent === '메모.txt' && document.getElementById('input').value === ''", "Edit takes the message out of the queue; its file goes back into the composer")
+    js("window.__copied = null; navigator.clipboard.writeText = t => { window.__copied = t; return Promise.resolve(); }")
+    js("document.querySelectorAll('#queue-rows .queue-row')[1].querySelector('.queue-more').click()")
+    menu_click("Copy")
+    wait("window.__copied === '큐 넷'", "Copy puts the message text on the clipboard")
+    say("큐 첨부")
+    wait("document.querySelectorAll('#queue-rows .queue-row').length === 4 && document.querySelectorAll('.file-chip').length === 0", "edited files are queued again")
+    # Stop pauses the queue: the header says so and Resume sends the first message
+    js("document.getElementById('send').click()")
+    wait("document.getElementById('entries').textContent.includes('Stopped')", "Stop ends the reply")
+    wait("!document.getElementById('queue-head').hidden && document.getElementById('queue-status').textContent === 'Queue paused · 4 waiting' && document.getElementById('queue-resume').textContent === 'Resume'", "a stopped reply pauses the queue; the header says so")
+    shot("queue-paused")
+    js("document.getElementById('queue-resume').click()")
+    wait("document.getElementById('queue').hidden && ['큐 셋', '큐 넷', '큐 다섯'].every(t => [...document.querySelectorAll('#entries .user')].some(u => u.textContent === t))", "Resume sends the messages one after another until the queue is empty", 60)
+    wait("document.querySelector('#entries .msg-image img').naturalWidth === 8 && document.querySelector('#entries .attach-card .fname').textContent === '메모.txt'", "queued attachments appear when sent")
+    js("document.getElementById('new-chat').click()")
+    js("[...document.querySelectorAll('#sessions .session')].find(n => n.dataset.id === arguments[0]).querySelector('.open').click()", queue_conv)
+    wait("document.querySelector('#entries .msg-image img').naturalWidth === 8 && document.querySelector('#entries .attach-card .fname').textContent === '메모.txt'", "sent queued attachments remain after reopening")
+    print("ok   queue checked")
+    # Back in the fork the later Docs and tab checks were written for (its draft is typed there)
+    js("[...document.querySelectorAll('#sessions .open')].find(b => b.textContent.includes('(fork) (fork)')).click()")
+    wait("document.getElementById('title').textContent === '분기 원본 (fork) (fork)' && document.getElementById('input').value === ''", "back in the fork conversation after the queue checks")
+
     # Documents: sidebar tree, tabs in the right pane, wikilinks, graph, alternation with the side conversation,
     # usage screen, narrow window (fake_relay's vault copy)
     def tree(text, mods=None):
@@ -754,6 +909,24 @@ try:
     wait("document.querySelector('#docs-note .docs-table table') && document.querySelector('#docs-note pre')", "doc: table and code block")
     wait("!document.getElementById('docs-note').textContent.includes('node_size') && !document.getElementById('docs-note').textContent.includes('parent:')", "doc: front matter hidden")
     wait("document.querySelector('#docs-note .docs-image img') && document.querySelector('#docs-note .docs-image img').src.startsWith('blob:')", "doc: image")
+    doc_image = "document.querySelector('#docs-note .docs-image-open')"
+    wait(doc_image + " && !" + doc_image + ".disabled", "document image button ready")
+    js(doc_image + ".focus()")
+    wd("POST", f"/session/{sid}/actions", {"actions": [{"type": "key", "id": "kb", "actions": [
+        {"type": "keyDown", "value": "\ue007"}, {"type": "keyUp", "value": "\ue007"}]}]})
+    wait("document.getElementById('quicklook').open && document.getElementById('quicklook-save').hidden", "side doc image opens with keyboard, no download")
+    wait("document.getElementById('quicklook').getBoundingClientRect().top >= document.getElementById('titlebar').getBoundingClientRect().bottom", "quicklook below title bar")
+    wd("POST", f"/session/{sid}/actions", {"actions": [{"type": "key", "id": "kb", "actions": [
+        {"type": "keyDown", "value": "\ue00c"}, {"type": "keyUp", "value": "\ue00c"}]}]})
+    wait("!document.getElementById('quicklook').open && document.activeElement === " + doc_image, "Escape restores document image focus")
+    js("document.getElementById('tab-docs').click()")
+    wait(doc_image + " && !" + doc_image + ".disabled", "full Docs image ready")
+    js(doc_image + ".click()")
+    wait("document.getElementById('quicklook').open", "full Docs image opens")
+    js("document.getElementById('quicklook-backdrop').click()")
+    wait("!document.getElementById('quicklook').open && document.activeElement === " + doc_image, "backdrop restores focus")
+    js("document.getElementById('tab-chat').click()")
+    wait(pane_shown + " && " + title + " === 'Airis'", "return to side docs")
     wait("document.querySelector('#docs-tree .docs-node.on .docs-node-name').textContent === 'Airis'", "tree: open note marked")
     js("[...document.querySelectorAll('#docs-note a.wiki')].find(a=>a.textContent==='없는 문서').click()")
     wait("document.getElementById('docs-msg').textContent.includes('find doc')", "doc: missing wikilink shows a message")
@@ -877,7 +1050,7 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
     # Usage: each reset line shows the clock time (the date when it is not today) and the time left, and counts down
     js("document.getElementById('open-usage').click()")
     reset_re = "/^Resets (\\d\\d:\\d\\d|[A-Z][a-z]{2} \\d+ at \\d\\d:\\d\\d) \u00B7 in (<1m|\\d+m|\\d+h \\d+m|\\d+d( \\d+h)?)$/"
-    wait(f"[...document.querySelectorAll('#usage-body .usage-reset')].length === 3 && [...document.querySelectorAll('#usage-body .usage-reset')].every(x => {reset_re}.test(x.textContent))",
+    wait(f"[...document.querySelectorAll('#usage-body .usage-reset')].length === 2 &&[...document.querySelectorAll('#usage-body .usage-reset')].every(x => {reset_re}.test(x.textContent))",
          "usage: each reset line has the clock time and the time left")
     wait("[...document.querySelectorAll('#usage-body .usage-label span:first-child')].map(x => x.textContent).join('|').includes('5-hour')", "usage: limit names in English")
     shot("usage-resets")
@@ -898,8 +1071,8 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
     wait(pane_shown, "reopen docs pane")
 
     # Top tabs: Chat (the default) and Docs. Switching keeps the chat state and the docs pane's own state.
-    tab_state = "[document.getElementById('tab-chat'), document.getElementById('tab-docs')].map(b => b.getAttribute('aria-selected')).join()"
-    wait(tab_state + " === 'true,false' && document.documentElement.dataset.tab === 'chat' && document.getElementById('tab-chat').tabIndex === 0"
+    tab_state = "[document.getElementById('tab-chat'), document.getElementById('tab-docs'), document.getElementById('tab-agents')].map(b => b.getAttribute('aria-selected')).join()"
+    wait(tab_state + " === 'true,false,false' && document.documentElement.dataset.tab === 'chat' && document.getElementById('tab-chat').tabIndex === 0"
          " && document.getElementById('tab-docs').tabIndex === -1", "tabs: Chat is selected by default, and Tab reaches it")
     js("const i = document.getElementById('input'); i.value = '보내지 않은 글'; i.dispatchEvent(new Event('input', {bubbles: true}))")
     js(UPLOAD, [["메모.txt", list(b"memo")]])
@@ -914,7 +1087,7 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
     js("document.getElementById('docs-pane-close').click()")
     wait("document.getElementById('docs-pane').hidden && JSON.parse(localStorage.getItem('airis.docs')).open === false", "tabs: chat-side docs pane closed")
     js("document.getElementById('tab-docs').click()")
-    wait("document.documentElement.dataset.tab === 'docs' && " + tab_state + " === 'false,true'", "tabs: Docs shows the documents")
+    wait("document.documentElement.dataset.tab === 'docs' && " + tab_state + " === 'false,true,false'", "tabs: Docs shows the documents")
     wait("document.getElementById('main').offsetParent === null && document.getElementById('new-chat').offsetParent === null"
          " && document.getElementById('sessions').offsetParent === null && document.getElementById('side').hidden", "tabs: conversation, list and side chat are not shown")
     wait("(p => Math.abs(p.getBoundingClientRect().right - innerWidth) < 1 && Math.abs(p.getBoundingClientRect().left - document.getElementById('sidebar').getBoundingClientRect().right) < 1"
@@ -943,7 +1116,7 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
          "tabs: Ctrl+\\ does nothing in Docs")
     # Back in Chat: the draft and the attachment are kept, the scroll position too, and the closed pane stays closed
     js("document.getElementById('tab-chat').click()")
-    wait(tab_state + " === 'true,false' && document.getElementById('input').value === '보내지 않은 글' && document.querySelectorAll('.file-chip .fsize').length === 1"
+    wait(tab_state + " === 'true,false,false' && document.getElementById('input').value === '보내지 않은 글' && document.querySelectorAll('.file-chip .fsize').length === 1"
          " && document.getElementById('docs-pane').hidden", "tabs: Chat keeps the draft text and the attachment")
     shot("tab-chat")
     js("window.__pad = document.createElement('div'); __pad.style.height = '3000px'; document.getElementById('chat').append(__pad);"
@@ -983,7 +1156,7 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
     # Ctrl+N from Docs: Chat comes back with a new chat; the draft of the other conversation is still there
     js("document.getElementById('tab-docs').click()")
     key("KeyN", key="ㅜ", ctrlKey=True)
-    wait(tab_state + " === 'true,false' && document.getElementById('title').textContent === 'New chat' && document.getElementById('input').value === ''",
+    wait(tab_state + " === 'true,false,false' && document.getElementById('title').textContent === 'New chat' && document.getElementById('input').value === ''",
          "tabs: Ctrl+N from Docs brings Chat back to a new chat")
     js("[...document.querySelectorAll('#sessions .open')].find(b => b.textContent.includes('(fork) (fork)')).click()")
     wait("document.getElementById('input').value === '보내지 않은 글' && document.querySelectorAll('.file-chip .fsize').length === 1",
@@ -1010,10 +1183,10 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
         wait("document.getElementById('conn').textContent.includes('Connected')", "restarted: connected", 30)
     js("document.getElementById('tab-docs').click()")
     restart()
-    wait("document.documentElement.dataset.tab === 'docs' && " + tab_state + " === 'false,true'", "restart: the Docs tab is remembered")
+    wait("document.documentElement.dataset.tab === 'docs' && " + tab_state + " === 'false,true,false'", "restart: the Docs tab is remembered")
     js("document.getElementById('tab-chat').click()")
     restart()
-    wait("document.documentElement.dataset.tab === 'chat' && " + tab_state + " === 'true,false'", "restart: the Chat tab is remembered")
+    wait("document.documentElement.dataset.tab === 'chat' && " + tab_state + " === 'true,false,false'", "restart: the Chat tab is remembered")
     # The pane was open before the restart, so it is still open (pressing Docs would close it)
     wait(pane_shown + " && JSON.parse(localStorage.getItem('airis.docs')).open === true", "restart: chat-side docs pane still open")
     shot("tab-chat-docs-pane")
@@ -1033,6 +1206,186 @@ const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
     wait("document.getElementById('docs-status').textContent.includes('Synced just now')", "fetched again after reconnecting")
     csp = js("try { eval('1'); return 'eval-allowed' } catch (e) { return 'blocked' }")
     print("CSP eval:", csp)
+    # Live refresh: with the docs pane open and the window in front, the app picks up an edit in the vault by itself
+    # (quiet syncs every 5 s). Only the changed file is downloaded: the saved copy of an unchanged file keeps its time.
+    # Nothing is redrawn while text is selected in a doc; the redraw comes once the selection is gone.
+    def check(ok, what):
+        if not ok:
+            shot("failed")
+            raise SystemExit(f"FAIL {what}")
+        print("ok  ", what)
+
+    saved_docs = os.path.join(home, "data", "dev.airis.desktop", "docs")
+    def saved_mtime(rel):
+        return os.stat(os.path.join(saved_docs, *rel.split("/"))).st_mtime_ns
+
+    def edit_vault(rel, text):
+        with open(os.path.join(VAULT, *rel.split("/")), "a", encoding="utf-8") as f:
+            f.write(text)
+
+    airis = "00 Home/Airis.md"
+    other = "10 System/진행 중/작업.md"  # not edited: must not be downloaded again
+    js("[...document.querySelectorAll('#docs-tabs .side-tab')].find(t => t.textContent.includes('Airis')).click()")
+    wait(f"{title} === 'Airis' && !document.getElementById('docs-note').hidden && {pane_shown}", "live: the Airis note is open in the pane")
+    other_before = saved_mtime(other)
+    edit_vault(airis, "\n\n" + "\n\n".join(f"여러 줄 {i}" for i in range(1, 41)) + "\n\n실시간 갱신 하나\n")
+    wait("document.getElementById('docs-note').textContent.includes('실시간 갱신 하나')", "live: an edit in the vault shows without a click", 15)
+    check(saved_mtime(other) == other_before, "live: a file that did not change is not downloaded again")
+    with open(os.path.join(saved_docs, *airis.split("/")), encoding="utf-8") as f:
+        check("실시간 갱신 하나" in f.read(), "live: the saved copy has the changed file")
+    # The note keeps its scroll position, the tab and the expanded folder
+    scrollable = js("const n = document.getElementById('docs-note'); return n.scrollHeight > n.clientHeight + 300")
+    check(scrollable, "live: the note is long enough to scroll")
+    js("document.getElementById('docs-note').scrollTop = 200")
+    edit_vault(airis, "\n\n실시간 갱신 둘\n")
+    # Text selected in the note (the title): the redraw waits for the selection to go
+    js("const r = document.createRange(); r.selectNodeContents(document.querySelector('#docs-note .docs-title')); const s = getSelection(); s.removeAllRanges(); s.addRange(r)")
+    time.sleep(12)
+    check(js("return !document.getElementById('docs-note').textContent.includes('실시간 갱신 둘') && getSelection().toString() === 'Airis'"),
+          "live: no redraw while text is selected in the doc")
+    check(js("return document.getElementById('docs-note').scrollTop === 200"), "live: the scroll position is kept while waiting")
+    js("getSelection().removeAllRanges()")
+    wait("document.getElementById('docs-note').textContent.includes('실시간 갱신 둘')", "live: the waiting change is drawn once the selection is gone", 15)
+    check(js("return document.getElementById('docs-note').scrollTop === 200"), "live: the scroll position is kept after the redraw")
+    check(js("return document.querySelectorAll('#docs-tabs .side-tab').length === 1 && document.querySelector('#docs-tabs .side-tab').textContent.includes('Airis')"),
+          "live: the tabs are kept")
+    check(js("const r = [...document.querySelectorAll('#docs-tree .docs-node')].find(b => b.querySelector('.docs-node-name').textContent === '10 System'); return !!r && r.getAttribute('aria-expanded') === 'true'"),
+          "live: the expanded folder is kept")
+    check(saved_mtime(other) == other_before, "live: the unchanged file is still not downloaded again")
+    print("ok   live refresh checked")
+    # ---- Agents tab: the board of delegate jobs (by folder) and of conversations' sub-agents. Asks the relay every 3 s while on screen.
+    def hits():
+        with urllib.request.urlopen(server + "/__fake/agents-hits", timeout=10) as r:
+            return json.load(r)["count"]
+
+    CARD = "const card = n => [...document.querySelectorAll('#agents-projects .ag-card')].find(c => c.querySelector('.ag-name').textContent === n);"
+    LEADS = "[...document.querySelectorAll('#agents-projects .ag-lead .ag-name')].map(n => n.textContent)"
+    # A conversation with sub-agents. A finished sub-agent shows Done in the Sub-agents dialog, not the step it last reported.
+    js("document.getElementById('new-chat').click()")
+    say("에이전트 돌려")
+    wait("document.getElementById('agents-line').textContent.includes('sub-agents running')", "agents: a conversation with sub-agents runs")
+    wait("!document.getElementById('agents-line').hidden && document.getElementById('agents-line').textContent.includes('5 sub-agents') && !document.getElementById('agents-line').textContent.includes('running')", "agents: the sub-agents finish")
+    js("document.getElementById('agents-line').click()")
+    wait("document.querySelector('#agents-body [data-id=a4] .sub').textContent.startsWith('Done · ')"
+         " && document.querySelector('#agents-body [data-id=a1] .sub').textContent.startsWith('Done · ')", "sub-agents dialog: a finished agent shows Done, not its last step")
+    js("document.getElementById('agents-close').click()")
+    wait("!document.getElementById('agents-dialog').open", "agents: dialog closed")
+    js("document.getElementById('tab-agents').click()")
+    wait("document.documentElement.dataset.tab === 'agents' && document.getElementById('tab-agents').getAttribute('aria-selected') === 'true'"
+         " && !document.getElementById('agents-screen').hidden && getComputedStyle(document.getElementById('main')).display === 'none'", "Agents: the tab shows the board and hides the chat")
+    wait(LEADS + ".length === 4 && ['work/Relay', 'work/Airis', 'No folder', '에이전트 돌려'].every(n => " + LEADS + ".includes(n))",
+         "board: a column per project (two folders, no folder, the conversation)")
+    wait("(r => r.dataset.tone === 'running' && r.querySelector('.ag-name').textContent === 'Airis agents' && r.querySelector('.ag-task').textContent.startsWith('4 projects · '))"
+         "(document.querySelector('#agents-root .ag-card'))", "board: the root card summarises the projects")
+    wait("(() => { " + CARD + " return [['api-contract', 'rgb(59, 130, 246)'], ['lint', 'rgb(34, 197, 94)'], ['flaky-sync', 'rgb(239, 68, 68)'], ['parse-tests', 'rgb(107, 114, 128)']]"
+         ".every(([n, v]) => card(n) && getComputedStyle(card(n), '::before').backgroundColor === v); })()", "board: stripes are blue, green, red and grey by state")
+    wait("(() => { " + CARD + " const s = n => card(n) && card(n).querySelector('.ag-state').textContent;"
+         " return /^Running · \\d\\d:\\d\\d$/.test(s('api-contract')) && /^Queued · /.test(s('parse-tests')) && /^Held · /.test(s('review-docs'))"
+         " && /^Failed · /.test(s('flaky-sync')) && /^Done · /.test(s('lint')) && /^Blocked · /.test(s('release-notes'))"
+         " && /^Cancelled · /.test(s('old-cancel')) && /^Dropped · /.test(s('misc-check')); })()", "board: every state has its word and mm:ss")
+    wait("(() => { " + CARD + " return card('parse-tests').querySelector('.ag-task').textContent === 'After 3f1c9a0e · Depth 1'"
+         " && card('release-notes').parentElement.style.paddingLeft === '28px' && card('lint').parentElement.style.paddingLeft === '0px'"
+         " && card('api-contract').querySelector('.ag-task').textContent === 'No dependencies'; })()", "board: dependencies as text, depth indents the card")
+    wait("getComputedStyle(document.querySelector('#agents-projects .ag-workers')).gridTemplateColumns.split(' ').length === 2", "board: workers are in two columns")
+    wait("(() => { " + CARD + " return card('Read docs').parentElement.style.paddingLeft === '14px' && card('Summarise the docs').parentElement.style.paddingLeft === '28px'"
+         " && card('Summarise the docs').querySelector('.ag-task').textContent === 'Delegated by Read docs'"
+         " && card('Research').querySelector('.ag-state').textContent.startsWith('Done · ') && card('Lint').querySelector('.ag-task').textContent === 'Delegated by 에이전트 돌려'; })()",
+         "board: a conversation's sub-agents are indented by depth, and a finished one shows no old step")
+    # One elbow per project, each from the root card's bottom centre to its lead card's top centre (measured on the drawn board)
+    wait("(() => { const o = document.getElementById('agents-board').getBoundingClientRect(); const rr = document.querySelector('#agents-root .ag-card').getBoundingClientRect();"
+         " const fx = rr.left - o.left + rr.width / 2, fy = rr.bottom - o.top; const leads = [...document.querySelectorAll('#agents-projects .ag-lead')];"
+         " const paths = [...document.querySelectorAll('#agents-lines path')];"
+         " return paths.length === leads.length && leads.every((l, i) => { const r = l.getBoundingClientRect(); const x = r.left - o.left + r.width / 2, y = r.top - o.top;"
+         " const n = paths[i].getAttribute('d').match(/-?[0-9.]+/g).map(Number); const end = n.length === 5 ? [n[3], n[4]] : [n[0], n[2]];"
+         " return Math.abs(n[0] - fx) < 1 && Math.abs(n[1] - fy) < 1 && Math.abs(end[0] - x) < 1 && Math.abs(end[1] - y) < 1; }); })()",
+         "board: one elbow line per project, from the root card to its lead")
+    wait("(c => { const r = c.getBoundingClientRect(); const el = document.getElementById('agents-scroll'); const s = el.getBoundingClientRect(); return Math.abs((r.left + r.width / 2) - (s.left + el.clientWidth / 2)) < 2; })"
+         "(document.querySelector('#agents-root .ag-card'))", "board: the root card is centred on the visible board")
+    shot("agents-board")
+    # The board refreshes by itself: tabs-board finishes six seconds after the first ask, and nothing else changes it
+    wait("(() => { " + CARD + " return card('tabs-board') && card('tabs-board').dataset.tone === 'done' && card('tabs-board').querySelector('.ag-state').textContent.startsWith('Done · '); })()",
+         "board: refreshes by itself (tabs-board finishes)", 30)
+    # The clock of a running job moves every second
+    clock = "[...document.querySelectorAll('#agents-projects .ag-card .ag-state')].find(s => s.textContent.startsWith('Running')).textContent"
+    first = js("return " + clock)
+    time.sleep(2.2)
+    second = js("return " + clock)
+    check(first.startswith("Running · ") and first != second, "board: the clock counts while the board is on screen")
+    # Asks the relay every 3 s while the tab is on screen, and not at all while another tab is
+    n0 = hits()
+    time.sleep(4)
+    check(hits() > n0, "board: asks the relay while on screen")
+    js("document.getElementById('tab-chat').click()")
+    wait("document.documentElement.dataset.tab === 'chat' && getComputedStyle(document.getElementById('main')).display !== 'none'", "Chat: the board is left")
+    time.sleep(0.5)
+    n2 = hits()
+    time.sleep(4.5)
+    check(hits() == n2, "board: no asks while another tab is on screen")
+    js("document.getElementById('tab-agents').click()")
+    wait("document.documentElement.dataset.tab === 'agents'", "Agents: back on the board")
+    n4 = hits()
+    time.sleep(4)
+    check(hits() > n4, "board: asks again when the tab comes back")
+    # The usage button brings Chat back from this tab, as it does from Docs
+    js("document.getElementById('open-usage').click()")
+    wait("document.documentElement.dataset.tab === 'chat' && !document.getElementById('usage').hidden && document.getElementById('tab-chat').getAttribute('aria-selected') === 'true'",
+         "Agents: Usage brings Chat back and shows the usage screen")
+    js("document.getElementById('open-usage').click()")  # the Usage button closes its screen again
+    wait("document.documentElement.dataset.tab === 'chat' && document.getElementById('usage').hidden", "Agents: Usage closes again from Chat")
+    js("document.getElementById('tab-agents').click()")
+    wait("document.documentElement.dataset.tab === 'agents'", "Agents: selected for the narrow check")
+    # Smallest window: the board scrolls sideways inside its own area, and the page itself does not scroll
+    awin = wd("GET", f"/session/{sid}/window/rect")
+    wd("POST", f"/session/{sid}/window/rect", {"width": 640, "height": 440})
+    wait("(() => { const s = document.getElementById('agents-scroll'); return s.scrollWidth > s.clientWidth && document.documentElement.scrollWidth <= innerWidth"
+         " && s.getBoundingClientRect().height > 200; })()", "narrow window: the board scrolls sideways, the page does not", 10)
+    shot("agents-narrow")
+    # Scrolled sideways, the root card stays on screen (it is stuck to the left edge of the visible board)
+    wait("(() => { const s = document.getElementById('agents-scroll'); s.scrollLeft = 300; const r = document.querySelector('#agents-root .ag-card').getBoundingClientRect();"
+         " const b = s.getBoundingClientRect(); return s.scrollLeft > 0 && r.left >= b.left && r.right <= b.right; })()", "narrow window: the root card stays on screen when the board scrolls")
+    js("document.getElementById('agents-scroll').scrollLeft = 0")
+    wd("POST", f"/session/{sid}/window/rect", {"width": awin["width"], "height": awin["height"]})
+    js("document.getElementById('tab-chat').click()")
+    wait("document.documentElement.dataset.tab === 'chat'", "Agents: back to Chat")
+    print("ok   agents tab checked")
+
+    # Older server (no queue): Enter while a reply runs adds the text to that reply as before, and no queue panel appears
+    relay.kill(); relay.wait()
+    relay = subprocess.Popen([sys.executable, str(ROOT / "tools/fake_relay.py"), "--port", server.rsplit(":", 1)[1], "--no-queue"],
+                             stdout=subprocess.PIPE, text=True)
+    relay.stdout.readline()
+    wait("document.getElementById('conn').textContent.includes('Connected')", "older server: reconnected", 45)
+    js("document.getElementById('new-chat').click()")
+    say("느리게 옛것")
+    wait("document.getElementById('send').classList.contains('stop')", "older server: a slow reply runs")
+    say("옛 서버 글")
+    wait("[...document.querySelectorAll('#entries .user')].some(u => u.textContent === '옛 서버 글') && document.getElementById('queue').hidden", "older server: Enter adds to the running reply and shows no queue")
+    js("document.getElementById('send').click()")
+    wait("document.getElementById('entries').textContent.includes('Stopped')", "older server: the reply stops")
+    print("ok   older server checked")
+    # Older server (no agents route), then a daemon that does not answer: the board says so and keeps the conversations' sub-agents
+    cases = [("--no-agents", "does not list delegate jobs", "older server", "'에이전트 돌려'"),
+             ("--agents-down", "daemon is not answering", "silent daemon", "''")]
+    for flags, note, what, leads_text in cases:
+        relay.kill(); relay.wait()
+        relay = subprocess.Popen([sys.executable, str(ROOT / "tools/fake_relay.py"), "--port", server.rsplit(":", 1)[1], flags],
+                                 stdout=subprocess.PIPE, text=True)
+        relay.stdout.readline()
+        wait("document.getElementById('conn').textContent.includes('Connected')", what + ": reconnected", 45)
+        js("document.getElementById('new-chat').click()")
+        if flags == "--no-agents":
+            say("에이전트 돌려")
+            wait("!document.getElementById('agents-line').hidden && document.getElementById('agents-line').textContent.includes('5 sub-agents') && !document.getElementById('agents-line').textContent.includes('running')",
+                 "older server: the sub-agents finish")
+        js("document.getElementById('tab-agents').click()")
+        wait("!document.getElementById('agents-note').hidden && document.getElementById('agents-note').textContent.includes(" + json.dumps(note) + ")"
+             " && " + LEADS + ".join() === " + leads_text,
+             what + ": the board says what is missing" + (", and shows the conversation's sub-agents" if flags == "--no-agents" else ""))
+        if flags == "--no-agents":
+            shot("agents-older")
+        js("document.getElementById('tab-chat').click()")
+        wait("document.documentElement.dataset.tab === 'chat'", what + ": back to Chat")
+    print("ok   agents: older server and a silent daemon checked")
     # Custom title bar: Windows and macOS variants, each in its own window. The window manager is needed for maximize.
     wd("DELETE", f"/session/{sid}")
     sid = None

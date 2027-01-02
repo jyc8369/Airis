@@ -47,6 +47,9 @@ pub async fn start(config: Config) -> Result<Handle, Failure> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     proc::prepare(&mut command, &marker);
+    if let Some(send) = &config.send {
+        send.environment(&mut command);
+    }
     let mut child = command.spawn().map_err(|_| Failure::Failed)?;
     let group = child.id().ok_or(Failure::Failed)? as i32;
     let mut reaper = proc::Reaper::new(group, &marker);
@@ -450,6 +453,9 @@ impl Session {
         {
             first.insert_str(0, &preamble(self.config.prompt.as_deref()));
         }
+        if !self.fresh && self.config.send.is_some() && let Some(first) = texts.first_mut() {
+            first.insert_str(0, &format!("{}\n\n", crate::adapter::SEND_GUIDANCE));
+        }
         if std::mem::take(&mut self.cancelled)
             && let Some(first) = texts.first_mut()
         {
@@ -791,8 +797,9 @@ impl Session {
                 effort = e;
             }
         }
+        // Every message of the turn is the reply, not only the last one: what was said before a tool call stays.
         let text = match (&turn.last_message, ok) {
-            (Some(message), true) => message.clone(),
+            (Some(message), true) if turn.streamed.is_empty() => message.clone(),
             _ => std::mem::take(&mut turn.streamed),
         };
         Done {

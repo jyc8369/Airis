@@ -63,8 +63,6 @@ def usage_body(refresh):
          "limits": [{"name": "5-hour", "used_percent": 96.0 if refresh else 94.0, "resets_at": now + 12120000},
                     {"name": "Weekly", "used_percent": 23.0, "resets_at": now + 5 * 86400000}]},
         {"engine": "codex", "ok": False, "error": "Login required.", "plan": None, "fetched": now, "limits": []},
-        {"engine": "grok", "ok": True, "error": None, "plan": "Premium", "fetched": now,
-         "limits": [{"name": "Weekly", "used_percent": 61.3, "resets_at": now + 2 * 86400000}]},
     ]}
 
 
@@ -72,11 +70,41 @@ def now_ms():
     return int(time.time() * 1000)
 
 
+# GET /v1/agents (Relay/API.md, Delegate jobs). Times are relative to now. "tabs-board" finishes six seconds after the app
+# first asked for the list, so the board's 3-second refresh can be seen. AGENT_HITS counts the asks (the e2e test reads them).
+AGENT_HITS = {"n": 0, "first": None}
+
+
+def agents_body():
+    t = now_ms()
+    if AGENT_HITS["first"] is None:
+        AGENT_HITS["first"] = t
+    done_at = AGENT_HITS["first"] + 6000
+    finished = t > done_at
+
+    def job(jid, task, agent, model, state, workdir, deps, depth, created_ago, updated_ago=None, updated=None):
+        return {"id": jid, "task_id": task, "agent": agent, "model": model, "state": state, "workdir": workdir,
+                "depends_on": deps, "depth": depth, "created": t - created_ago,
+                "updated": updated if updated is not None else t - updated_ago}
+
+    return {"available": True, "jobs": [
+        job("3f1c9a0e", "api-contract", "claude", "opus", "running", "work/Relay", [], 0, 150000, 90000),
+        job("9b2d4e71", "parse-tests", "codex", None, "queued", "work/Relay", ["3f1c9a0e"], 1, 60000, 60000),
+        job("5a7c0d3f", "review-docs", "claude", "haiku", "held", "work/Relay", [], 1, 40000, 40000),
+        job("c41e8b20", "lint", "claude", None, "succeeded", "work/Relay", [], 0, 600000, 300000),
+        job("d07f3a95", "flaky-sync", "codex", "gpt", "failed", "work/Relay", [], 0, 900000, 700000),
+        job("e8a2c619", "tabs-board", "claude", "opus", "succeeded" if finished else "running", "work/Airis", [], 0,
+            30000, updated=done_at if finished else t - 20000),
+        job("f3b9d047", "release-notes", "claude", None, "blocked", "work/Airis", ["e8a2c619"], 2, 20000, 20000),
+        job("a6c1e5d8", "old-cancel", "claude", None, "cancelled", "work/Airis", [], 0, 1000000, 990000),
+        job("b2f4a7e0", "misc-check", "codex", None, "dropped", None, [], 0, 500000, 480000),
+    ]}
+
+
 MODELS = {
     "claude": [{"id": "opus", "label": "Opus", "description": "The strongest model", "efforts": ["low", "high", "max"]},
                {"id": "haiku", "label": "Haiku", "efforts": []}],
     "codex": [{"id": "gpt", "label": "GPT", "efforts": ["medium"]}],
-    "grok": [{"id": "grok-x", "label": "Grok X", "efforts": ["low", "high"]}],
 }
 
 
@@ -106,8 +134,10 @@ def branch(cid, action, body):
             title = str(body.get("title") or "").strip() or ((c["info"]["title"] + " (fork)") if c["info"]["title"] else "")
             info = copy.deepcopy(c["info"])
             info.update(id=nid, title=title, state="idle", updated=now(), archived=False, agents=[])
+            info.pop("queued", None)
+            info.pop("queue_paused", None)
             convs[nid] = {"info": info, "entries": copy.deepcopy(entries), "partial": "", "status": None,
-                          "stop": threading.Event(), "compactions": c.get("compactions", 0)}
+                          "stop": threading.Event(), "compactions": c.get("compactions", 0), "held": [], "paused": False}
             notify(nid, "changed", info=dict(info))
             return 201, info
         text = str(body.get("text") or "").strip()
@@ -147,6 +177,67 @@ def add(c, role, text, stopped=False, attachments=None):
     notify(c["info"]["id"], "message", entry=entry)
 
 
+def queue_info(c):
+    """Sets queued and queue_paused on the info the way the server does: absent when nothing is held, and queue_paused only
+    while paused. Nothing held means not paused. The caller sends the change event."""
+    info = c["info"]
+    info.pop("queued", None)
+    info.pop("queue_paused", None)
+    if not c["held"]:
+        c["paused"] = False
+        return
+    info["queued"] = copy.deepcopy(c["held"])
+    if c["paused"]:
+        info["queue_paused"] = True
+
+
+def notify_changed(cid):
+    notify(cid, "changed", info=copy.deepcopy(convs[cid]["info"]))
+
+
+def begin(cid, text, infos):
+    """Adds a user message and starts its turn. The caller holds the lock."""
+    c = convs[cid]
+    add(c, "user", text, attachments=infos)
+    c["info"]["state"] = "running"
+    c["stop"] = threading.Event()
+    notify_changed(cid)
+    threading.Thread(target=turn, args=(cid,), daemon=True).start()
+
+
+def deliver_next(cid):
+    """Starts the first held message when the queue is not paused and no turn runs. The caller holds the lock."""
+    c = convs[cid]
+    if c["held"] and not c["paused"] and c["info"]["state"] != "running":
+        held = c["held"].pop(0)
+        queue_info(c)
+        begin(cid, held["text"], held["attachments"])
+
+
+def queue_route(cid, path, method):
+    """DELETE /v1/conversations/{id}/queue/{qid} and POST .../queue/{qid}/send. Returns (status, value). The caller holds the lock."""
+    c = convs[cid]
+    held = next((h for h in c["held"] if h["id"] == path[4]), None)
+    if held is None:
+        return 404, {"error": "not_found", "message": "No such queued message."}
+    if method == "DELETE" and len(path) == 5:
+        c["held"].remove(held)
+        queue_info(c)
+        notify_changed(cid)
+        return 200, {"ok": True}
+    if method == "POST" and len(path) == 6 and path[5] == "send":
+        c["held"].remove(held)
+        c["paused"] = False
+        queue_info(c)
+        if c["info"]["state"] == "running":
+            add(c, "user", held["text"], attachments=held["attachments"])
+            notify_changed(cid)
+        else:
+            begin(cid, held["text"], held["attachments"])
+        return 200, {"ok": True}
+    return 404, {"error": "not_found", "message": "No such route."}
+
+
 def turn(cid):
     c = convs[cid]
     info = c["info"]
@@ -176,6 +267,8 @@ def turn(cid):
     notify(cid, "work", index=0, item=dict(item))
     notify(cid, "work", index=0, item={**item, "ok": True})
     pieces = ["more "] * 600 if slow else [REPLY[i:i + 7] for i in range(0, len(REPLY), 7)]
+    if last == "reply with files only":
+        pieces = []
     for piece in pieces:
         if c["stop"].wait(0.1 if slow else 0.01):
             break
@@ -186,7 +279,16 @@ def turn(cid):
         stopped = c["stop"].is_set()
         text = c["partial"]
         c["partial"], c["status"] = "", None
-        add(c, "assistant", text, stopped)
+        attachments = []
+        if last in ("reply with files", "reply with files only"):
+            # An 8x8 PNG and a text file, stored at the normal download route.
+            png = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000080000000808020000004b6d29dc"
+                                "0000001149444154789c63f8efe28215310c2d090060c261c1faab96c90000000049454e44ae426082")
+            for name, data in [("reply.png", png), ("reply.txt", b"Assistant attachment")]:
+                fid = secrets.token_hex(16)
+                files[fid] = {"name": name, "data": data}
+                attachments.append({"id": fid, "name": name, "size": len(data)})
+        add(c, "assistant", text, stopped, attachments)
         notify(cid, "done", done={"ok": True, "text": text, "stopped": stopped, "error": None,
                                   "model": "fake-model", "effort": "high", "thinking": None, "context": 12345})
         if info["engine"] == "claude":
@@ -194,9 +296,11 @@ def turn(cid):
         else:
             info["context"] = {"used": 5000, "window": None, "model": None, "compactions": 0, "updated": now()}
         for agent in info.get("agents", []):
-            agent.update(state="done", ended=now(), status=None)
+            # The last step stays on a finished agent (the real server does the same): the app must show "Done", not the step.
+            agent.update(state="done", ended=now())
         info["state"] = "idle"
         notify(cid, "changed", info=dict(info))
+        deliver_next(cid)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -287,6 +391,16 @@ class Handler(BaseHTTPRequestHandler):
             if args.no_usage:
                 return self.reply(404, {"error": "not_found", "message": "Not found."})
             return self.reply(200, usage_body("refresh=1" in self.path))
+        if path == ["__fake", "agents-hits"] and self.command == "GET":
+            return self.reply(200, {"count": AGENT_HITS["n"]})
+        if path == ["v1", "agents"] and self.command == "GET":
+            if args.no_agents:
+                return self.reply(404, {"error": "not_found", "message": "Not found."})
+            with lock:
+                AGENT_HITS["n"] += 1
+            if args.agents_down:
+                return self.reply(200, {"available": False, "jobs": []})
+            return self.reply(200, agents_body())
         if path == ["v1", "models"]:
             if args.no_models:
                 return self.reply(404, {"error": "not_found", "message": "Not found."})
@@ -301,7 +415,8 @@ class Handler(BaseHTTPRequestHandler):
                 info = {"id": cid, "title": body.get("title") or "", "engine": body["engine"],
                         "model": body.get("model"), "effort": body.get("effort"), "state": "idle", "updated": now(),
                         "archived": False, "context": None, "agents": []}
-                convs[cid] = {"info": info, "entries": [], "partial": "", "status": None, "stop": threading.Event()}
+                convs[cid] = {"info": info, "entries": [], "partial": "", "status": None, "stop": threading.Event(),
+                              "held": [], "paused": False}
                 notify(cid, "changed", info=dict(info))
                 return self.reply(200, info)
         if len(path) == 4 and path[:2] == ["v1", "conversations"] and path[3] in ("fork", "btw") and self.command == "POST":
@@ -315,6 +430,11 @@ class Handler(BaseHTTPRequestHandler):
             if not c:
                 return self.reply(404, {"error": "not_found", "message": "No such conversation."})
             action = path[3] if len(path) > 3 else None
+            if action == "queue":
+                if args.no_queue:
+                    return self.reply(404, {"error": "not_found", "message": "Not found."})
+                status, value = queue_route(cid, path, self.command)
+                return self.reply(status, value)
             if self.command == "DELETE":
                 c["stop"].set()
                 del convs[cid]
@@ -358,14 +478,28 @@ class Handler(BaseHTTPRequestHandler):
                 text = body.get("text") or ""
                 if not c["info"]["title"]:
                     c["info"]["title"] = (text.strip().splitlines() or [infos[0]["name"]])[0][:40]
-                add(c, "user", text, attachments=infos)
-                if not running:
-                    c["info"]["state"] = "running"
-                    c["stop"] = threading.Event()
-                    notify(cid, "changed", info=dict(c["info"]))
-                    threading.Thread(target=turn, args=(cid,), daemon=True).start()
+                if not args.no_queue:
+                    if c["paused"]:
+                        c["paused"] = False  # any new message resumes a paused queue (the held ones go first)
+                    if c["held"] or (running and body.get("queue")):
+                        if len(c["held"]) >= 20:
+                            return self.reply(429, {"error": "full", "message": "Too many messages are waiting."})
+                        held = {"id": secrets.token_hex(16), "text": text, "attachments": infos, "created": now()}
+                        c["held"].append(held)
+                        queue_info(c)
+                        notify_changed(cid)
+                        deliver_next(cid)
+                        return self.reply(200, {"ok": True, "queued": held["id"]})
+                if running:
+                    add(c, "user", text, attachments=infos)
+                else:
+                    begin(cid, text, infos)
             elif action == "interrupt":
                 c["stop"].set()
+                if c["held"] and not args.no_queue:
+                    c["paused"] = True
+                    queue_info(c)
+                    notify_changed(cid)
             elif action == "engine":
                 c["info"].update(engine=body["engine"], model=body.get("model"), effort=body.get("effort"))
                 notify(cid, "changed", info=dict(c["info"]))
@@ -443,6 +577,11 @@ parser.add_argument("--api", default="0.1")
 parser.add_argument("--no-api", action="store_true")
 # Answers the fork and side-question paths with 404 (imitates an old server).
 parser.add_argument("--no-branch", action="store_true")
+# Ignores the message queue: no queue flag, no queued or queue_paused, and the queue routes answer 404 (imitates an older server).
+parser.add_argument("--no-queue", action="store_true")
+# /v1/agents answers 404 (an older server), or says the delegate daemon is not answering (available false).
+parser.add_argument("--no-agents", action="store_true")
+parser.add_argument("--agents-down", action="store_true")
 args = parser.parse_args()
 server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
 server.daemon_threads = True

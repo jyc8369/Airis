@@ -31,7 +31,10 @@
   const pending = new Set(); // folders being fetched
   let syncedAt = 0;
   let lastError = "";
-  let syncing = false;
+  let failures = 0; // failed syncs in a row; after one, the next quiet sync waits longer (state.js docsLiveDelay)
+  let running = false; // a sync is going: the timer is not armed meanwhile
+  let stale = false; // the saved copy changed but the screen is not redrawn yet (the user was selecting or commenting)
+  let timer = 0; // the timer of the next quiet sync
   let paintTicket = 0; // late note or graph responses are discarded
   let graphState = null; // { graph, specs, plans, view, canvas, ctx, w, h, dpr, drag, raf, ... }
 
@@ -117,11 +120,13 @@
     $("docs-toggle").setAttribute("aria-pressed", String(paneOpen));
     if (!show) {
       if (changed) stopGraph();
+      armTimer();
       return;
     }
     if (!changed) return;
     applyWidth();
     renderPane();
+    wake();
   }
 
   function notify() {
@@ -133,7 +138,7 @@
     full = on;
     placeSection();
     if (visible) renderPane();
-    if (on && !syncedAt) sync();
+    if (on) wake();
   }
 
   // The tree is one node that moves: the sidebar in the Docs tab, the pane's picker in the Chat tab.
@@ -154,7 +159,7 @@
     paneOpen = true;
     save();
     notify();
-    if (!was) sync();
+    if (!was) wake();
   }
 
   function hidePane() {
@@ -360,7 +365,7 @@
     sectionOpen = open;
     applySection();
     save();
-    if (open && !syncedAt) sync();
+    if (open) wake();
   }
 
   async function fetchListing(folder) {
@@ -498,26 +503,100 @@
 
   // ---- Download ----
 
-  async function sync() {
-    if (syncing) return;
-    syncing = true;
-    $("docs-refresh").disabled = true;
-    renderStatus("Fetching…");
+  // Only one sync runs at a time; a request made meanwhile is run once more after it (state.js createSyncGate).
+  // A loud sync shows "Fetching…" and disables the refresh button. A quiet one (the timer, focus, a turn ending) does
+  // neither, and changes the screen only if the saved copy changed.
+  const gate = A.createSyncGate(runSync);
+  function sync(loud) {
+    return gate.request(!!loud);
+  }
+
+  // The first time, or when a view is opened, the docs are fetched loudly so the progress shows; later quietly.
+  function wake() {
+    return sync(!syncedAt);
+  }
+
+  function onScreen() {
+    return visible && !document.hidden;
+  }
+
+  // Quiet sync every 5 s (30 s after a failure) while the docs are on screen. The timer is not armed while a sync runs;
+  // the end of the sync arms it again.
+  function armTimer() {
+    if (!onScreen()) {
+      clearTimeout(timer);
+      timer = 0;
+      return;
+    }
+    if (timer || running) return;
+    timer = setTimeout(() => {
+      timer = 0;
+      if (onScreen()) sync(false);
+    }, A.docsLiveDelay(failures));
+  }
+
+  // Focus, coming back to the front, and a turn ending: sync at once while the docs are on screen.
+  function refresh() {
+    if (onScreen()) sync(false);
+    else armTimer();
+  }
+
+  // Whether a redraw would interrupt the user: text selected in the docs, the menu open, or the comment box open.
+  function busyNow() {
+    const sel = window.getSelection();
+    let selecting = false;
+    if (sel && sel.rangeCount && !sel.isCollapsed) {
+      const at = sel.anchorNode;
+      const base = at && (at.nodeType === Node.ELEMENT_NODE ? at : at.parentElement);
+      selecting = !!(base && base.closest && base.closest("#docs-pane, #docs-section"));
+    }
+    return $("quicklook").open || A.docsBusy({ selection: selecting, menuOpen: !$("menu").hidden, boxOpen: !$("quote-box").hidden });
+  }
+
+  async function runSync(loud) {
+    running = true;
+    clearTimeout(timer);
+    timer = 0;
+    if (loud) {
+      renderStatus("Fetching…");
+      $("docs-refresh").disabled = true;
+    }
+    let report = null;
     try {
-      const report = await invoke("docs_sync");
+      report = await invoke("docs_sync");
       syncedAt = report.synced_at;
       lastError = "";
+      failures = 0;
     } catch (e) {
       lastError = errorText(e);
-    } finally {
-      syncing = false;
-      $("docs-refresh").disabled = false;
+      failures += 1;
     }
-    // The saved copy may have changed: read the root and the expanded folders again, then the open tab.
+    if (loud) $("docs-refresh").disabled = false;
+    try {
+      if (report && report.changed) stale = true;
+      const plan = A.docsRedraw({ want: stale || loud, busy: busyNow() });
+      stale = plan.stale;
+      renderStatus();
+      if (plan.draw) await redraw();
+    } finally {
+      running = false;
+      armTimer();
+    }
+  }
+
+  // Reads the root and the expanded folders again, then the open tab. The tree and the note keep their scroll, expanded
+  // folders and tabs. If the user becomes busy while the folders are read, the change waits for the next sync.
+  async function redraw() {
     await Promise.all(["", ...expanded].map((f) => fetchListing(f)));
+    if (busyNow()) {
+      stale = true;
+      return;
+    }
+    stale = false;
     renderStatus();
     renderTree();
-    if (visible) renderPane();
+    // The graph is not redrawn in place: that would reset its zoom and position. It is drawn again when it is opened.
+    if (visible && view !== "graph") renderPane();
   }
 
   // ---- Right: note ----
@@ -633,7 +712,14 @@
     const img = el("img");
     img.alt = block.name;
     if (block.w) img.style.width = `${block.w}px`;
-    fig.append(img);
+    const button = el("button", "docs-image-open");
+    button.type = "button";
+    button.disabled = true;
+    button.setAttribute("aria-label", `View larger: ${block.name}`);
+    button.append(img);
+    fig.append(button);
+    img.addEventListener("load", () => { button.disabled = false; });
+    button.addEventListener("click", () => root.AirisQuicklook({ name: block.name, url: img.src, origin: button }));
     const ext = block.name.split(".").pop().toLowerCase();
     invoke("docs_image", { name: block.name })
       .then((buf) => {
@@ -840,7 +926,7 @@
   $("docs-toggle").addEventListener("click", toggle);
   $("docs-pane-close").addEventListener("click", hidePane);
   $("docs-back").addEventListener("click", goBack);
-  $("docs-refresh").addEventListener("click", () => sync());
+  $("docs-refresh").addEventListener("click", () => sync(true));
   $("docs-fold").addEventListener("click", () => setSection(!sectionOpen));
   $("docs-graph-btn").addEventListener("click", () => {
     view = view === "graph" ? "note" : "graph";
@@ -854,7 +940,7 @@
       picking = true;
       view = "note";
       renderPane();
-      if (!syncedAt) sync();
+      wake();
     } else if (!sectionOpen) setSection(true);
     tree.focus({ preventScroll: true });
     tree.scrollIntoView({ block: "nearest" });
@@ -885,16 +971,15 @@
     if (visible) applyWidth();
   });
 
-  // Coming back to the front downloads again while the pane or the tree is open.
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && (paneOpen || sectionOpen || full)) sync();
-  });
+  // Coming back to the front, or the window getting focus, syncs at once while the docs are on screen.
+  document.addEventListener("visibilitychange", () => refresh());
+  window.addEventListener("focus", () => refresh());
 
   // Start: the saved copy is read right away; a download runs only if the tree or the pane is open.
   applySection();
   renderStatus();
   fetchListing("").then(renderTree);
-  if (sectionOpen || paneOpen) sync();
+  if (sectionOpen || paneOpen) sync(true);
 
   root.AirisDocs = {
     isOpen,
@@ -904,7 +989,8 @@
     flash,
     confirm,
     leavePicker,
-    sync,
+    // A conversation's turn ended (app.js): a quiet sync now, if the docs are on screen.
+    refresh,
     _internal: { linkInto, renderNode, when, errorText },
   };
   if (typeof module !== "undefined") module.exports = root.AirisDocs;
