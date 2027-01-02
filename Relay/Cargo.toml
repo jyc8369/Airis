@@ -1,10 +1,12 @@
 [package]
 name = "airis-relay"
-version = "0.1.9"
+version = "0.1.10"
 edition = "2024"
 
 [dependencies]
 base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 futures-util = { version = "0.3", default-features = false }
 libc = "0.2"

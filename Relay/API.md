@@ -247,13 +247,16 @@ Asks only for the remaining limits from the Claude and Codex CLIs. No model is c
 
 ```
 {"time":<unix ms>,"providers":[
- {"engine":"claude","ok":true,"error":null,"plan":null,"fetched":<unix ms>,
+ {"engine":"claude","ok":true,"error":null,"plan":null,"fetched":<unix ms>,"stale":false,
   "limits":[{"name":"5-hour","used_percent":94.0,"resets_at":<unix ms|null>},{"name":"Weekly","used_percent":23.0,"resets_at":...}]},
  {"engine":"codex", ...}
 ]}
 ```
 
 - On failure, `ok:false`, `error` is a short English sentence, and `limits` is `[]`. The raw CLI output, paths, and account information are neither included in the response nor written to logs.
+- When the Claude CLI returns no structured limits, they are read from the text of the same `/usage` run, with the same names.
+- When a lookup fails, the last successful limits are returned for up to 1 hour with `ok:true`, `stale:true`, `fetched` set to when they were received, and `plan` ending in `stale, as of <server local time>`. Limits whose reset time has passed are left out.
+- `error` is `Sign-in is required.` only when the CLI says it is signed out; old limits are then discarded. Other failures without a recent value say `Usage information is temporarily unavailable.` (or the more specific sentence, such as `Timed out.`).
 - `used_percent` is 0..100. Names are short English labels; when there is a scope, it is appended like `Weekly · Opus` ("weekly · Opus").
 - If one provider takes longer than 25 seconds, it is cut off. If one fails, the others are still returned as usual.
 - The answer is remembered for 60 seconds. `refresh=1` asks again only if 10 seconds have passed since the last lookup. Overlapping requests share one lookup.

@@ -16,4 +16,5 @@ pub mod serve;
 pub mod sessions;
 pub mod updates;
 pub mod usage;
+pub mod usage_text;
 pub mod work;

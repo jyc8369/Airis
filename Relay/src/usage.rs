@@ -1,6 +1,8 @@
 //! Usage-limit lookup. Asks only the Claude and Codex CLIs for their limits and builds the answer for `GET /v1/usage`.
 //! It does not call a model. It reads only the fields needed for the limits from the output; the raw text is included neither in the response nor in the logs.
 //! The answer is remembered briefly (`Timing::cache`), and when requests overlap, the CLI runs only once.
+//! When a lookup fails for any reason other than being signed out, the last successful answer is returned for
+//! up to `Timing::stale`, marked `stale` and with the time it was received.
 
 use std::future::Future;
 use std::path::Path;
@@ -9,6 +11,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use chrono::{DateTime, Local, Utc};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, Command};
@@ -17,6 +20,7 @@ use tokio::time::{Instant, timeout};
 
 use crate::models::Sources;
 use crate::proc;
+use crate::usage_text;
 
 /// Byte limit for CLI output.
 const OUTPUT_CAP: u64 = 4 * 1024 * 1024;
@@ -34,17 +38,25 @@ const CLAUDE_ARGS: [&str; 10] = [
     "--safe-mode",
     "--no-session-persistence",
 ];
+/// Asked only when `/usage` gave no limits. Of its answer only `loggedIn` is read.
+const CLAUDE_AUTH_ARGS: [&str; 3] = ["auth", "status", "--json"];
 
-/// How long an answer is remembered, and the minimum interval that allows a forced refresh.
+/// How long an answer is remembered, the minimum interval that allows a forced refresh, and how long the last
+/// successful answer may stand in for a failed lookup.
 #[derive(Debug, Clone, Copy)]
 pub struct Timing {
     pub cache: Duration,
     pub min_refresh: Duration,
+    pub stale: Duration,
 }
 
 impl Default for Timing {
     fn default() -> Self {
-        Timing { cache: Duration::from_secs(60), min_refresh: Duration::from_secs(10) }
+        Timing {
+            cache: Duration::from_secs(60),
+            min_refresh: Duration::from_secs(10),
+            stale: Duration::from_secs(3600),
+        }
     }
 }
 
@@ -55,6 +67,8 @@ enum Failure {
     CannotRun,
     Timeout,
     NotLoggedIn,
+    /// Signed in (or not known to be signed out), but no limits came back.
+    Unavailable,
     BadFormat,
 }
 
@@ -64,7 +78,8 @@ impl Failure {
             Failure::NotFound => "The executable was not found.",
             Failure::CannotRun => "It cannot be run.",
             Failure::Timeout => "Timed out.",
-            Failure::NotLoggedIn => "Sign-in is required, or usage information cannot be retrieved.",
+            Failure::NotLoggedIn => "Sign-in is required.",
+            Failure::Unavailable => "Usage information is temporarily unavailable.",
             Failure::BadFormat => "Unknown response format.",
         }
     }
@@ -84,7 +99,10 @@ pub struct Provider {
     /// A short sentence if it failed. `None` on success.
     pub error: Option<&'static str>,
     pub plan: Option<String>,
+    /// When the limits were received (Unix milliseconds).
     pub fetched: u64,
+    /// The limits are from an earlier lookup because the latest one failed.
+    pub stale: bool,
     pub limits: Vec<Limit>,
 }
 
@@ -107,7 +125,7 @@ impl Report {
                     .collect();
                 json!({
                     "engine": p.engine, "ok": p.error.is_none(), "error": p.error, "plan": p.plan,
-                    "fetched": p.fetched, "limits": limits,
+                    "fetched": p.fetched, "stale": p.stale, "limits": limits,
                 })
             })
             .collect();
@@ -126,7 +144,14 @@ pub struct Usage {
     sources: Sources,
     timing: Timing,
     /// Because the lock is held during the lookup, overlapping requests wait for one lookup and receive the same answer.
-    cache: Mutex<Option<(Instant, Arc<Report>)>>,
+    cache: Mutex<Cache>,
+}
+
+#[derive(Default)]
+struct Cache {
+    report: Option<(Instant, Arc<Report>)>,
+    /// The last successful answer of each provider, and when it was received.
+    good: Vec<(Instant, Provider)>,
 }
 
 impl Usage {
@@ -135,35 +160,75 @@ impl Usage {
     }
 
     pub fn with_timing(sources: Sources, timing: Timing) -> Self {
-        Usage { sources, timing, cache: Mutex::new(None) }
+        Usage { sources, timing, cache: Mutex::default() }
     }
 
     /// Returns the remembered answer or looks it up again. `refresh` only rebuilds answers older than `min_refresh`.
     pub async fn get(&self, refresh: bool) -> Arc<Report> {
         let mut cache = self.cache.lock().await;
-        if let Some((at, report)) = cache.as_ref() {
+        if let Some((at, report)) = cache.report.as_ref() {
             let age = at.elapsed();
             if age < self.timing.cache && (!refresh || age < self.timing.min_refresh) {
                 return report.clone();
             }
         }
-        let report = Arc::new(self.fetch().await);
-        *cache = Some((Instant::now(), report.clone()));
+        let (mut report, signed_out) = self.fetch().await;
+        for p in &mut report.providers {
+            if p.error.is_none() {
+                cache.good.retain(|(_, g)| g.engine != p.engine);
+                cache.good.push((Instant::now(), p.clone()));
+            } else if signed_out.contains(&p.engine) {
+                // The next account's limits are not these.
+                cache.good.retain(|(_, g)| g.engine != p.engine);
+            } else if let Some((at, good)) = cache.good.iter().find(|(_, g)| g.engine == p.engine)
+                && at.elapsed() < self.timing.stale
+                && let Some(old) = stale(good, report.time)
+            {
+                *p = old;
+            }
+        }
+        let report = Arc::new(report);
+        cache.report = Some((Instant::now(), report.clone()));
         report
     }
 
-    async fn fetch(&self) -> Report {
+    /// The new answer, and the engines that said they are signed out.
+    async fn fetch(&self) -> (Report, Vec<&'static str>) {
         let s = &self.sources;
         let t = s.usage_timeout;
         let (claude, codex) = tokio::join!(
             bounded(t, claude(&s.claude_bin)),
             bounded(t, codex(&s.codex_bin)),
         );
-        Report {
+        let signed_out = [("claude", &claude), ("codex", &codex)]
+            .into_iter()
+            .filter(|(_, r)| matches!(r, Err(Failure::NotLoggedIn)))
+            .map(|(engine, _)| engine)
+            .collect();
+        let report = Report {
             time: now_ms(),
             providers: vec![provider("claude", claude), provider("codex", codex)],
-        }
+        };
+        (report, signed_out)
     }
+}
+
+/// The earlier answer marked as old. Limits whose reset has passed since are dropped, as their percentage is
+/// certainly wrong; `None` if nothing is left. The mark is also put in `plan`, which the apps already show.
+fn stale(good: &Provider, now: u64) -> Option<Provider> {
+    let mut old = good.clone();
+    old.limits.retain(|l| l.resets_at.is_none_or(|at| at > now));
+    if old.limits.is_empty() {
+        return None;
+    }
+    old.stale = true;
+    let at = i64::try_from(old.fetched).ok().and_then(DateTime::from_timestamp_millis)?;
+    let mark = format!("stale, as of {}", at.with_timezone(&Local).format("%b %-d %H:%M"));
+    old.plan = Some(match old.plan {
+        Some(plan) => format!("{plan} · {mark}"),
+        None => mark,
+    });
+    Some(old)
 }
 
 fn now_ms() -> u64 {
@@ -179,8 +244,8 @@ fn provider(engine: &'static str, result: Result<Snapshot, Failure>) -> Provider
     let fetched = now_ms();
     let result = result.and_then(|s| if s.limits.is_empty() { Err(Failure::BadFormat) } else { Ok(s) });
     match result {
-        Ok(s) => Provider { engine, error: None, plan: s.plan, fetched, limits: s.limits },
-        Err(f) => Provider { engine, error: Some(f.message()), plan: None, fetched, limits: Vec::new() },
+        Ok(s) => Provider { engine, error: None, plan: s.plan, fetched, stale: false, limits: s.limits },
+        Err(f) => Provider { engine, error: Some(f.message()), plan: None, fetched, stale: false, limits: Vec::new() },
     }
 }
 
@@ -191,16 +256,26 @@ fn spawn(bin: &Path, args: &[&str], stdin: Stdio) -> Result<(Child, proc::Reaper
     let mut cmd = Command::new(bin);
     cmd.args(args).current_dir(std::env::temp_dir()).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::null());
     proc::prepare(&mut cmd, &marker);
-    let child = cmd.spawn().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound { Failure::NotFound } else { Failure::CannotRun }
-    })?;
+    // A file that is being replaced at this moment (a CLI update) is busy for an instant, so it is tried again.
+    let mut tries = 0;
+    let child = loop {
+        match cmd.spawn() {
+            Ok(child) => break child,
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 20 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Failure::NotFound),
+            Err(_) => return Err(Failure::CannotRun),
+        }
+    };
     let pid = child.id().ok_or(Failure::BadFormat)?;
     let reaper = proc::Reaper::new(pid as i32, &marker);
     Ok((child, reaper))
 }
 
-/// Reads stdout to the end and waits for it to finish. A non-zero exit code is treated as a login problem.
-async fn read_stdout(child: &mut Child) -> Result<Vec<u8>, Failure> {
+/// Reads stdout to the end and waits for it to finish. Also says whether the exit code was zero.
+async fn read_stdout(child: &mut Child) -> Result<(Vec<u8>, bool), Failure> {
     let stdout = child.stdout.take().ok_or(Failure::BadFormat)?;
     let mut buf = Vec::new();
     let mut reader = stdout.take(OUTPUT_CAP);
@@ -223,16 +298,33 @@ async fn read_stdout(child: &mut Child) -> Result<Vec<u8>, Failure> {
     if buf.len() as u64 >= OUTPUT_CAP {
         return Err(Failure::BadFormat);
     }
-    if !status.success() {
-        return Err(Failure::NotLoggedIn);
-    }
-    Ok(buf)
+    Ok((buf, status.success()))
 }
 
 async fn claude(bin: &Path) -> Result<Snapshot, Failure> {
     let (mut child, _reaper) = spawn(bin, &CLAUDE_ARGS, Stdio::null())?;
-    let out = read_stdout(&mut child).await?;
-    parse_claude(&String::from_utf8_lossy(&out))
+    let (out, success) = read_stdout(&mut child).await?;
+    let result = if success {
+        parse_claude(&String::from_utf8_lossy(&out), Utc::now())
+    } else {
+        Err(Failure::Unavailable)
+    };
+    match result {
+        Err(Failure::Unavailable | Failure::BadFormat) if claude_signed_out(bin).await => Err(Failure::NotLoggedIn),
+        other => other,
+    }
+}
+
+/// True only if the CLI itself says it is signed out.
+async fn claude_signed_out(bin: &Path) -> bool {
+    let Ok((mut child, _reaper)) = spawn(bin, &CLAUDE_AUTH_ARGS, Stdio::null()) else {
+        return false;
+    };
+    // The command exits non-zero when signed out, so the exit code is not looked at.
+    let Ok((out, _)) = read_stdout(&mut child).await else {
+        return false;
+    };
+    serde_json::from_slice::<Value>(&out).is_ok_and(|v| v["loggedIn"] == false)
 }
 
 async fn codex(bin: &Path) -> Result<Snapshot, Failure> {
@@ -261,10 +353,10 @@ async fn read_codex(child: &mut Child) -> Result<Value, Failure> {
     }
 }
 
-/// The cause when the output ends without a response. An abnormal exit is treated as a login problem.
+/// The cause when the output ends without a response.
 async fn exited(child: &mut Child) -> Failure {
     match timeout(DRAIN, child.wait()).await {
-        Ok(Ok(status)) if !status.success() => Failure::NotLoggedIn,
+        Ok(Ok(status)) if !status.success() => Failure::Unavailable,
         _ => Failure::BadFormat,
     }
 }
@@ -276,7 +368,7 @@ async fn send(stdin: &mut ChildStdin, msg: Value) -> Result<(), Failure> {
     stdin.flush().await.map_err(|_| Failure::BadFormat)
 }
 
-/// Returns the result of the response whose id matches. `None` if the output ends without a response. A JSON-RPC error is a login problem.
+/// Returns the result of the response whose id matches. `None` if the output ends without a response.
 async fn wait_for<R: AsyncBufRead + Unpin>(lines: &mut Lines<R>, id: u64) -> Result<Option<Value>, Failure> {
     loop {
         let Some(line) = lines.next_line().await.map_err(|_| Failure::BadFormat)? else {
@@ -289,25 +381,57 @@ async fn wait_for<R: AsyncBufRead + Unpin>(lines: &mut Lines<R>, id: u64) -> Res
             continue;
         }
         if !v["error"].is_null() {
-            return Err(Failure::NotLoggedIn);
+            return Err(rpc_failure(&v["error"]));
         }
         return Ok(Some(v["result"].clone()));
     }
 }
 
-/// Finds `usage_report` in the output of `claude -p /usage --output-format stream-json` and parses it.
-fn parse_claude(out: &str) -> Result<Snapshot, Failure> {
-    let report = out
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
-        .filter(|v| v["type"] == "assistant")
-        .find_map(|v| {
-            let r = if v["usage_report"].is_null() { v["message"]["usage_report"].clone() } else { v["usage_report"].clone() };
-            (!r.is_null()).then_some(r)
+/// A JSON-RPC error means signed out only if it says so (`codex account authentication required …`).
+fn rpc_failure(error: &Value) -> Failure {
+    let message = error["message"].as_str().unwrap_or_default().to_ascii_lowercase();
+    let signed_out = ["authentication required", "not logged in", "unauthorized"].iter().any(|m| message.contains(m));
+    if signed_out { Failure::NotLoggedIn } else { Failure::Unavailable }
+}
+
+/// Reads the output of `claude -p /usage --output-format stream-json`: the structured `usage_report`, or, when that
+/// has no limits, the text of the `result` line.
+fn parse_claude(out: &str, now: DateTime<Utc>) -> Result<Snapshot, Failure> {
+    let lines: Vec<Value> = out.lines().filter_map(|line| serde_json::from_str(line.trim()).ok()).collect();
+    let report = lines.iter().filter(|v| v["type"] == "assistant").find_map(|v| {
+        let r = if v["usage_report"].is_null() { &v["message"]["usage_report"] } else { &v["usage_report"] };
+        (!r.is_null()).then_some(r)
+    });
+    let structured = report.map(structured_limits);
+    if let Some(Ok(found)) = &structured
+        && !found.is_empty()
+    {
+        return Ok(Snapshot { plan: None, limits: found.clone() });
+    }
+    let text = lines.iter().find(|v| v["type"] == "result").and_then(|v| v["result"].as_str()).unwrap_or_default();
+    let found: Vec<Limit> = usage_text::parse(text, now)
+        .into_iter()
+        .map(|l| Limit {
+            name: claude_name(l.kind, if l.kind == "session" { "session" } else { "weekly" }, l.scope.as_deref()),
+            used_percent: clamp(l.used_percent),
+            resets_at: l.resets_at.and_then(|t| u64::try_from(t.timestamp_millis()).ok()),
         })
-        .ok_or(Failure::BadFormat)?;
-    let rate = &report["rate_limits"];
-    let limits = rate["limits"].as_array().ok_or(Failure::NotLoggedIn)?;
+        .collect();
+    if !found.is_empty() {
+        return Ok(Snapshot { plan: None, limits: found });
+    }
+    if text.contains("Please run /login") {
+        return Err(Failure::NotLoggedIn);
+    }
+    match structured {
+        Some(Err(f)) => Err(f),
+        Some(Ok(_)) => Err(Failure::Unavailable),
+        None => Err(Failure::BadFormat),
+    }
+}
+
+fn structured_limits(report: &Value) -> Result<Vec<Limit>, Failure> {
+    let limits = report["rate_limits"]["limits"].as_array().ok_or(Failure::Unavailable)?;
     let mut found = Vec::new();
     let mut skipped = 0;
     for l in limits {
@@ -326,7 +450,7 @@ fn parse_claude(out: &str) -> Result<Snapshot, Failure> {
     if found.is_empty() && skipped > 0 {
         return Err(Failure::BadFormat);
     }
-    Ok(Snapshot { plan: None, limits: found })
+    Ok(found)
 }
 
 /// The display name of a limit that applies only to a specific model or feature.
@@ -356,7 +480,7 @@ fn parse_codex(result: &Value) -> Result<Snapshot, Failure> {
     };
     let buckets: Vec<&Value> = buckets.into_iter().filter(|b| !b.is_null()).collect();
     if buckets.is_empty() {
-        return Err(Failure::NotLoggedIn);
+        return Err(Failure::Unavailable);
     }
     let main = buckets.iter().find(|b| b["limitId"].as_str() == Some("codex")).unwrap_or(&buckets[0]);
     let plan = main["planType"].as_str().map(str::to_owned);
@@ -496,7 +620,7 @@ mod tests {
             r#"{"kind":"model","percent":150,"group":"weekly","scope":{"model":{"display_name":"Opus"}}},"#,
             r#"{"kind":"x","group":"","scope":{}}]}}}}"#,
         );
-        let snap = parse_claude(out).unwrap();
+        let snap = parse_claude(out, Utc::now()).unwrap();
         assert_eq!(snap.limits.len(), 3);
         assert_eq!(snap.limits[0], Limit { name: "5-hour".into(), used_percent: 94.0, resets_at: Some(1_798_840_696_000) });
         assert_eq!(snap.limits[1].name, "Weekly");
@@ -513,5 +637,34 @@ mod tests {
         assert_eq!(snap.plan.as_deref(), Some("plus"));
         assert_eq!(snap.limits[0], Limit { name: "5-hour".into(), used_percent: 12.0, resets_at: Some(1_798_000_000_000) });
         assert_eq!(snap.limits[1], Limit { name: "Weekly · Spark".into(), used_percent: 40.0, resets_at: None });
+    }
+
+    #[test]
+    fn claude_text_stands_in_for_missing_limits() {
+        let now: DateTime<Utc> = "2027-01-02T13:47:00Z".parse().unwrap();
+        let text = "Current session: 29% used · 2h 46m of 5h · resets Jan 2, 10am (America/Regina)\nCurrent week (all models): 3% used · day 1 of 7 · resets Jan 9, 5am (America/Regina)";
+        for limits in [Value::Null, json!([])] {
+            let out = format!(
+                "{}\n{}",
+                json!({"type": "assistant", "usage_report": {"rate_limits": {"limits": limits}}}),
+                json!({"type": "result", "result": text}),
+            );
+            assert_eq!(
+                parse_claude(&out, now).unwrap().limits,
+                [
+                    Limit { name: "5-hour".into(), used_percent: 29.0, resets_at: Some(1_798_905_600_000) },
+                    Limit { name: "Weekly".into(), used_percent: 3.0, resets_at: Some(1_799_492_400_000) },
+                ]
+            );
+        }
+        let none = json!({"type": "assistant", "usage_report": {"rate_limits": {"limits": null}}}).to_string();
+        assert_eq!(parse_claude(&none, now).err(), Some(Failure::Unavailable));
+    }
+
+    #[test]
+    fn only_an_authentication_error_means_signed_out() {
+        let signed_out = json!({"code": -32600, "message": "codex account authentication required to read rate limits"});
+        assert_eq!(rpc_failure(&signed_out), Failure::NotLoggedIn);
+        assert_eq!(rpc_failure(&json!({"message": "error sending request"})), Failure::Unavailable);
     }
 }
