@@ -382,7 +382,7 @@ private fun ReaderScreen(
         items(blocks) { block ->
             Box(Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
                 when (block) {
-                    is DocBlock.Text -> BlockView(block.block, onWiki)
+                    is DocBlock.Text -> QuoteSelection(DocPaths.stem(path)) { BlockView(block.block, onWiki) }
                     is DocBlock.Image -> DocImage(docs, entries, block.name, block.width)
                 }
             }
@@ -410,7 +410,7 @@ private fun BlockView(block: Block, onWiki: (String) -> Unit) {
             },
             modifier = Modifier.padding(top = 14.dp, bottom = 6.dp),
         )
-        is Block.Code -> Box(
+        is Block.Code -> if (block.language.equals("mermaid", true)) Mermaid(block.code) else Box(
             Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(RoundedCornerShape(10.dp)).background(Surface1).padding(12.dp)
                 .horizontalScroll(rememberScrollState()),
         ) {
@@ -502,8 +502,10 @@ private fun DocImage(docs: DocsController, entries: List<DocEntry>, name: String
     }
     val modifier = if (width != null) Modifier.width(width.dp) else Modifier.fillMaxWidth()
     val loaded = bitmap
+    var showing by remember(name) { mutableStateOf(false) }
     if (loaded != null) {
-        Image(loaded, contentDescription = name, modifier = modifier.padding(vertical = 6.dp), contentScale = ContentScale.FillWidth)
+        Image(loaded, contentDescription = name, modifier = modifier.padding(vertical = 6.dp).clickable { showing = true }, contentScale = ContentScale.FillWidth)
+        if (showing) ZoomImage(loaded, name) { showing = false }
     } else {
         Text("Image not found: $name", color = Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 6.dp))
     }

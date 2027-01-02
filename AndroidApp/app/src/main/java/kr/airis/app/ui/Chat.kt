@@ -108,6 +108,10 @@ fun ChatScreen(
     onFiles: (List<OutgoingFile>) -> Unit = {},
     loadDelegateJobs: suspend () -> List<kr.airis.core.DelegateJob> = { emptyList() },
     lists: MutableMap<Long, LazyListState>? = null,
+    onQueueAction: (String, Boolean) -> Unit = { _, _ -> },
+    quotes: List<ChatQuote> = emptyList(),
+    onQuotes: (List<ChatQuote>) -> Unit = {},
+    loadWork: suspend (String) -> kr.airis.core.WorkDetail = { kr.airis.core.WorkDetail() },
 ) {
     var switching by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
@@ -160,12 +164,25 @@ fun ChatScreen(
         }
         UsageBarsRow(usageBars(usage), onUsage)
         // A new list per conversation so that scroll positions do not carry over.
-        key(chat.id) { Transcript(chat, Modifier.weight(1f), load, lists?.getOrPut(chat.id) { LazyListState() }) }
+        key(chat.id) { Transcript(chat, Modifier.weight(1f), load, lists?.getOrPut(chat.id) { LazyListState() }, loadWork) }
         AgentsLine(info?.agents.orEmpty()) { agentsOpen = true }
         DelegateJobsLine(loadDelegateJobs)
+        if (!info?.queued.isNullOrEmpty()) {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 180.dp).padding(horizontal = 12.dp)) {
+                if (info?.queuePaused == true) item { Text("Queue paused", color = Dim) }
+                items(info?.queued.orEmpty(), key = { it.id }) { held ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(held.text.ifBlank { held.attachments.joinToString { it.name } },
+                            Modifier.weight(1f), maxLines = 2)
+                        TextButton({ onQueueAction(held.id, true) }) { Text("Send now") }
+                        TextButton({ onQueueAction(held.id, false) }) { Text("Delete") }
+                    }
+                }
+            }
+        }
         Composer(
             chat, draft, onDraft, onSend, onStop,
-            files = files, onFiles = onFiles, percent = percent, onContext = { reporting = true },
+            files = files, onFiles = onFiles, quotes = quotes, onQuotes = onQuotes, percent = percent, onContext = { reporting = true },
         )
     }
 
@@ -207,7 +224,7 @@ fun ChatScreen(
 }
 
 @Composable
-private fun Transcript(chat: ChatState, modifier: Modifier, load: suspend (String) -> ByteArray, kept: LazyListState?) {
+private fun Transcript(chat: ChatState, modifier: Modifier, load: suspend (String) -> ByteArray, kept: LazyListState?, loadWork: suspend (String) -> kr.airis.core.WorkDetail) {
     // A kept list (per conversation) survives leaving the chat; otherwise the list is local.
     val own = rememberLazyListState()
     val list = kept ?: own
@@ -231,14 +248,15 @@ private fun Transcript(chat: ChatState, modifier: Modifier, load: suspend (Strin
         ) {
             if (chat.running) item(key = "working") { Working(chat.runningSince) }
             if (chat.partial.isNotEmpty()) item(key = "partial") { Markdown(chat.partial) }
+            if (chat.work.isNotEmpty()) item(key = "work") { WorkLog(chat.work.toSortedMap().values.toList(), 0, loadWork) }
             if (chat.statuses.isNotEmpty()) item(key = "status") { Statuses(chat.statuses) }
-            items(chat.entries.asReversed(), key = { it.seq }) { EntryRow(it, load) }
+            items(chat.entries.asReversed(), key = { it.seq }) { EntryRow(it, load, loadWork) }
         }
     }
 }
 
 @Composable
-private fun EntryRow(entry: Entry, load: suspend (String) -> ByteArray) {
+private fun EntryRow(entry: Entry, load: suspend (String) -> ByteArray, loadWork: suspend (String) -> kr.airis.core.WorkDetail) {
     if (entry.role == Role.USER) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
             Column(
@@ -253,7 +271,8 @@ private fun EntryRow(entry: Entry, load: suspend (String) -> ByteArray) {
         return
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (entry.text.isNotBlank()) SelectionContainer { Markdown(entry.text) }
+        WorkLog(entry.work, entry.workDropped, loadWork)
+        if (entry.text.isNotBlank()) QuoteSelection { Markdown(entry.text) }
         entry.attachments.forEach { MessageAttachment(it, load) }
         val note = entry.error ?: if (entry.stopped) "Stopped." else if (!entry.ok) "Failed." else null
         if (note != null) StatusRow(note, if (entry.stopped) Dim else ErrorRed)
@@ -355,6 +374,8 @@ private fun Composer(
     onStop: () -> Unit,
     files: List<OutgoingFile>,
     onFiles: (List<OutgoingFile>) -> Unit,
+    quotes: List<ChatQuote>,
+    onQuotes: (List<ChatQuote>) -> Unit,
     percent: Double?,
     onContext: () -> Unit,
 ) {
@@ -384,8 +405,16 @@ private fun Composer(
         Column(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(Surface1).padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
         ) {
+            QuoteChips(quotes, onQuotes)
             if (files.isNotEmpty()) {
                 PendingChips(files) { gone -> onFiles(files - gone); problem = null }
+            }
+            if (files.isEmpty() && quotes.isEmpty() && draft.matches(Regex("/[a-z]*"))) {
+                val names = kr.airis.core.SLASH_COMMANDS +
+                    if (chat.info?.let { canCompact(it.engine) } == true && !chat.running) listOf("compact") else emptyList()
+                names.filter { it.startsWith(draft.drop(1)) }.forEach { name ->
+                    TextButton({ onDraft("/$name ") }) { Text("/$name") }
+                }
             }
             BasicTextField(
                 draft,
@@ -397,7 +426,7 @@ private fun Composer(
                 cursorBrush = SolidColor(Ink),
                 decorationBox = { field ->
                     Box(Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.CenterStart) {
-                        if (draft.isEmpty()) Text(if (chat.running) "Add to the running task" else "Message Airis", color = Dim)
+                        if (draft.isEmpty()) Text(if (chat.running) "Queue a message" else "Message Airis", color = Dim)
                         field()
                     }
                 },
@@ -410,13 +439,13 @@ private fun Composer(
                 ) { Icon(Icons.Plus, "Attach file", tint = Ink) }
                 Spacer(Modifier.weight(1f))
                 val text = draft.trim()
-                val hasContent = text.isNotEmpty() || files.isNotEmpty()
+                val hasContent = text.isNotEmpty() || files.isNotEmpty() || quotes.isNotEmpty()
                 // Running with nothing to send: the button stops. Anything to send turns it back into send.
                 val stop = chat.running && !hasContent
                 val enabled = stop || hasContent
                 IconButton(
                     onClick = {
-                        if (stop) onStop() else onSend(text, files) { ok -> if (ok) onFiles(emptyList()) }
+                        if (stop) onStop() else onSend(text, files) { ok -> if (ok) { onFiles(emptyList()); onQuotes(emptyList()) } }
                     },
                     enabled = enabled,
                     modifier = Modifier.size(44.dp).clip(CircleShape).background(if (enabled) Ink else Surface2),

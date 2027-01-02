@@ -25,6 +25,7 @@ fun parseEvent(data: String): ServerEvent? = runCatching {
     val body = when (type) {
         "turn_started" -> ServerEvent.Body.TurnStarted
         "text" -> ServerEvent.Body.Text(text())
+        "work" -> ServerEvent.Body.Work(o.getValue("index").jsonPrimitive.content.toInt(), json.decodeFromJsonElement(o.getValue("item")))
         "status" -> ServerEvent.Body.Status(text())
         "done" -> ServerEvent.Body.Finished(json.decodeFromJsonElement(o.getValue("done")))
         "changed" -> ServerEvent.Body.Changed(json.decodeFromJsonElement(o.getValue("info")))

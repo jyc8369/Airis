@@ -56,6 +56,7 @@ fun SessionListScreen(
     onRename: (Long, String) -> Unit = { _, _ -> },
     onArchive: (Long, Boolean) -> Unit = { _, _ -> },
     onDocs: () -> Unit = {},
+    onTab: (MainTab) -> Unit = { if (it == MainTab.DOCS) onDocs() },
     onFork: (Long) -> Unit = {},
 ) {
     var creating by remember { mutableStateOf(false) }
@@ -67,10 +68,10 @@ fun SessionListScreen(
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             TopBar("Airis") {
-                MainTabs(MainTab.CHAT, onSelect = { if (it == MainTab.DOCS) onDocs() })
                 IconAction(Icons.Gauge, "Usage", onUsage)
                 IconAction(Icons.Settings, "Settings", onSettings)
             }
+            MainTabs(MainTab.CHAT, onSelect = onTab)
             linkText(state.link)?.let {
                 Text(
                     it,

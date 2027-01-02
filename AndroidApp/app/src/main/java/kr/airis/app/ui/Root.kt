@@ -48,7 +48,7 @@ import kr.airis.core.exchanges
 import kr.airis.core.parseSlash
 
 /** The two top-level tabs. Both keep their state while the other is shown. */
-enum class MainTab { CHAT, DOCS }
+enum class MainTab { CHAT, DOCS, AGENTS, DASHBOARD }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -72,6 +72,7 @@ fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications:
     var restored by remember { mutableStateOf(false) }
     // Per conversation: the unsent text, the files picked for the next message, and the transcript scroll.
     val drafts = remember { mutableStateMapOf<Long, String>() }
+    val quotes = remember { mutableStateMapOf<Long, List<ChatQuote>>() }
     val picked = remember { mutableStateMapOf<Long, List<OutgoingFile>>() }
     val scrolls = remember { mutableMapOf<Long, LazyListState>() }
     // Side chats (memory only) per conversation, and the conversation whose side sheet is open.
@@ -190,6 +191,13 @@ fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications:
     Surface(Modifier.fillMaxSize(), color = Bg) {
         Box(Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
             val chat = state.chat
+            androidx.compose.runtime.CompositionLocalProvider(LocalAddQuote provides chat?.let { current ->
+                { quote: ChatQuote ->
+                    quotes[current.id] = quotes[current.id].orEmpty() + quote
+                    docsSheet = false
+                    tab = MainTab.CHAT
+                }
+            }) {
             if (state.link == Link.NOT_CONFIGURED) {
                 settingsScreen()
             } else {
@@ -204,26 +212,36 @@ fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications:
                             link = state.link,
                             draft = drafts[chat.id].orEmpty(),
                             onDraft = { drafts[chat.id] = it },
+                            quotes = quotes[chat.id].orEmpty(),
+                            onQuotes = { quotes[chat.id] = it },
                             files = picked[chat.id].orEmpty(),
                             onFiles = { picked[chat.id] = it },
                             lists = scrolls,
                             loadDelegateJobs = app.session::delegateJobs,
                             onBack = app.session::close,
                             onSend = { text, files, result ->
-                                val slash = parseSlash(text)?.takeIf { files.isEmpty() }
-                                if (slash != null) {
+                                val pendingQuotes = quotes[chat.id].orEmpty()
+                                val slash = parseSlash(text)?.takeIf { files.isEmpty() && pendingQuotes.isEmpty() }
+                                if (pendingQuotes.isEmpty() && files.isEmpty() && text == "/compact" && chat.info?.let { kr.airis.core.canCompact(it.engine) } == true && !chat.running) {
+                                    drafts[chat.id] = ""
+                                    app.session.compact(chat.id)
+                                    result(true)
+                                } else if (slash != null) {
                                     drafts[chat.id] = ""
                                     result(true)
                                     runSlash(chat.id, slash, text)
                                 } else {
                                     askNotifications()
                                     drafts[chat.id] = ""
-                                    app.session.send(chat.id, text, files) { ok ->
+                                    val message = (pendingQuotes.map { it.message() } + listOf(text).filter { it.isNotBlank() }).joinToString("\n\n")
+                                    app.session.send(chat.id, message, files) { ok ->
                                         if (!ok && drafts[chat.id].isNullOrEmpty()) drafts[chat.id] = text
                                         result(ok)
                                     }
                                 }
                             },
+                            loadWork = { app.session.workDetail(chat.id, it) },
+                            onQueueAction = { id, send -> app.session.queueAction(chat.id, id, send) },
                             onStop = { app.session.interrupt(chat.id) },
                             onSwitch = { engine, model, effort -> app.session.switchEngine(chat.id, engine, model, effort) },
                             models = state.models,
@@ -262,8 +280,18 @@ fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications:
                             onRename = { id, title -> app.session.rename(id, title) },
                             onArchive = { id, archived -> app.session.setArchived(id, archived) },
                             onDocs = { tab = MainTab.DOCS },
+                            onTab = { tab = it },
                             onFork = { id -> app.session.fork(id, null) {} },
                         )
+                    }
+                }
+                if (tab == MainTab.DASHBOARD) {
+                    DashboardScreen(foreground, app.session::dashboards) { tab = it }
+                }
+                if (tab == MainTab.AGENTS) {
+                    AgentsTab(state.conversations, { tab = it }) { id ->
+                        app.session.open(id)
+                        tab = MainTab.CHAT
                     }
                 }
                 MainLayer(visible = tab == MainTab.DOCS) {
@@ -318,6 +346,7 @@ fun AirisRoot(app: AirisApp, openRequest: MutableState<Long?>, askNotifications:
                 )
             }
         }
+    }
     }
 }
 

@@ -91,7 +91,7 @@ fun Markdown(source: String) {
                     Box(Modifier.width(3.dp).fillMaxHeight().background(Line))
                     Text(inline(block.text), Modifier.padding(start = 12.dp), color = Dim)
                 }
-                is Block.Code -> CodeBlock(block)
+                is Block.Code -> if (block.language.equals("mermaid", true)) Mermaid(block.code) else CodeBlock(block)
                 is Block.Table -> Table(block)
                 Block.Rule -> HorizontalDivider(color = Line)
             }

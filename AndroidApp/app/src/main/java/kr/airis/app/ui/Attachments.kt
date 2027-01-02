@@ -186,10 +186,6 @@ fun MessageAttachment(attachment: Attachment, load: suspend (String) -> ByteArra
         }
     }
     if (showing && image != null) {
-        Dialog(onDismissRequest = { showing = false }) {
-            Box(Modifier.fillMaxSize().background(Color.Black).clickable { showing = false }, contentAlignment = Alignment.Center) {
-                Image(image, attachment.name, Modifier.fillMaxWidth(), contentScale = ContentScale.Fit)
-            }
-        }
+        ZoomImage(image, attachment.name) { showing = false }
     }
 }

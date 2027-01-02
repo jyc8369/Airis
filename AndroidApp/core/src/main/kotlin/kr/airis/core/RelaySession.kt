@@ -282,10 +282,25 @@ class RelaySession(
             result(false)
         }) {
             val ids = files.map { f -> it.upload(f.name, f.bytes).id }
-            it.send(id, text, ids)
+            it.send(id, text, ids, queue = previous?.active == true)
             result(true)
             if (mutable.value.link != Link.ONLINE) reload()
         }
+    }
+
+    suspend fun dashboards(previous: List<Dashboard>): List<Dashboard> {
+        val relay = client?.takeUnless { blocked() } ?: error("Relay unavailable")
+        return relay.dashboards().map { summary ->
+            previous.firstOrNull { it.id == summary.id && it.rev == summary.rev } ?: relay.dashboard(summary.id)
+        }
+    }
+
+    suspend fun workDetail(id: Long, item: String) =
+        client?.takeUnless { blocked() }?.workDetail(id, item) ?: error("Relay unavailable")
+
+    fun queueAction(id: Long, qid: String, send: Boolean) = request {
+        it.queueAction(id, qid, send)
+        reload()
     }
 
     /** Blank titles are not sent. */

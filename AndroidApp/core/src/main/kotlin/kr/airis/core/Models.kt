@@ -20,6 +20,9 @@ enum class RunState {
 }
 
 @Serializable
+data class HeldMessage(val id: String, val text: String = "", val attachments: List<Attachment> = emptyList())
+
+@Serializable
 data class Conversation(
     val id: Long,
     val title: String = "",
@@ -33,6 +36,8 @@ data class Conversation(
     val context: ContextUsage? = null,
     /** Sub-agents of this conversation; empty when none or when the server does not report them. */
     val agents: List<Agent> = emptyList(),
+    val queued: List<HeldMessage> = emptyList(),
+    @SerialName("queue_paused") val queuePaused: Boolean = false,
 ) {
     val displayTitle get() = title.ifBlank { "New chat" }
     val runningAgents get() = agents.count { it.state == AgentState.RUNNING }
@@ -87,6 +92,25 @@ enum class Role {
 }
 
 @Serializable
+data class WorkText(val text: String = "", val truncated: Boolean = false)
+@Serializable
+data class DiffLine(val op: String, val text: String)
+@Serializable
+data class WorkDiff(val lines: List<DiffLine> = emptyList(), val truncated: Boolean = false)
+@Serializable
+data class WorkDetail(
+    val command: WorkText? = null, val output: WorkText? = null,
+    val diff: WorkDiff? = null, val report: WorkText? = null,
+)
+
+@Serializable
+data class WorkItem(
+    val id: String, val kind: String, val title: String,
+    val path: String? = null, val added: Int? = null, val removed: Int? = null,
+    val hidden: Boolean = false, val ok: Boolean? = null,
+)
+
+@Serializable
 data class Entry(
     val seq: Long,
     val role: Role,
@@ -97,6 +121,8 @@ data class Entry(
     val error: String? = null,
     val time: Long = 0,
     val attachments: List<Attachment> = emptyList(),
+    val work: List<WorkItem> = emptyList(),
+    @SerialName("work_dropped") val workDropped: Int = 0,
 )
 
 @Serializable
@@ -126,6 +152,7 @@ data class ServerEvent(val n: Long, val id: Long, val body: Body) {
         data object TurnStarted : Body
         data class Text(val text: String) : Body
         data class Status(val text: String) : Body
+        data class Work(val index: Int, val item: WorkItem) : Body
         data class Finished(val done: Done) : Body
         data class Changed(val info: Conversation) : Body
         data class Message(val entry: Entry) : Body

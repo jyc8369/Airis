@@ -16,6 +16,7 @@ data class ChatState(
     val model: String? = null,
     val effort: String? = null,
     val context: Long? = null,
+    val work: Map<Int, WorkItem> = emptyMap(),
 ) {
     val running get() = info?.state?.active == true
 }
@@ -50,7 +51,8 @@ fun ChatState.apply(e: ServerEvent, now: Long): ChatState {
     if (e.n <= cursor) return this
     return when (val b = e.body) {
         ServerEvent.Body.TurnStarted ->
-            copy(partial = "", statuses = emptyList(), runningSince = runningSince ?: now)
+            copy(partial = "", statuses = emptyList(), work = emptyMap(), runningSince = runningSince ?: now)
+        is ServerEvent.Body.Work -> copy(work = work + (b.index to b.item))
         is ServerEvent.Body.Text -> copy(partial = partial + b.text)
         is ServerEvent.Body.Status ->
             if (statuses.lastOrNull() == b.text) this
@@ -58,13 +60,14 @@ fun ChatState.apply(e: ServerEvent, now: Long): ChatState {
         is ServerEvent.Body.Message -> {
             val merged = (entries.filter { it.seq != b.entry.seq } + b.entry).sortedBy { it.seq }
             // The saved answer replaces the streamed one.
-            if (b.entry.role == Role.ASSISTANT) copy(entries = merged, partial = "", statuses = emptyList())
+            if (b.entry.role == Role.ASSISTANT) copy(entries = merged, partial = "", statuses = emptyList(), work = emptyMap())
             else copy(entries = merged)
         }
         is ServerEvent.Body.Finished -> copy(
             partial = "",
             statuses = emptyList(),
             runningSince = null,
+            work = emptyMap(),
             model = b.done.model ?: model,
             effort = b.done.effort ?: effort,
             context = b.done.context ?: context,

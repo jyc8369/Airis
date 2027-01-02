@@ -65,13 +65,13 @@ fun MainTabs(selected: MainTab, onSelect: (MainTab) -> Unit) {
     Row(Modifier.clip(CircleShape).background(Surface1).padding(3.dp)) {
         MainTab.entries.forEach { tab ->
             val on = tab == selected
-            val label = if (tab == MainTab.CHAT) "Chat" else "Docs"
+            val label = tab.name.lowercase().replaceFirstChar { it.uppercase() }
             Text(
                 label,
                 Modifier.clip(CircleShape)
                     .background(if (on) Surface2 else Surface1)
                     .selectable(selected = on, role = Role.Tab, onClick = { if (!on) onSelect(tab) })
-                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
                 color = if (on) Ink else Dim,
                 style = MaterialTheme.typography.labelLarge,
             )

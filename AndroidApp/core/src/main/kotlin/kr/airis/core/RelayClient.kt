@@ -151,17 +151,32 @@ class RelayClient(private val config: ServerConfig) {
         call(request("/v1/conversations").post(engineBody(engine, model, effort)).build()),
     )
 
-    suspend fun send(id: Long, text: String, attachments: List<String> = emptyList()) {
+    suspend fun send(id: Long, text: String, attachments: List<String> = emptyList(), queue: Boolean = false) {
         call(
             request("/v1/conversations/$id/messages").post(
                 body(
                     buildJsonObject {
                         if (text.isNotEmpty()) put("text", text)
+                        if (queue) put("queue", true)
                         if (attachments.isNotEmpty()) putJsonArray("attachments") { attachments.forEach { add(JsonPrimitive(it)) } }
                     },
                 ),
             ).build(),
         )
+    }
+
+    suspend fun dashboards(): List<DashboardSummary> =
+        json.decodeFromString(call(request("/v1/dashboards").build()))
+
+    suspend fun dashboard(id: String): Dashboard =
+        json.decodeFromString(call(request("/v1/dashboards/$id").build()))
+
+    suspend fun workDetail(id: Long, item: String): WorkDetail =
+        json.decodeFromString(call(request("/v1/conversations/$id/work/$item").build()))
+
+    suspend fun queueAction(id: Long, qid: String, send: Boolean) {
+        val builder = request("/v1/conversations/$id/queue/$qid" + if (send) "/send" else "")
+        call(if (send) builder.post(body(buildJsonObject {})).build() else builder.delete().build())
     }
 
     /** PATCH: at least one of [title] (non-blank) and [archived]. The server answers the conversation as it is now. */
